@@ -1,0 +1,45 @@
+[package]
+name = "notmacro-engine"
+version = "0.1.0"
+edition = "2021"
+description = "A desktop-only, deterministic, high-entity-count, procedural 2D simulation engine"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "notmacro_engine"
+path = "src/lib.rs"
+
+# All versions below are the latest STABLE releases on crates.io as of 2026-12-14
+# (verified via the crates.io API; winit 0.31.x is still beta, so 0.30.13 is pinned).
+[dependencies]
+# Windowing + OpenGL context creation (coherent set: winit 0.30 / glutin 0.32 /
+# glutin-winit 0.5, all on raw-window-handle 0.6).
+winit = "=0.30.13"
+glutin = "=0.32.3"
+glutin-winit = "=0.5.0"
+raw-window-handle = "=0.6.2"
+glow = "=0.18.0"
+
+# Math / data structures / ECS
+glam = "=0.34.3"
+slotmap = "=1.1.1"
+hecs = "=0.11.3"
+
+# Audio output
+cpal = "=0.18.2"
+
+# Deterministic RNG
+rand = "=0.10.5"
+rand_chacha = "=0.10.0"
+
+# Debug-only PNG saving (never used to load assets in the engine core)
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+
+# Utilities
+log = "=0.4.35"
+thiserror = "=2.0.21"
+
+# Dependencies are intentionally staged for later waves; silence Cargo's
+# "unused dependency" lint until those agents wire them in.
+[lints]
+workspace = true

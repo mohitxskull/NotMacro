@@ -1,0 +1,220 @@
+//! Draw command definitions and instance packing.
+
+use glow::HasContext;
+
+use crate::resources::Texture2D;
+
+use super::super::camera::MAX_LOD;
+use super::super::texture_array::TextureArray;
+
+/// Instance record: 16 f32 (64 bytes), four vec4 attributes.
+pub(crate) const FLOATS_PER_INSTANCE: usize = 16;
+const INSTANCE_STRIDE: i32 = (FLOATS_PER_INSTANCE * std::mem::size_of::<f32>()) as i32;
+pub(crate) const QUAD_VERTICES: i32 = 6;
+
+/// A single batched draw command. `layer` is the Z sort key: use e.g.
+/// background = 0, sprites = 10, effects = 20, overlay/UI = 100.
+#[derive(Clone, Copy, Debug)]
+pub enum DrawCommand {
+    /// Textured quad. `x, y` is the centre; `uv` is `[u, v, du, dv]`.
+    Sprite {
+        texture: Texture2D,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rotation: f32,
+        /// Multiplied with the texture sample; tint sprites or colour solids.
+        color: [f32; 4],
+        uv: [f32; 4],
+        layer: i32,
+    },
+    /// Solid-coloured quad. `x, y` is the centre, `rotation` in radians.
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rotation: f32,
+        color: [f32; 4],
+        layer: i32,
+    },
+    /// Solid-coloured circle. `x, y` is the centre.
+    Circle {
+        x: f32,
+        y: f32,
+        radius: f32,
+        color: [f32; 4],
+        layer: i32,
+    },
+    /// Solid-coloured line segment with the given thickness.
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        thickness: f32,
+        color: [f32; 4],
+        layer: i32,
+    },
+    /// Textured quad sampled from one layer of a [`TextureArray`].
+    ///
+    /// Additive to the single-atlas path: [`DrawCommand::Sprite`] keeps taking
+    /// a plain [`Texture2D`], while this variant selects `layer_index` inside a
+    /// `GL_TEXTURE_2D_ARRAY`. `x, y` is the centre and `uv` is
+    /// `[u, v, du, dv]` inside that layer.
+    ArraySprite {
+        texture: TextureArray,
+        layer_index: u32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rotation: f32,
+        color: [f32; 4],
+        uv: [f32; 4],
+        layer: i32,
+    },
+}
+
+impl DrawCommand {
+    /// The layer/Z key of this command.
+    pub fn layer(&self) -> i32 {
+        match *self {
+            DrawCommand::Sprite { layer, .. }
+            | DrawCommand::Rect { layer, .. }
+            | DrawCommand::Circle { layer, .. }
+            | DrawCommand::Line { layer, .. }
+            | DrawCommand::ArraySprite { layer, .. } => layer,
+        }
+    }
+
+    /// Whether a command tagged with `detail` is worth submitting at `lod`.
+    ///
+    /// `detail` counts fineness: 0 is essential geometry (silhouettes, terrain),
+    /// 1 is medium detail and 2 is the finest. Higher [`Camera2D::lod`] values
+    /// mean the camera is zoomed further out, so the finest detail is dropped
+    /// first: a level is drawn when `lod + detail <= MAX_LOD`.
+    ///
+    /// This is only a convention; callers tag their own optional detail and
+    /// skip submitting a command when this returns `false`.
+    ///
+    /// [`Camera2D::lod`]: crate::renderer::Camera2D::lod
+    pub fn visible_at_lod(lod: u8, detail: u8) -> bool {
+        lod.saturating_add(detail) <= MAX_LOD
+    }
+}
+
+/// One slice of a texture array: the array handle plus the layer to sample.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArraySlice {
+    pub texture: TextureArray,
+    pub layer: u32,
+}
+
+pub(crate) struct Instance {
+    pub(super) data: [f32; FLOATS_PER_INSTANCE],
+    pub(super) layer: i32,
+    /// Generational handle kept so the raw GL texture can be resolved at draw
+    /// time (and validated by `resources`). Unused (default) for array slices.
+    pub(super) texture: Texture2D,
+    /// Set when this instance samples a texture array instead of `texture`.
+    pub(super) array: Option<ArraySlice>,
+    /// Stable numeric key used for grouping/sorting.
+    pub(super) texture_key: u64,
+}
+
+impl Instance {
+    /// Whether two instances belong in the same texture run.
+    pub(super) fn same_texture(&self, other: &Self) -> bool {
+        self.texture_key == other.texture_key
+            && self.array == other.array
+            && self.texture == other.texture
+    }
+}
+
+#[cfg(test)]
+impl Instance {
+    /// Minimal instance for batching tests (no GL resources needed).
+    pub(super) fn for_test(layer: i32, texture_key: u64) -> Self {
+        Self {
+            data: [0.0; FLOATS_PER_INSTANCE],
+            layer,
+            texture: Texture2D::default(),
+            array: None,
+            texture_key,
+        }
+    }
+}
+
+// Flat vertex layout: grouping the 9 fields would add noise for no gain.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pack(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    uv: [f32; 4],
+    color: [f32; 4],
+    rotation: f32,
+    shape: f32,
+    layer: i32,
+) -> [f32; FLOATS_PER_INSTANCE] {
+    [
+        x,
+        y,
+        w,
+        h, //
+        uv[0],
+        uv[1],
+        uv[2],
+        uv[3], //
+        color[0],
+        color[1],
+        color[2],
+        color[3], //
+        rotation,
+        shape,
+        layer as f32,
+        0.0,
+    ]
+}
+
+/// One-time VAO setup for the instanced attributes: enable each attribute and
+/// set its divisor to 1. Divisor and enable state live in the VAO, so this only
+/// needs to run once per VAO, not once per batch.
+pub(crate) unsafe fn configure_instance_attributes(gl: &glow::Context) {
+    // SAFETY: caller guarantees a current GL context and a bound VAO.
+    unsafe {
+        for index in 1..=4 {
+            gl.enable_vertex_attrib_array(index);
+            gl.vertex_attrib_divisor(index, 1);
+        }
+    }
+}
+
+/// Point the instance attributes at the batch starting at `base_offset`.
+///
+/// # GL 3.3 limitation
+///
+/// `glDrawArraysInstanced` has no base-instance argument in GL 3.3, so each
+/// disjoint batch must re-point the four instance attributes at its slice of
+/// the shared instance buffer. Only the four `vertexAttribPointer` calls are
+/// repeated: enable state and divisors are configured once in
+/// [`configure_instance_attributes`]. A GL 4.2+ build could instead use
+/// `glDrawArraysInstancedBaseInstance` and avoid this entirely.
+pub(crate) unsafe fn set_instance_pointers(gl: &glow::Context, base_offset: i32) {
+    // SAFETY: caller guarantees a current GL context and valid attribute indices.
+    unsafe {
+        for (index, offset) in [(1, 0i32), (2, 16), (3, 32), (4, 48)] {
+            gl.vertex_attrib_pointer_f32(
+                index,
+                4,
+                glow::FLOAT,
+                false,
+                INSTANCE_STRIDE,
+                base_offset + offset,
+            );
+        }
+    }
+}

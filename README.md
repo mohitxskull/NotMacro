@@ -1,0 +1,119 @@
+# NotMacro
+
+NotMacro is a **desktop-only, deterministic, high-entity-count, procedural 2D
+simulation engine** written in Rust. The included game is a playable RTS
+vertical slice: 300 units fight, you select them and issue move orders, and
+everything you see and hear is generated at runtime.
+
+There are no asset files. Sprites, terrain tiles, the bitmap font, the map and
+the audio are all synthesized from code and seeded randomness, then uploaded to
+the GPU once. The same seed always produces the same world and the same
+simulation result.
+
+## No asset files
+
+Nothing is ever loaded from disk. Content is generated in memory at startup:
+
+- `procedural/` packs generated sprites, tileable terrain and a 5x7 font into
+  one atlas texture and caches it on the GPU.
+- `crates/game/src/world/` generates the 256x256 tile map and both armies from a
+  seeded RNG.
+- `audio/` synthesizes every sound effect with oscillators and envelopes.
+
+The only image dependency (`image`) is used as an in-memory pixel buffer, never
+to load files. This keeps the binary self-contained and the output reproducible.
+
+## Stack
+
+| Crate | Version | Role |
+| --- | --- | --- |
+| winit | 0.30 | Window and event loop |
+| glutin | 0.32 | OpenGL context / surface |
+| glow | 0.18 | Safe-ish OpenGL bindings |
+| glam | 0.34 | Vector / matrix math |
+| slotmap | 1.1 | Generational GPU resource handles |
+| hecs | 0.11 | Entity-component storage |
+| cpal | 0.18 | Audio output |
+| rand | 0.10 | Seeded randomness (`rand_chacha` for determinism) |
+
+## Running
+
+```sh
+cargo run -p notmacro-game            # debug build (slower; use release for smooth play)
+cargo run -p notmacro-game --release  # recommended: 300 units + instanced rendering
+```
+
+A 1280x720 window opens, generates the atlas and map, and starts the match.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| `W` `A` `S` `D` / arrow keys | Pan the camera |
+| `+` / `-` (or mouse wheel) | Zoom (clamped to 0.25x..4x) |
+| Left-drag | Select player units inside the rectangle |
+| Right-click | Order selected units to move there |
+| `Esc` | Quit |
+
+The debug overlay (top-left) shows FPS, live entity count, simulation tick,
+projectile count and zoom.
+
+## Tests
+
+```sh
+cargo test
+```
+
+Besides unit tests for the clock, ECS ordering, camera math and procedural
+generation, the suite includes `same_seed_produces_identical_checksum`, which
+runs the full game headlessly twice from the same seed and asserts the final
+state hashes match. `combat_produces_events_and_casualties` confirms the
+simulation actually fights and loses units.
+
+## Determinism
+
+All simulation state is integer based. The simulation runs on a fixed 60 Hz
+tick driven by a seeded `ChaCha20` RNG; floating point is used only for the
+render/audio-facing views (`f32` sprite positions, event positions) and the
+frame-clock accumulator. Entity iteration and removal are sorted by entity id,
+so archetype layout never affects the result. Given the same seed and inputs,
+two runs produce identical checksums.
+
+## Layout
+
+This is a Cargo workspace with two crates. The dependency direction is
+engine ← game: the engine crate knows nothing about the RTS.
+
+- `crates/engine/` — the generic engine library (no game code).
+  - `src/lib.rs` — `Engine`, winit event loop, GL frame loop and `run_with`.
+  - `src/context.rs` — `Context` (window, GL context, input) and `InputState`.
+  - `src/resources.rs` — generational GPU resource arena with deferred deletion.
+  - `src/sim.rs` — fixed-tick clock, seeded RNG, keyed streams and state hashing.
+  - `src/ecs.rs` — deterministic facade over `hecs`.
+  - `src/rng.rs` — keyed per-system/per-entity random streams.
+  - `src/anim.rs` — tick-driven sprite animation clips, animators and sets.
+  - `src/profiler.rs` — opt-in RAII CPU profiler for development.
+  - `src/audio/` — procedural synthesizer on `cpal` (`device`, `synth`, `voice`,
+    `effects`, `presets`).
+  - `src/procedural/` — in-memory content bakery: atlas packing, sprites, font
+    and pixel helpers.
+  - `src/renderer/` — batched instanced 2D renderer: `batch/`, `camera`, `post`,
+    `shader` and `texture_array`.
+  - `src/persistence/` — save files, deterministic replays and sectioned
+    containers (`codec`, `replay`, `sectioned/`, `snapshot`).
+  - `examples/` — `bench`, `anim_demo` and `post_demo`.
+- `crates/game/` — the first game (RTS) and the binary; depends on `notmacro-engine`.
+  - `src/main.rs` / `src/app/` — the playable binary: engine setup, frame loop,
+    screens, HUD, input, rendering and persistence UI.
+  - `src/world/` — RTS rules: map, armies, pathfinding, combat, fog, economy,
+    AI, scheduling and state checksums.
+  - `src/prelude.rs` / `src/lib.rs` — the library surface used by the binary and
+    the headless tests.
+
+## Roadmap
+
+- Optional `wgpu` backend as a feature flag (deferred; OpenGL 3.3 core today).
+- Procedural music and richer SFX layering (deferred).
+
+Deterministic saves and input replays have shipped: `persistence` provides
+`SaveFile`, `Replay` and the sectioned container format.

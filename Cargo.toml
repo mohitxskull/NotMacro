@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/game"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+module_inception = "warn"
+too_many_lines = "warn"
+dbg_macro = "deny"
+todo = "warn"
+
+# Dependencies are intentionally staged for later waves; silence Cargo's
+# "unused dependency" lint until those agents wire them in.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

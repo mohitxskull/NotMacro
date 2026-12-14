@@ -1,0 +1,131 @@
+//! Buildings: HQ and barracks entities, spawning and queries.
+//!
+//! A building is an entity carrying [`Building`] plus the shared
+//! [`Position`], [`Team`] and [`Health`] components, so combat and rendering
+//! treat it like any other damageable entity.
+
+use notmacro_engine::ecs::EntityHandle as Entity;
+use notmacro_engine::ecs::{Ecs, Health, Position};
+
+use super::map::MAP_H;
+use super::units::PLAYER_TEAM;
+use super::{Game, Team};
+
+/// Hit points of an HQ.
+pub const HQ_HEALTH: i32 = 600;
+/// Hit points of a barracks.
+pub const BARRACKS_HEALTH: i32 = 300;
+
+/// The building types in the vertical slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuildingKind {
+    /// Headquarters: pays income and decides the win/lose condition.
+    Hq,
+    /// Barracks: required to produce units.
+    Barracks,
+}
+
+impl BuildingKind {
+    /// Stable numeric code for hashing and event payloads.
+    pub fn code(self) -> u8 {
+        match self {
+            BuildingKind::Hq => 0,
+            BuildingKind::Barracks => 1,
+        }
+    }
+
+    /// Starting/maximum hit points for this building type.
+    pub fn max_health(self) -> i32 {
+        match self {
+            BuildingKind::Hq => HQ_HEALTH,
+            BuildingKind::Barracks => BARRACKS_HEALTH,
+        }
+    }
+}
+
+/// Marker/data component for a building entity.
+///
+/// `Position`, `Team` and `Health` live in the shared engine components.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Building {
+    pub kind: BuildingKind,
+    pub team: u8,
+}
+
+impl Game {
+    /// Spawns one building and returns its entity.
+    pub(super) fn spawn_building(
+        &mut self,
+        kind: BuildingKind,
+        team: u8,
+        x: i32,
+        y: i32,
+    ) -> Entity {
+        self.ecs.spawn((
+            Position::new(x, y),
+            Health::new(kind.max_health()),
+            Team(team),
+            Building { kind, team },
+        ))
+    }
+
+    /// Places the starting HQ + barracks for both teams near their armies.
+    pub(super) fn spawn_starting_buildings(&mut self) {
+        for team in [PLAYER_TEAM, 1u8] {
+            let (hq_x, barracks_x) = if team == PLAYER_TEAM {
+                (96, 104)
+            } else {
+                (160, 152)
+            };
+            self.spawn_building(BuildingKind::Hq, team, hq_x, MAP_H / 2);
+            self.spawn_building(BuildingKind::Barracks, team, barracks_x, MAP_H / 2);
+        }
+    }
+
+    /// Total number of living buildings owned by `team`.
+    pub fn building_count(&self, team: u8) -> usize {
+        self.ecs
+            .query::<(&Building, &Team)>()
+            .iter()
+            .filter(|(building, owner)| building.team == team && owner.0 == team)
+            .count()
+    }
+
+    /// Number of living buildings of one kind owned by `team`.
+    pub(super) fn building_count_kind(&self, team: u8, kind: BuildingKind) -> usize {
+        building_count_kind_impl(&self.ecs, team, kind)
+    }
+
+    /// The lowest-id living building of `kind` for `team`, with its position.
+    pub(super) fn first_building(
+        &self,
+        team: u8,
+        kind: BuildingKind,
+    ) -> Option<(Entity, Position)> {
+        first_building_impl(&self.ecs, team, kind)
+    }
+}
+
+/// Number of living buildings of one kind owned by `team`.
+pub(crate) fn building_count_kind_impl(ecs: &Ecs, team: u8, kind: BuildingKind) -> usize {
+    ecs.query::<(&Building, &Team)>()
+        .iter()
+        .filter(|(building, owner)| building.team == team && owner.0 == team)
+        .filter(|(building, _)| building.kind == kind)
+        .count()
+}
+
+/// The lowest-id living building of `kind` for `team`, with its position.
+pub(crate) fn first_building_impl(
+    ecs: &Ecs,
+    team: u8,
+    kind: BuildingKind,
+) -> Option<(Entity, Position)> {
+    let mut found = None;
+    ecs.for_each_ordered::<(&Position, &Building, &Team), _>(|entity, (pos, building, owner)| {
+        if found.is_none() && building.team == team && owner.0 == team && building.kind == kind {
+            found = Some((entity, *pos));
+        }
+    });
+    found
+}

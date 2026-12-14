@@ -1,0 +1,119 @@
+//! Keyboard and mouse input: camera pan/zoom plus selection and move orders.
+
+use std::collections::HashSet;
+
+use notmacro_engine::glam::Vec2;
+use notmacro_engine::Engine;
+use notmacro_engine::KeyCode;
+use notmacro_game::world::{PlayerCommand, MAP_H, MAP_W};
+
+use super::{AppState, TILE};
+
+/// Input snapshot copied out of the engine so the borrow ends before we touch
+/// other engine fields (e.g. the scroll accumulator).
+#[derive(Clone)]
+pub(super) struct FrameInput {
+    pub(super) mouse_x: f32,
+    pub(super) mouse_y: f32,
+    pub(super) left: bool,
+    pub(super) right: bool,
+    /// Held keys this frame, used for edge-triggered hotkeys.
+    pub(super) keys: Vec<KeyCode>,
+    pan: Vec2,
+    zoom_dir: f32,
+}
+
+/// Whether `key` went down this frame and was not held last frame.
+pub(super) fn just_pressed(input: &FrameInput, previous: &HashSet<KeyCode>, key: KeyCode) -> bool {
+    input.keys.contains(&key) && !previous.contains(&key)
+}
+
+pub(super) fn read_input(engine: &Engine) -> FrameInput {
+    let input = &engine.context.input;
+    let keys = &input.keys;
+
+    let mut pan = Vec2::ZERO;
+    if keys.contains(&KeyCode::KeyW) || keys.contains(&KeyCode::ArrowUp) {
+        pan.y -= 1.0;
+    }
+    if keys.contains(&KeyCode::KeyS) || keys.contains(&KeyCode::ArrowDown) {
+        pan.y += 1.0;
+    }
+    if keys.contains(&KeyCode::KeyA) || keys.contains(&KeyCode::ArrowLeft) {
+        pan.x -= 1.0;
+    }
+    if keys.contains(&KeyCode::KeyD) || keys.contains(&KeyCode::ArrowRight) {
+        pan.x += 1.0;
+    }
+
+    let mut zoom_dir = 0.0;
+    if keys.contains(&KeyCode::Equal) || keys.contains(&KeyCode::NumpadAdd) {
+        zoom_dir += 1.0;
+    }
+    if keys.contains(&KeyCode::Minus) || keys.contains(&KeyCode::NumpadSubtract) {
+        zoom_dir -= 1.0;
+    }
+
+    FrameInput {
+        mouse_x: input.mouse_x,
+        mouse_y: input.mouse_y,
+        left: input.mouse_left,
+        right: input.mouse_right,
+        keys: keys.iter().copied().collect(),
+        pan,
+        zoom_dir,
+    }
+}
+
+pub(super) fn world_to_tile(p: Vec2) -> (i32, i32) {
+    ((p.x / TILE).floor() as i32, (p.y / TILE).floor() as i32)
+}
+
+/// Pans and zooms the camera from this frame's input, clamps it to the map and
+/// hands it to the renderer.
+pub(super) fn update_camera(state: &mut AppState, input: &FrameInput, wheel: f32, dtf: f32) {
+    if input.pan != Vec2::ZERO {
+        state.camera.position += input.pan.normalize() * 600.0 * dtf / state.camera.zoom;
+    }
+    let zoom_dir = input.zoom_dir + wheel;
+    if zoom_dir != 0.0 {
+        state.camera.zoom = (state.camera.zoom * (1.0 + zoom_dir * 0.1)).clamp(0.25, 4.0);
+    }
+    state.camera.position.x = state.camera.position.x.clamp(0.0, MAP_W as f32 * TILE);
+    state.camera.position.y = state.camera.position.y.clamp(0.0, MAP_H as f32 * TILE);
+    state.renderer.set_camera(state.camera);
+}
+
+/// Handles mouse-button edges: left drag selects a rectangle, right click
+/// issues a move order, both in tile coordinates.
+///
+/// Nothing is applied here: the commands are returned so the caller can queue
+/// them on the game (and record them for the replay) in input order.
+pub(super) fn handle_pointer(
+    state: &mut AppState,
+    input: &FrameInput,
+    cursor_world: Vec2,
+) -> Vec<PlayerCommand> {
+    let mut commands = Vec::new();
+    if input.left && !state.prev_left {
+        state.drag_start = Some(cursor_world);
+    }
+    if !input.left && state.prev_left {
+        if let Some(start) = state.drag_start.take() {
+            let (x0, y0) = world_to_tile(start);
+            let (x1, y1) = world_to_tile(cursor_world);
+            commands.push(PlayerCommand::Select { x0, y0, x1, y1 });
+        }
+    }
+    if input.right && !state.prev_right {
+        let (x, y) = world_to_tile(cursor_world);
+        let attack_move =
+            input.keys.contains(&KeyCode::ShiftLeft) || input.keys.contains(&KeyCode::ShiftRight);
+        commands.push(if attack_move {
+            PlayerCommand::AttackMove { x, y }
+        } else {
+            PlayerCommand::Move { x, y }
+        });
+    }
+    commands
+}

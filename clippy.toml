@@ -1,0 +1,2 @@
+# Lint tuning only; no MSRV is set because the workspace does not declare one.
+too-many-lines-threshold = 400

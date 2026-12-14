@@ -1,0 +1,20 @@
+[package]
+name = "notmacro-game"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "notmacro_game"
+path = "src/lib.rs"
+
+[[bin]]
+name = "notmacro-game"
+path = "src/main.rs"
+
+[dependencies]
+# The engine facade re-exports the platform/math/ECS/RNG crates game code needs,
+# so the game depends only on the engine (see `notmacro_engine`'s root exports).
+notmacro-engine = { path = "../engine" }
+
+[lints]
+workspace = true

@@ -1,0 +1,46 @@
+//! Neighbour table and hierarchical path queries.
+
+use crate::world::components::ComponentGraph;
+use crate::world::map::{TileKind, MAP_H, MAP_W};
+use crate::world::Game;
+
+/// Orthogonal and diagonal neighbours with 10/14 cost weights.
+pub(crate) const NEIGHBORS: [(i32, i32, u32); 8] = [
+    (0, -1, 10),
+    (1, 0, 10),
+    (0, 1, 10),
+    (-1, 0, 10),
+    (1, -1, 14),
+    (1, 1, 14),
+    (-1, 1, 14),
+    (-1, -1, 14),
+];
+
+impl Game {
+    /// Hierarchical path query between two tiles.
+    ///
+    /// Returns the tiles from `start` to `goal` inclusive, or `None` when the
+    /// endpoints are blocked/out of bounds or lie in different connected
+    /// components. The move system still steps along the optimal flow field;
+    /// this query is the long-range reachability/route oracle.
+    pub fn find_path(&self, start: (i32, i32), goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
+        self.path_graph.find_path(start, goal)
+    }
+
+    /// Rebuilds the multi-level component graph from the current tilemap.
+    ///
+    /// Buildings do not block movement in this vertical slice, so the graph
+    /// only depends on terrain; it is built once in [`Game::new`]. Call this
+    /// again if blocked tiles are ever introduced.
+    pub(crate) fn rebuild_path_graph(&mut self) {
+        let len = self.tiles.len();
+        // Every terrain kind is passable; impassability would be folded in here.
+        let passable = vec![true; len];
+        let costs: Vec<u32> = self
+            .tiles
+            .iter()
+            .map(|tile| TileKind::from_u8(*tile).move_cost())
+            .collect();
+        self.path_graph = ComponentGraph::build(MAP_W, MAP_H, &passable, &costs);
+    }
+}

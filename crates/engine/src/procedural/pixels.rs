@@ -1,0 +1,59 @@
+//! Small in-memory RGBA pixel drawing helpers shared by the generators.
+
+use image::{Rgba, RgbaImage};
+
+#[inline]
+pub fn put(img: &mut RgbaImage, x: u32, y: u32, rgba: [u8; 4]) {
+    if x < img.width() && y < img.height() {
+        img.put_pixel(x, y, Rgba(rgba));
+    }
+}
+
+pub fn blit(dst: &mut RgbaImage, src: &RgbaImage, dx: u32, dy: u32) {
+    for y in 0..src.height() {
+        for x in 0..src.width() {
+            let p = *src.get_pixel(x, y);
+            put(dst, dx + x, dy + y, p.0);
+        }
+    }
+}
+
+pub fn filled_circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, color: [u8; 4]) {
+    let r2 = r * r;
+    for y in (cy - r)..=(cy + r) {
+        for x in (cx - r)..=(cx + r) {
+            let dx = x - cx;
+            let dy = y - cy;
+            if dx * dx + dy * dy <= r2 {
+                put(img, x as u32, y as u32, color);
+            }
+        }
+    }
+}
+
+pub fn filled_rect(img: &mut RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, color: [u8; 4]) {
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            put(img, x as u32, y as u32, color);
+        }
+    }
+}
+
+pub fn thick_line(
+    img: &mut RgbaImage,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thickness: i32,
+    color: [u8; 4],
+) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = (x0 as f32 + (x1 - x0) as f32 * t).round() as i32;
+        let y = (y0 as f32 + (y1 - y0) as f32 * t).round() as i32;
+        let h = thickness / 2;
+        filled_rect(img, x - h, y - h, x + h, y + h, color);
+    }
+}
