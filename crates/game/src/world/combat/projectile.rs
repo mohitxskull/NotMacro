@@ -26,6 +26,26 @@ const PROJECTILE_TTL: u32 = 32;
 /// Impact radius in 1/16 tile units.
 const HIT_RADIUS_FX: i64 = 14;
 
+/// Folds one candidate entry into the running nearest-hit minimum.
+fn consider_hit_entry(
+    entry: &SpatialEntry,
+    projectile: &Projectile,
+    hit: &mut Option<(i64, Entity)>,
+) {
+    if entry.team == projectile.team {
+        return;
+    }
+    let dx = entry.pos.x as i64 * 16 - projectile.fx as i64;
+    let dy = entry.pos.y as i64 * 16 - projectile.fy as i64;
+    let dist_sq = dx * dx + dy * dy;
+    if dist_sq <= HIT_RADIUS_FX * HIT_RADIUS_FX {
+        let candidate = (dist_sq, entry.entity);
+        if hit.is_none_or(|current| candidate < current) {
+            *hit = Some(candidate);
+        }
+    }
+}
+
 impl Game {
     /// Number of live projectiles.
     pub fn projectile_count(&self) -> usize {
@@ -255,37 +275,42 @@ impl Game {
             let (cx, cy) = Scratch::cell_coords(new_pos.x, new_pos.y);
             let max_ring = rect.max_ring(cx, cy);
             let grid_w = crate::world::scratch::GRID_W as usize;
-            for ring in 0..=max_ring {
-                let lower = ((ring - 1).max(0) * SPATIAL_CELL * 16) as i64;
-                let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
-                if lower * lower > bound {
-                    break;
+            // Per-cell body shared by the sparse and dense traversals.
+            let consider = |cell: usize, hit: &mut Option<(i64, Entity)>| {
+                let cell_x = (cell % grid_w) as i32;
+                let cell_y = (cell / grid_w) as i32;
+                if !rect.contains(cell_x, cell_y) {
+                    return;
                 }
-                for_each_cell_in_ring(cx, cy, ring, |cell| {
-                    let cell_x = (cell % grid_w) as i32;
-                    let cell_y = (cell / grid_w) as i32;
-                    if !rect.contains(cell_x, cell_y) {
-                        return;
+                let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
+                if cell_distance_fx_sq(projectile.fx, projectile.fy, cell_x, cell_y) > bound {
+                    return;
+                }
+                for entry in scratch.spatial.bucket(cell) {
+                    consider_hit_entry(entry, &projectile, hit);
+                }
+            };
+            // Sparse grids: read the entries grouped by block. Dense grids:
+            // ring walk, which prunes whole cells by distance.
+            let ring_cells = (2 * max_ring + 1) as usize * (2 * max_ring + 1) as usize;
+            if scratch.spatial.occupied().len() * 2 < ring_cells {
+                let (bx0, bx1, by0, by1) = rect.block_range();
+                for by in by0..=by1 {
+                    for bx in bx0..=bx1 {
+                        for entry in scratch.spatial.block(bx, by) {
+                            consider_hit_entry(entry, &projectile, &mut hit);
+                        }
                     }
+                }
+            } else {
+                for ring in 0..=max_ring {
+                    let lower = ((ring - 1).max(0) * SPATIAL_CELL * 16) as i64;
                     let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
-                    if cell_distance_fx_sq(projectile.fx, projectile.fy, cell_x, cell_y) > bound {
-                        return;
+                    if lower * lower > bound {
+                        break;
                     }
-                    for entry in scratch.spatial.bucket(cell) {
-                        if entry.team == projectile.team {
-                            continue;
-                        }
-                        let dx = entry.pos.x as i64 * 16 - projectile.fx as i64;
-                        let dy = entry.pos.y as i64 * 16 - projectile.fy as i64;
-                        let dist_sq = dx * dx + dy * dy;
-                        if dist_sq <= HIT_RADIUS_FX * HIT_RADIUS_FX {
-                            let candidate = (dist_sq, entry.entity);
-                            if hit.is_none_or(|current| candidate < current) {
-                                hit = Some(candidate);
-                            }
-                        }
-                    }
-                });
+                    for_each_cell_in_ring(cx, cy, ring, |cell| consider(cell, &mut hit));
+                }
             }
 
             if let Some((_, target)) = hit {

@@ -266,6 +266,46 @@ mod tests {
     }
 
     #[test]
+    fn block_index_covers_every_occupied_cell_once() {
+        let mut ecs = notmacro_engine::prelude::Ecs::new();
+        let entity = ecs.spawn(());
+        let mut grid = SpatialGrid::new(GRID_CELLS);
+        let positions = [
+            (0, 0),
+            (15, 15),
+            (16, 0),
+            (0, 16),
+            (31, 17),
+            (255, 255),
+            (40, 40),
+        ];
+        grid.clear();
+        for (id, (x, y)) in positions.iter().enumerate() {
+            grid.push(
+                Scratch::cell_index(*x, *y),
+                SpatialEntry {
+                    entity,
+                    stable: StableId::new(id as u64),
+                    pos: Position::new(*x, *y),
+                    team: Team(0),
+                },
+            );
+        }
+        grid.finish();
+
+        let mut seen = Vec::new();
+        for by in 0..MAP_H / 16 {
+            for bx in 0..MAP_W / 16 {
+                seen.extend(grid.block(bx, by).iter().map(|entry| entry.stable.get()));
+            }
+        }
+        seen.sort_unstable();
+        let mut expected: Vec<u64> = (0..positions.len() as u64).collect();
+        expected.sort_unstable();
+        assert_eq!(seen, expected, "every entry appears in exactly one block");
+    }
+
+    #[test]
     fn query_rect_is_the_legacy_3x3_block() {
         let rect = QueryRect::around(Position::new(40, 40));
         // 40 is in 16-tile cell 2, so the block spans tiles 16..=63.

@@ -44,6 +44,17 @@ const QUERY_CELL: i32 = 16;
 // The query rectangle arithmetic assumes the fine cell evenly divides the
 // legacy cell.
 const _: () = assert!(QUERY_CELL % SPATIAL_CELL == 0);
+/// Legacy blocks along each axis (16x16 on the 256x256 map).
+const BLOCKS_X: i32 = GRID_W / QUERY_CELL;
+const BLOCKS_Y: i32 = GRID_H / QUERY_CELL;
+const BLOCKS: usize = (BLOCKS_X * BLOCKS_Y) as usize;
+
+/// The legacy 16-tile block containing fine cell `cell`.
+fn block_index(cell: usize) -> usize {
+    let x = cell % GRID_W as usize;
+    let y = cell / GRID_W as usize;
+    (y / QUERY_CELL as usize) * BLOCKS_X as usize + x / QUERY_CELL as usize
+}
 
 /// One entry in the dense spatial broadphase grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,8 +73,10 @@ pub(crate) struct SpatialEntry {
 /// generation, so clearing is O(1) instead of touching every cell, and a
 /// bitmap of touched cells gives the sorted cell order without a sort.
 ///
-/// Cell order within a bucket is ECS query order. Every consumer picks a
-/// minimum with a total-order tie-break, so the order cannot change the
+/// Entries are also grouped by legacy 16-tile block, so a sparse query reads
+/// one contiguous slice per block instead of touching thousands of empty fine
+/// cells. Cell order within a bucket is ECS query order. Every consumer picks
+/// a minimum with a total-order tie-break, so the order cannot change the
 /// outcome.
 #[derive(Debug)]
 pub(crate) struct SpatialGrid {
@@ -75,6 +88,13 @@ pub(crate) struct SpatialGrid {
     touched: Vec<u64>,
     entries: Vec<SpatialEntry>,
     sorted: Vec<SpatialEntry>,
+    /// Occupied cell indices in ascending order for the current generation.
+    occupied: Vec<u32>,
+    /// Entries grouped by legacy 16-tile block.
+    blocked: Vec<SpatialEntry>,
+    /// `block_starts[b]..block_starts[b + 1]` is block `b`'s slice of `blocked`.
+    block_starts: Vec<u32>,
+    block_cursor: Vec<u32>,
 }
 
 impl SpatialGrid {
@@ -88,6 +108,10 @@ impl SpatialGrid {
             touched: vec![0; cells.div_ceil(64)],
             entries: Vec::new(),
             sorted: Vec::new(),
+            occupied: Vec::new(),
+            blocked: Vec::new(),
+            block_starts: vec![0; BLOCKS + 1],
+            block_cursor: vec![0; BLOCKS],
         }
     }
 
@@ -100,6 +124,9 @@ impl SpatialGrid {
             self.epoch = 1;
         }
         self.entries.clear();
+        self.occupied.clear();
+        self.blocked.clear();
+        self.block_starts.fill(0);
     }
 
     /// Adds `entry` to cell `cell`. Call [`SpatialGrid::finish`] afterwards.
@@ -128,6 +155,7 @@ impl SpatialGrid {
                 let cell = word_index * 64 + bit;
                 self.starts[cell] = start;
                 self.cursor[cell] = start;
+                self.occupied.push(cell as u32);
                 start += self.counts[cell];
             }
         }
@@ -138,6 +166,28 @@ impl SpatialGrid {
             self.sorted[*slot as usize] = entry;
             *slot += 1;
         }
+
+        // Group entries by legacy block with a counting sort, so a sparse
+        // query reads one contiguous slice per block and never touches the
+        // per-cell arrays (large and cache-cold at low unit density).
+        for index in 0..self.entries.len() {
+            let entry = self.entries[index];
+            let block = block_index(cell_index(entry.pos.x, entry.pos.y));
+            self.block_starts[block + 1] += 1;
+        }
+        for index in 1..=BLOCKS {
+            self.block_starts[index] += self.block_starts[index - 1];
+        }
+        self.block_cursor
+            .copy_from_slice(&self.block_starts[..BLOCKS]);
+        self.blocked.resize(self.entries.len(), self.entries[0]);
+        for index in 0..self.entries.len() {
+            let entry = self.entries[index];
+            let block = block_index(cell_index(entry.pos.x, entry.pos.y));
+            let slot = self.block_cursor[block] as usize;
+            self.blocked[slot] = entry;
+            self.block_cursor[block] += 1;
+        }
     }
 
     /// Iterates one cell's entries.
@@ -147,6 +197,28 @@ impl SpatialGrid {
         }
         let start = self.starts[cell] as usize;
         &self.sorted[start..start + self.counts[cell] as usize]
+    }
+
+    /// Occupied cell indices for the current generation, in ascending order.
+    ///
+    /// Consumers compare this count against the query area to choose between
+    /// the sparse block traversal and the distance-pruned ring walk.
+    pub(crate) fn occupied(&self) -> &[u32] {
+        &self.occupied
+    }
+
+    /// The entries of legacy block `(bx, by)`.
+    ///
+    /// Blocks outside the grid yield an empty slice, so callers can pass a
+    /// clamped block range without extra bounds checks.
+    pub(crate) fn block(&self, bx: i32, by: i32) -> &[SpatialEntry] {
+        if bx < 0 || by < 0 || bx >= BLOCKS_X || by >= BLOCKS_Y {
+            return &[];
+        }
+        let block = by as usize * BLOCKS_X as usize + bx as usize;
+        let start = self.block_starts[block] as usize;
+        let end = self.block_starts[block + 1] as usize;
+        &self.blocked[start..end]
     }
 
     /// Capacity of the shared entry storage (test introspection).
@@ -208,6 +280,16 @@ impl QueryRect {
     /// Whether fine cell `(cx, cy)` intersects the rectangle.
     pub(crate) fn contains(&self, cx: i32, cy: i32) -> bool {
         cx >= self.min_cx && cx <= self.max_cx && cy >= self.min_cy && cy <= self.max_cy
+    }
+
+    /// The legacy block range `(min_x, max_x, min_y, max_y)` the rect covers.
+    pub(crate) fn block_range(&self) -> (i32, i32, i32, i32) {
+        (
+            self.min_cx / QUERY_CELL,
+            self.max_cx / QUERY_CELL,
+            self.min_cy / QUERY_CELL,
+            self.max_cy / QUERY_CELL,
+        )
     }
 
     /// The largest ring around `(cx, cy)` that can still intersect the rect.
