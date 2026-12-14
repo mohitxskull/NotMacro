@@ -14,8 +14,8 @@
 //! # Usage
 //!
 //! ```text
-//! cargo run --release --example bench -p notmacro-engine
-//! cargo run --release --example bench -p notmacro-engine -- --entities 50000
+//! cargo run --release --example instancing -p notmacro-engine
+//! cargo run --release --example instancing -p notmacro-engine -- --entities 50000
 //! ```
 //!
 //! Press Escape or close the window to exit.

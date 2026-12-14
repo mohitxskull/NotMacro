@@ -111,7 +111,7 @@ engine ← game: the engine crate knows nothing about the RTS.
     `shader` and `texture_array`.
   - `src/persistence/` — save files, deterministic replays and sectioned
     containers (`codec`, `replay`, `sectioned/`, `snapshot`).
-  - `examples/` — `bench`, `anim_demo` and `post_demo`.
+  - `examples/` — `instancing`, `animation` and `post_processing`; microbenchmarks live in `benches/`.
 - `crates/game/` — the first game (RTS) and the binary; depends on `notmacro-engine`.
   - `src/main.rs` / `src/app/` — the playable binary: engine setup, frame loop,
     screens, HUD, input, rendering and persistence UI.

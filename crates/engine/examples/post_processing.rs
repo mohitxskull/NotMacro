@@ -7,7 +7,7 @@
 //! before presenting to the window.
 //!
 //! ```text
-//! cargo run --example post_demo -p notmacro-engine
+//! cargo run --example post_processing -p notmacro-engine
 //! ```
 //!
 //! Close the window to exit.
@@ -50,12 +50,12 @@ impl Demo {
 
         let mut resources = Resources::new();
         let renderer = Renderer::new(&engine.context.gl, &mut resources).unwrap_or_else(|error| {
-            eprintln!("post_demo: failed to create renderer: {error}");
+            eprintln!("post_processing: failed to create renderer: {error}");
             std::process::exit(1);
         });
         let post = PostProcess::new(&engine.context.gl, &mut resources, width, height)
             .unwrap_or_else(|error| {
-                eprintln!("post_demo: failed to create post-process pass: {error}");
+                eprintln!("post_processing: failed to create post-process pass: {error}");
                 std::process::exit(1);
             });
 

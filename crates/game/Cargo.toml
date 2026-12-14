@@ -11,6 +11,11 @@ path = "src/lib.rs"
 name = "notmacro-game"
 path = "src/main.rs"
 
+# Dependency-free microbenchmarks (std::time only, custom main).
+[[bench]]
+name = "microbench"
+harness = false
+
 [dependencies]
 # The engine facade re-exports the platform/math/ECS/RNG crates game code needs,
 # so the game depends only on the engine (see `notmacro_engine`'s root exports).

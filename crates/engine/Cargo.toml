@@ -9,6 +9,11 @@ license = "MIT OR Apache-2.0"
 name = "notmacro_engine"
 path = "src/lib.rs"
 
+# Dependency-free microbenchmarks (std::time only, custom main).
+[[bench]]
+name = "microbench"
+harness = false
+
 # All versions below are the latest STABLE releases on crates.io as of 2026-12-14
 # (verified via the crates.io API; winit 0.31.x is still beta, so 0.30.13 is pinned).
 [dependencies]

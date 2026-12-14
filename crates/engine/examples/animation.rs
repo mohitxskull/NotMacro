@@ -5,7 +5,7 @@
 //! shows a looping clip wrapping around, and lists a named [`AnimationSet`].
 //!
 //! ```text
-//! cargo run --example anim_demo -p notmacro-engine
+//! cargo run --example animation -p notmacro-engine
 //! ```
 
 use notmacro_engine::anim::{AnimationClip, AnimationSet, Animator};
