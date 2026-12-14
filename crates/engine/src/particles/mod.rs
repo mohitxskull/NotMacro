@@ -33,15 +33,15 @@
 //!
 //! - `particle`: [`Particle`], [`ParticleShape`] and the [`Range`] sampler.
 //! - `emitter`: [`Emitter`] configuration.
-//! - `pool`: [`Particles`], the fixed-capacity ring pool and its render path.
+//! - `system`: [`Particles`], the fixed-capacity ring pool and its render path.
 
 mod emitter;
 mod particle;
-mod pool;
+mod system;
 
 #[cfg(test)]
 mod tests;
 
 pub use emitter::Emitter;
 pub use particle::{Particle, ParticleShape, Range};
-pub use pool::{Particles, MAX_DT};
+pub use system::{Particles, MAX_DT};

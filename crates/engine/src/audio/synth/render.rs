@@ -1,6 +1,6 @@
 //! Per-sample stereo mixdown of one callback block.
 
-use crate::audio::effects::{soft_clip, ECHO_LEN};
+use crate::audio::spatial::{soft_clip, ECHO_LEN};
 
 use super::SynthEngine;
 

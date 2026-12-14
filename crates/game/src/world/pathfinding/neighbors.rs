@@ -1,6 +1,6 @@
 //! Neighbour table and hierarchical path queries.
 
-use crate::world::components::ComponentGraph;
+use super::ComponentGraph;
 use crate::world::map::{TileKind, MAP_H, MAP_W};
 use crate::world::Game;
 

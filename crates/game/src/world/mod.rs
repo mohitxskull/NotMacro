@@ -9,9 +9,9 @@ mod buildings;
 mod checksum;
 mod combat;
 mod commands;
-mod components;
 mod driver;
 mod economy;
+mod entity;
 mod events;
 mod fog;
 mod identity;
@@ -19,7 +19,6 @@ mod map;
 mod pathfinding;
 mod persist;
 mod production;
-mod rts;
 mod schedule;
 mod scratch;
 mod selection;
@@ -40,16 +39,15 @@ pub use ai::{AiManager, AiPlan, AiState, AiSub, AI_TEAM};
 pub use buildings::{Building, BuildingKind};
 pub use commands::{CommandBuffer, CommandInbox, PlayerCommand, DEFAULT_COMMAND_DELAY};
 pub use economy::{Resources, TEAM_COUNT};
+pub use entity::{AttackCooldown, Order, Projectile, Selected, Team, UnitKind};
 pub use events::{BuildEvent, GameEvent};
 pub use identity::StableId;
 pub use map::{TileKind, MAP_H, MAP_W, TILE_DIRT, TILE_GRASS, TILE_ROAD};
 pub use production::ProductionOrder;
-pub use rts::{AttackCooldown, Order, Projectile, Selected, Team, UnitKind};
 pub use units::PLAYER_TEAM;
 pub use view::{BuildingView, ProjectileView, SpriteView};
 
-use components::ComponentGraph;
-use pathfinding::FlowField;
+use pathfinding::{ComponentGraph, FlowField};
 use scratch::Scratch;
 
 /// The result of the match as seen from the player's side.

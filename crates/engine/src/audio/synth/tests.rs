@@ -4,8 +4,8 @@ use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 use crate::audio::bus::SharedBusGains;
-use crate::audio::effects::{distance_gain, stereo_gains};
 use crate::audio::sfx;
+use crate::audio::spatial::{distance_gain, stereo_gains};
 use crate::audio::voice::Voice;
 use crate::audio::{AudioBus, AudioEvent};
 

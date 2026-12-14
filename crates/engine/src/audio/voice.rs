@@ -1,7 +1,7 @@
 //! A single synthesised voice and the fixed-size voice pool it lives in.
 
-use super::effects::{distance_gain, stereo_gains};
 use super::presets::VoicePreset;
+use super::spatial::{distance_gain, stereo_gains};
 use super::synth::{oscillate, secs_to_samples, EnvStage, Waveform};
 use super::AudioBus;
 

@@ -58,13 +58,14 @@
 
 mod bus;
 mod device;
-mod effects;
 mod presets;
+mod spatial;
 mod synth;
 mod voice;
 
 pub use bus::AudioBus;
-pub use presets::{priority, sfx};
+pub mod priority;
+pub mod sfx;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};

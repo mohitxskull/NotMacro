@@ -26,13 +26,13 @@
 //! full rebuild over the 256x256 map is cheap, so callers rebuild instead of
 //! patching incrementally.
 
-mod graph;
+mod hierarchy;
 mod query;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use graph::ComponentGraph;
+pub(crate) use hierarchy::ComponentGraph;
 
 /// Sentinel meaning "no component" or "no node".
 pub(super) const NONE: u32 = u32::MAX;

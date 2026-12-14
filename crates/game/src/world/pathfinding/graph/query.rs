@@ -10,7 +10,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use super::graph::BlockLevel;
+use super::hierarchy::BlockLevel;
 use super::NONE;
 use crate::world::pathfinding::NEIGHBORS;
 

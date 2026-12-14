@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 use super::bus::{SharedBusGains, BUS_COUNT};
-use super::effects::ECHO_LEN;
+use super::spatial::ECHO_LEN;
 use super::voice::{Voice, MAX_VOICES};
 
 mod engine;

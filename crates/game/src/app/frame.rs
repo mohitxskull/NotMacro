@@ -9,7 +9,7 @@ use notmacro_game::world::{BuildEvent, GameEvent, GameOutcome, PlayerCommand};
 use super::input::{self, FrameInput};
 use super::screen::Screen;
 use super::state::{finish_recording, push_command, queue_hotkey, start_replay, AppState, TILE};
-use super::{hud, persistence_ui, render, screens};
+use super::{hud, overlays, persistence_ui, render};
 
 fn event_sfx(event: &GameEvent) -> (u8, f32, f32) {
     match *event {
@@ -259,7 +259,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     // 11. Screen UI, drawn over the resolved frame so lighting and the post
     //     chain never darken or distort text.
     match state.screen {
-        Screen::Menu => screens::draw_menu(engine, state, w, h, mouse, clicked),
+        Screen::Menu => overlays::draw_menu(engine, state, w, h, mouse, clicked),
         Screen::Playing | Screen::Replay => {
             hud::draw_overlay(
                 &mut state.renderer,
@@ -298,9 +298,9 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
                 hud::draw_replay_banner(&mut state.renderer, &state.assets, &state.camera, w, h);
             }
         }
-        Screen::Paused => screens::draw_pause(engine, state, w, h, mouse, clicked),
+        Screen::Paused => overlays::draw_pause(engine, state, w, h, mouse, clicked),
         Screen::GameOver(outcome) => {
-            screens::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
+            overlays::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
         }
     }
     let gl = &engine.context.gl;

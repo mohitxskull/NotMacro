@@ -44,7 +44,6 @@ pub(crate) struct ComponentGraph {
     /// Level-0 component id per tile (`NONE` when blocked).
     pub(super) tile_component: Vec<u32>,
     /// Representative centre tile of each level-0 component.
-    #[allow(dead_code)] // diagnostics / tests
     pub(super) component_center: Vec<(i32, i32)>,
     /// Aggregated levels starting at 8x8 blocks.
     pub(super) levels: Vec<BlockLevel>,

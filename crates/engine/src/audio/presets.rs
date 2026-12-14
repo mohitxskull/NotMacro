@@ -1,54 +1,6 @@
-//! Built-in sound-kind ids and the one-shot voice presets they map to.
+//! One-shot voice presets for the built-in sound kinds.
 
 use super::synth::Waveform;
-
-/// Built-in sound-kind ids used by [`Audio::play_sfx`].
-///
-/// These are **engine defaults**, not game semantics: a game is free to pass
-/// any `u8` of its own choosing. Kinds outside this table fall back to
-/// [`sfx::BLIP`] so unknown ids are always audible rather than silent.
-///
-/// [`Audio::play_sfx`]: crate::audio::Audio::play_sfx
-pub mod sfx {
-    /// Short, bright descending zap (square wave, high → low).
-    pub const ZAP: u8 = 0;
-    /// Weighty low impact with a noise crack (saw + noise layers).
-    pub const IMPACT: u8 = 1;
-    /// Noisy burst with a low thump underneath.
-    pub const BURST: u8 = 2;
-    /// Short rising acknowledgement blip (sine).
-    pub const BLIP: u8 = 3;
-    /// Descending, fading tone.
-    pub const FALLING: u8 = 4;
-}
-
-/// Importance scale for sounds competing for the fixed voice pool.
-///
-/// When all [`MAX_VOICES`] voices are busy, a new sound may only steal a voice
-/// whose effective priority is **not higher** than its own. Importance always
-/// dominates distance, so a UI sound is never stolen to make room for a world
-/// sound, however far away the UI sound is. Within one importance level,
-/// proximity to the listener decides (nearer voices are harder to steal).
-///
-/// [`MAX_VOICES`]: super::voice::MAX_VOICES
-pub mod priority {
-    /// Background ambience: the easiest sounds to steal.
-    pub const AMBIENT: u8 = 0;
-    /// Ordinary world sound effects (the default for [`Audio::play_sfx`]).
-    ///
-    /// [`Audio::play_sfx`]: crate::audio::Audio::play_sfx
-    pub const WORLD: u8 = 1;
-    /// UI feedback and other must-hear sounds.
-    pub const CRITICAL: u8 = 2;
-
-    /// Highest defined level; larger values are clamped to this.
-    pub const MAX: u8 = CRITICAL;
-
-    /// Priority used by [`Audio::play_sfx`] when none is given.
-    ///
-    /// [`Audio::play_sfx`]: crate::audio::Audio::play_sfx
-    pub const DEFAULT: u8 = WORLD;
-}
 
 /// Immutable description of a one-shot sound, applied when a voice is triggered.
 #[derive(Clone, Copy)]

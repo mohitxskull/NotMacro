@@ -58,7 +58,7 @@ impl Game {
     /// Fails (returns `false`) when the team has no barracks, the queue is
     /// full, or the team cannot afford the unit. Costs are paid up front.
     pub fn queue_unit(&mut self, team: u8, kind: UnitKind) -> bool {
-        queue_unit_impl(
+        queue_unit_in(
             &self.ecs,
             &mut self.economy.queues,
             &mut self.economy.resources,
@@ -162,7 +162,7 @@ impl Game {
 ///
 /// Fails (returns `false`) when the team has no barracks, the queue is full,
 /// or the team cannot afford the unit. Costs are paid up front.
-pub(crate) fn queue_unit_impl(
+pub(crate) fn queue_unit_in(
     ecs: &Ecs,
     queues: &mut [VecDeque<ProductionOrder>; TEAM_COUNT],
     resources: &mut [Resources; TEAM_COUNT],
@@ -174,7 +174,7 @@ pub(crate) fn queue_unit_impl(
     if index >= TEAM_COUNT {
         return false;
     }
-    if buildings::building_count_kind_impl(ecs, team, BuildingKind::Barracks) == 0 {
+    if buildings::count_buildings_of_kind(ecs, team, BuildingKind::Barracks) == 0 {
         return false;
     }
     if queues[index].len() >= MAX_QUEUE {

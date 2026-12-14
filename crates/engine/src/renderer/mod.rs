@@ -39,7 +39,7 @@ mod batch;
 mod camera;
 mod lighting;
 mod post;
-mod shader;
+mod sprite_shaders;
 mod texture_array;
 
 #[cfg(test)]
@@ -64,7 +64,7 @@ pub use post::{
     COMPOSITE_FRAGMENT_SHADER_SRC, POST_VERTEX_SHADER_SRC,
 };
 #[doc(hidden)]
-pub use shader::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
+pub use sprite_shaders::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
 // GPU-only handle with no game consumer yet; see the module docs for why it is
 // hidden rather than advertised as public API.
 #[doc(hidden)]

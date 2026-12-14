@@ -46,7 +46,7 @@ fn all_grass_game() -> Game {
 #[test]
 fn known_path_costs_on_uniform_terrain() {
     let game = all_grass_game();
-    let field = game.compute_flow((10, 10), None);
+    let field = game.compute_flow_for_test((10, 10), None);
     assert_eq!(field.dist_at(tile_index(10, 10)), 0);
     // Grass costs 3: orthogonal step 10 * 3, diagonal step 14 * 3.
     assert_eq!(field.dist_at(tile_index(11, 10)), 30);
@@ -60,7 +60,7 @@ fn known_path_costs_on_uniform_terrain() {
 fn stamped_search_matches_reference_dijkstra() {
     let game = Game::new(99);
     let target = (40, 90);
-    let field = game.compute_flow(target, None);
+    let field = game.compute_flow_for_test(target, None);
     let expected = reference_dist(&game, target);
     for (index, &expected_value) in expected.iter().enumerate() {
         assert_eq!(field.dist_at(index), expected_value, "tile {index}");
@@ -94,8 +94,8 @@ fn recycled_buffers_do_not_leak_between_searches() {
 fn repeated_search_is_deterministic() {
     let game = Game::new(99);
     let target = (40, 90);
-    let first = game.compute_flow(target, None);
-    let second = game.compute_flow(target, None);
+    let first = game.compute_flow_for_test(target, None);
+    let second = game.compute_flow_for_test(target, None);
     let expected = reference_dist(&game, target);
     for (index, &expected_value) in expected.iter().enumerate() {
         assert_eq!(first.dist_at(index), expected_value);
@@ -140,7 +140,7 @@ fn hierarchical_reachability_agrees_with_flow_field() {
     let game = Game::new(99);
     let targets = [(40, 90), (200, 15), (128, 128), (1, 250)];
     for target in targets {
-        let field = game.compute_flow(target, None);
+        let field = game.compute_flow_for_test(target, None);
         for start in [(5, 5), (128, 64), (250, 250), (77, 88)] {
             let reached = field.dist_at(tile_index(start.0, start.1)) != INF_DIST;
             assert_eq!(

@@ -1,11 +1,13 @@
 //! Flow-field pathing and move orders.
 
-mod astar;
 mod flowfield;
+mod graph;
 mod movement;
+mod neighbors;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use astar::NEIGHBORS;
-pub(crate) use flowfield::{ensure_flow_impl, FlowField};
+pub(crate) use flowfield::{ensure_flow_in, FlowField};
+pub(crate) use graph::ComponentGraph;
+pub(crate) use neighbors::NEIGHBORS;

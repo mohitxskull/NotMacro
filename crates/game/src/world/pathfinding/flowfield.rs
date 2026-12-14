@@ -63,7 +63,7 @@ impl FlowField {
 
 impl Game {
     pub(crate) fn ensure_flow(&mut self, target: (i32, i32)) {
-        ensure_flow_impl(
+        ensure_flow_in(
             &self.world.tiles,
             &mut self.path.flows,
             &mut self.path.order,
@@ -72,12 +72,12 @@ impl Game {
     }
 
     #[cfg(test)]
-    pub(super) fn compute_flow(
+    pub(super) fn compute_flow_for_test(
         &self,
         target: (i32, i32),
         recycled: Option<FlowField>,
     ) -> FlowField {
-        compute_flow_impl(&self.world.tiles, target, recycled)
+        compute_flow(&self.world.tiles, target, recycled)
     }
 }
 
@@ -85,7 +85,7 @@ impl Game {
 ///
 /// Free form so both [`Game`] and the AI's disjoint-field view can call it
 /// without borrowing a whole `Game`.
-pub(crate) fn ensure_flow_impl(
+pub(crate) fn ensure_flow_in(
     tiles: &[u8],
     flows: &mut BTreeMap<(i32, i32), FlowField>,
     flow_order: &mut Vec<(i32, i32)>,
@@ -102,13 +102,13 @@ pub(crate) fn ensure_flow_impl(
     } else {
         None
     };
-    let field = compute_flow_impl(tiles, target, recycled);
+    let field = compute_flow(tiles, target, recycled);
     flows.insert(target, field);
     flow_order.push(target);
 }
 
 /// Dijkstra distance field toward `target` over `tiles`.
-pub(super) fn compute_flow_impl(
+pub(super) fn compute_flow(
     tiles: &[u8],
     target: (i32, i32),
     recycled: Option<FlowField>,

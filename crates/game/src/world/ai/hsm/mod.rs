@@ -8,11 +8,11 @@ use notmacro_engine::sim::{Cadence, Simulation};
 
 use super::plan::{AiPlan, AiState, AiSub};
 use super::AI_TEAM;
-use crate::world::buildings::{building_count_kind_impl, first_building_impl, BuildingKind};
+use crate::world::buildings::{count_buildings_of_kind, lowest_building, BuildingKind};
 use crate::world::economy::{Resources, TEAM_COUNT};
 use crate::world::events::BuildEvent;
-use crate::world::pathfinding::{ensure_flow_impl, FlowField};
-use crate::world::production::{queue_unit_impl, ProductionOrder};
+use crate::world::pathfinding::{ensure_flow_in, FlowField};
+use crate::world::production::{queue_unit_in, ProductionOrder};
 use crate::world::{Game, GameOutcome, UnitKind};
 
 mod resume;
@@ -56,7 +56,7 @@ impl AiWorld<'_> {
     }
 
     pub(super) fn building_count_kind(&self, team: u8, kind: BuildingKind) -> usize {
-        building_count_kind_impl(self.ecs, team, kind)
+        count_buildings_of_kind(self.ecs, team, kind)
     }
 
     pub(super) fn first_building(
@@ -64,11 +64,11 @@ impl AiWorld<'_> {
         team: u8,
         kind: BuildingKind,
     ) -> Option<(Entity, Position)> {
-        first_building_impl(self.ecs, team, kind)
+        lowest_building(self.ecs, team, kind)
     }
 
     pub(super) fn queue_unit(&mut self, team: u8, kind: UnitKind) -> bool {
-        queue_unit_impl(
+        queue_unit_in(
             &*self.ecs,
             &mut *self.queues,
             &mut *self.resources,
@@ -79,7 +79,7 @@ impl AiWorld<'_> {
     }
 
     pub(super) fn ensure_flow(&mut self, target: (i32, i32)) {
-        ensure_flow_impl(self.tiles, &mut *self.flows, &mut *self.flow_order, target);
+        ensure_flow_in(self.tiles, &mut *self.flows, &mut *self.flow_order, target);
     }
 }
 

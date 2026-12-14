@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::audio::bus::{effective_gain, SharedBusGains, BUS_COUNT};
-use crate::audio::effects::ECHO_LEN;
 use crate::audio::presets::VoicePreset;
 use crate::audio::sfx;
+use crate::audio::spatial::ECHO_LEN;
 use crate::audio::voice::{
     effective_priority, select_voice, Voice, VoiceChoice, VoiceSlot, MAX_VOICES,
 };

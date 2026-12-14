@@ -96,7 +96,7 @@ impl Game {
 
     /// Number of living buildings of one kind owned by `team`.
     pub(super) fn building_count_kind(&self, team: u8, kind: BuildingKind) -> usize {
-        building_count_kind_impl(&self.ecs, team, kind)
+        count_buildings_of_kind(&self.ecs, team, kind)
     }
 
     /// The lowest-id living building of `kind` for `team`, with its position.
@@ -105,12 +105,12 @@ impl Game {
         team: u8,
         kind: BuildingKind,
     ) -> Option<(Entity, Position)> {
-        first_building_impl(&self.ecs, team, kind)
+        lowest_building(&self.ecs, team, kind)
     }
 }
 
 /// Number of living buildings of one kind owned by `team`.
-pub(crate) fn building_count_kind_impl(ecs: &Ecs, team: u8, kind: BuildingKind) -> usize {
+pub(crate) fn count_buildings_of_kind(ecs: &Ecs, team: u8, kind: BuildingKind) -> usize {
     ecs.query::<(&Building, &Team)>()
         .iter()
         .filter(|(building, owner)| building.team == team && owner.0 == team)
@@ -119,7 +119,7 @@ pub(crate) fn building_count_kind_impl(ecs: &Ecs, team: u8, kind: BuildingKind) 
 }
 
 /// The lowest-id living building of `kind` for `team`, with its position.
-pub(crate) fn first_building_impl(
+pub(crate) fn lowest_building(
     ecs: &Ecs,
     team: u8,
     kind: BuildingKind,

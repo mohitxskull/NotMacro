@@ -1,10 +1,12 @@
 //! Tilemap storage, terrain kinds and procedural terrain generation.
 
+use notmacro_engine::prelude::SplitMix64;
+
 use super::Game;
 
-/// Map dimensions in tiles.
+/// Map width in tiles.
 pub const MAP_W: i32 = 256;
-/// Map dimensions in tiles.
+/// Map height in tiles.
 pub const MAP_H: i32 = 256;
 
 /// Encoded grass tile.
@@ -68,16 +70,6 @@ impl TileKind {
 }
 
 impl Game {
-    /// Map width in tiles.
-    pub fn width(&self) -> i32 {
-        MAP_W
-    }
-
-    /// Map height in tiles.
-    pub fn height(&self) -> i32 {
-        MAP_H
-    }
-
     /// Terrain kind at `(x, y)`. Out-of-bounds coordinates yield grass.
     pub fn tile_at(&self, x: i32, y: i32) -> TileKind {
         if !in_bounds(x, y) {
@@ -106,15 +98,22 @@ pub(super) fn tile_index(x: i32, y: i32) -> usize {
     (y as usize) * (MAP_W as usize) + (x as usize)
 }
 
+/// SplitMix64's golden-ratio increment.
+///
+/// [`SplitMix64::mix`] adds it before the avalanche; the coordinate fold below
+/// also uses it, and subtracting it again preserves the historical tile hash
+/// exactly.
+const SPLITMIX_GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
+/// SplitMix64's first avalanche multiplier, used by the coordinate fold.
+const SPLITMIX_MIX_A: u64 = 0xbf58_476d_1ce4_e5b9;
+
 /// Mixes two coordinates and a seed into a `u64` (splitmix64 finalizer).
 fn hash2(seed: u64, x: i32, y: i32) -> u64 {
-    let mut value = seed ^ ((x as i64 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    value ^= (y as i64 as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value ^= value >> 30;
-    value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value ^= value >> 27;
-    value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^ (value >> 31)
+    let value = seed
+        ^ (x as i64 as u64).wrapping_mul(SPLITMIX_GAMMA)
+        ^ (y as i64 as u64).wrapping_mul(SPLITMIX_MIX_A);
+    // `mix` adds `SPLITMIX_GAMMA` before avalanching, so undo that first.
+    SplitMix64::mix(value.wrapping_sub(SPLITMIX_GAMMA))
 }
 
 fn smoothstep(t: u32) -> u32 {
