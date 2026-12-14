@@ -10,6 +10,19 @@
 //! the inner [`hecs::World`] is private so callers cannot accidentally rely on
 //! its storage-order iteration.
 //!
+//! # Deferred mutation
+//!
+//! [`CommandQueue`] records structural changes (spawn, despawn, insert,
+//! remove) and applies them at an explicit [`CommandQueue::flush`] barrier, so a
+//! system can request them while holding the borrows it already has.
+//!
+//! # Change detection
+//!
+//! [`Ecs::changes`] reports which entities gained, lost or mutated a component
+//! since the previous call. hecs 0.11 has no `Added<T>`/`Changed<T>` query
+//! filters, so the engine implements the equivalent by diffing a per-type
+//! snapshot against the world (see `changes`).
+//!
 //! # Snapshots
 //!
 //! The engine has no game components, so it cannot implement
@@ -38,11 +51,17 @@
 //! - `components`: [`Position`], [`Velocity`] and [`Health`].
 //! - `facade`: the [`Ecs`] world facade and single-entity access.
 //! - `ordered`: deterministic, entity-id-ordered iteration.
+//! - `changes`: per-component-type change detection.
+//! - `command_queue`: deferred structural mutation.
 
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
-use hecs::{Entity, World};
+use hecs::World;
 
+mod changes;
+mod command_queue;
 mod components;
 mod facade;
 mod ordered;
@@ -50,8 +69,11 @@ mod ordered;
 #[cfg(test)]
 mod tests;
 
+pub use changes::Changes;
+pub use command_queue::CommandQueue;
 pub use components::{Health, Position, Velocity};
 pub use hecs::Entity as EntityHandle;
+pub use ordered::OrderedQuery;
 
 /// A deterministic wrapper around `hecs::World`.
 ///
@@ -59,13 +81,23 @@ pub use hecs::Entity as EntityHandle;
 /// guarantees stable, entity-id-ordered iteration where order matters.
 pub struct Ecs {
     world: World,
-    /// Reusable id buffer for ordered iteration.
+    /// Reusable scratch (and per-version id cache) for ordered iteration.
     ///
-    /// The buffer is *taken out* of the mutex while it is in use and returned
-    /// afterwards, so a callback that re-enters the ECS never deadlocks: the
-    /// nested call simply finds an empty buffer and allocates its own once.
-    /// `Mutex` (rather than `RefCell`) keeps `Ecs: Send + Sync`.
-    ordered_scratch: Mutex<Vec<Entity>>,
+    /// `Mutex` (rather than `RefCell`) keeps `Ecs: Send + Sync`. The `&self`
+    /// helpers take the scratch out of the slot while a callback runs, so a
+    /// callback that re-enters the ECS never deadlocks; the `&mut self`
+    /// variants bypass the lock entirely.
+    ordered: Mutex<OrderedQuery>,
+    /// Bumped on every structural change routed through the facade.
+    ///
+    /// The ordered id cache compares this counter, so a stale cache is never
+    /// observed even if entity ids are recycled.
+    structural_version: u64,
+    /// Per-component-type change snapshots, keyed by `TypeId`.
+    ///
+    /// `Any + Send + Sync` keeps `Ecs: Send + Sync`; the concrete value is
+    /// always a `changes::ChangeTrack<T>`.
+    changes: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
 }
 
 impl Default for Ecs {

@@ -109,7 +109,9 @@ pub mod prelude {
     pub use crate::sim::{Cadence, FixedClock, RngState, Simulation, StateHash};
 
     // ECS primitives.
-    pub use crate::ecs::{Ecs, EntityHandle, Health, Position, Velocity};
+    pub use crate::ecs::{
+        Changes, CommandQueue, Ecs, EntityHandle, Health, OrderedQuery, Position, Velocity,
+    };
 
     // Deterministic parallelism.
     pub use crate::jobs::{

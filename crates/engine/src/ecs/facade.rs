@@ -1,10 +1,12 @@
 //! The [`Ecs`] world facade and single-entity access.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use hecs::{Bundle, ComponentError, Entity, Query, QueryBorrow, QueryMut, World};
 
 use super::components::Health;
+use super::ordered::OrderedQuery;
 use super::Ecs;
 
 impl Ecs {
@@ -12,8 +14,15 @@ impl Ecs {
     pub fn new() -> Self {
         Self {
             world: World::new(),
-            ordered_scratch: Mutex::new(Vec::new()),
+            ordered: Mutex::new(OrderedQuery::new()),
+            structural_version: 0,
+            changes: HashMap::new(),
         }
+    }
+
+    /// Marks the ordered id cache stale after a structural change.
+    pub(crate) fn bump_structural(&mut self) {
+        self.structural_version = self.structural_version.wrapping_add(1);
     }
 
     /// Spawns a bundle and returns its entity handle.
@@ -21,12 +30,18 @@ impl Ecs {
     /// This is the generic spawn entry point; game code builds its own
     /// component tuples and keeps genre-specific helpers in its own crate.
     pub fn spawn<B: Bundle>(&mut self, bundle: B) -> Entity {
-        self.world.spawn(bundle)
+        let entity = self.world.spawn(bundle);
+        self.bump_structural();
+        entity
     }
 
     /// Despawns `entity`. Returns `false` if it did not exist.
     pub fn despawn(&mut self, entity: Entity) -> bool {
-        self.world.despawn(entity).is_ok()
+        let removed = self.world.despawn(entity).is_ok();
+        if removed {
+            self.bump_structural();
+        }
+        removed
     }
 
     /// Whether `entity` is still alive in this world.
@@ -47,7 +62,7 @@ impl Ecs {
     /// Read-only query over all entities matching `Q`.
     ///
     /// Iteration order follows hecs archetype storage, so use
-    /// [`Ecs::query_ordered`] whenever order can affect the result.
+    /// [`Ecs::for_each_ordered`] whenever order can affect the result.
     pub fn query<Q: Query>(&self) -> QueryBorrow<'_, Q> {
         self.world.query::<Q>()
     }
@@ -122,6 +137,9 @@ impl Ecs {
                 removed.push(entity);
             }
         }
+        if !removed.is_empty() {
+            self.bump_structural();
+        }
         removed
     }
 
@@ -147,7 +165,13 @@ impl Ecs {
     }
 
     /// Removes everything. Used by tests and by full restarts.
+    ///
+    /// Change-detection snapshots are dropped too: the next
+    /// [`Ecs::changes`] call reports the new world from a clean baseline
+    /// instead of flooding the caller with removals for the old one.
     pub fn clear(&mut self) {
         self.world.clear();
+        self.changes.clear();
+        self.bump_structural();
     }
 }

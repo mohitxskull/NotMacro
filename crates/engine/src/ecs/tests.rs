@@ -1,5 +1,7 @@
 //! Component, ordering and removal coverage for the ECS facade.
 
+use hecs::Entity;
+
 use super::*;
 
 #[test]
@@ -114,6 +116,45 @@ fn for_each_ordered_filters_and_orders_across_archetypes() {
         sorted.sort_unstable();
         assert_eq!(ids, sorted, "visitation must be ascending by entity id");
     }
+}
+
+#[test]
+fn for_each_ordered_mut_matches_shared_order() {
+    let mut ecs = Ecs::new();
+    for i in 0..10 {
+        ecs.spawn((Position::new(10 - i, i),));
+    }
+    let mut shared = Vec::new();
+    ecs.for_each_ordered::<&Position, _>(|entity, _| shared.push(entity.to_bits().get()));
+    let mut exclusive = Vec::new();
+    ecs.for_each_ordered_mut::<&Position, _>(|entity, _| exclusive.push(entity.to_bits().get()));
+    assert_eq!(shared, exclusive);
+}
+
+#[test]
+fn ordered_scratch_capacity_is_reused() {
+    let mut ecs = Ecs::new();
+    for i in 0..64 {
+        ecs.spawn((Position::new(i, 0),));
+    }
+    let mut visits = 0;
+    ecs.for_each_ordered::<&Position, _>(|_, _| visits += 1);
+    let capacity = ecs.ordered_query().capacity();
+    assert!(capacity >= 64);
+    ecs.for_each_ordered::<&Position, _>(|_, _| visits += 1);
+    assert_eq!(ecs.ordered_query().capacity(), capacity);
+    assert_eq!(visits, 128);
+}
+
+#[test]
+fn entity_id_cache_tracks_structural_changes() {
+    let mut ecs = Ecs::new();
+    let a = ecs.spawn((Position::new(0, 0),));
+    assert_eq!(ecs.entity_ids_ordered(), vec![a]);
+    let b = ecs.spawn((Position::new(1, 0),));
+    assert_eq!(ecs.entity_ids_ordered(), vec![a, b]);
+    assert!(ecs.despawn(a));
+    assert_eq!(ecs.entity_ids_ordered_mut(), vec![b]);
 }
 
 #[test]
