@@ -176,18 +176,20 @@ fn order_move(world: &mut AiWorld<'_>, team: u8, target: (i32, i32)) {
     let target = (target.0.clamp(0, MAP_W - 1), target.1.clamp(0, MAP_H - 1));
     world.ensure_flow(target);
 
-    let mut units: Vec<Entity> = world
-        .ecs
-        .query::<(Entity, &Team, &Order)>()
-        .iter()
-        .filter(|(_, owner, order)| {
-            owner.0 == team && matches!(*order, Order::Idle | Order::MoveTo { .. })
-        })
-        .map(|(entity, _, _)| entity)
-        .collect();
-    units.sort_by_key(|entity| entity.to_bits().get());
-    for entity in units {
-        if let Ok(mut order) = world.ecs.get_mut::<Order>(entity) {
+    let AiWorld { ecs, units, .. } = world;
+    units.clear();
+    units.extend(
+        ecs.query::<(Entity, &Team, &Order)>()
+            .iter()
+            .filter(|(_, owner, order)| {
+                owner.0 == team && matches!(*order, Order::Idle | Order::MoveTo { .. })
+            })
+            .map(|(entity, _, _)| entity),
+    );
+    units.sort_unstable_by_key(|entity| entity.to_bits().get());
+    for index in 0..units.len() {
+        let entity = units[index];
+        if let Ok(mut order) = ecs.get_mut::<Order>(entity) {
             *order = Order::MoveTo {
                 x: target.0,
                 y: target.1,

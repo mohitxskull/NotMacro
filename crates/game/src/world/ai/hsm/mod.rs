@@ -46,6 +46,8 @@ pub(super) struct AiWorld<'a> {
     pub(super) resources: &'a mut [Resources; TEAM_COUNT],
     pub(super) queues: &'a mut [VecDeque<ProductionOrder>; TEAM_COUNT],
     pub(super) build_events: &'a mut Vec<BuildEvent>,
+    /// Reused buffer for mass-order passes.
+    pub(super) units: &'a mut Vec<Entity>,
 }
 
 impl AiWorld<'_> {
@@ -152,6 +154,7 @@ impl Game {
             path,
             economy,
             build_events,
+            scratch,
             ..
         } = self;
         AiWorld {
@@ -163,6 +166,7 @@ impl Game {
             resources: &mut economy.resources,
             queues: &mut economy.queues,
             build_events,
+            units: &mut scratch.ai_units,
         }
     }
 
@@ -192,6 +196,7 @@ impl Game {
             path,
             economy,
             build_events,
+            scratch,
             ..
         } = self;
         let mut view = AiWorld {
@@ -203,6 +208,7 @@ impl Game {
             resources: &mut economy.resources,
             queues: &mut economy.queues,
             build_events,
+            units: &mut scratch.ai_units,
         };
         ai.update_world(&mut view)
     }

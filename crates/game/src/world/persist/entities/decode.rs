@@ -1,14 +1,12 @@
 //! Decoding saved entity records back into an ECS world.
 
-use std::collections::BTreeMap;
-
-use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{ByteReader, Ecs, Health, PersistenceError, Position, Velocity};
 
 use super::{
     SavedEntity, C_BUILDING, C_COOLDOWN, C_HEALTH, C_ORDER, C_POSITION, C_PROJECTILE, C_SELECTED,
     C_TEAM, C_UNIT_KIND, C_VELOCITY, ORDER_ATTACK, ORDER_IDLE, ORDER_MOVE,
 };
+use crate::world::identity::StableIndex;
 use crate::world::{Order, Projectile, StableId, Team};
 
 pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), PersistenceError> {
@@ -86,7 +84,7 @@ pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
 
     // Canonical order: ascending stable id. Ids are unique and already handed
     // out, so every record must be below the saved counter.
-    entities.sort_by_key(|entity| entity.stable);
+    entities.sort_unstable_by_key(|entity| entity.stable);
     if entities
         .windows(2)
         .any(|pair| pair[0].stable == pair[1].stable)
@@ -106,9 +104,9 @@ pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
 /// them, so the restored world only needs the index to resolve references.
 pub(crate) fn rebuild_entities(
     entities: &[SavedEntity],
-) -> Result<(Ecs, BTreeMap<StableId, Entity>), PersistenceError> {
+) -> Result<(Ecs, StableIndex), PersistenceError> {
     let mut ecs = Ecs::new();
-    let mut index = BTreeMap::new();
+    let mut index = StableIndex::default();
     for entity in entities {
         let handle = entity.spawn_into(&mut ecs)?;
         index.insert(entity.stable, handle);

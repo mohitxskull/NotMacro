@@ -32,7 +32,9 @@ impl Game {
                     .filter(|(_, _, health, _, _)| health.is_dead())
                     .map(|(e, p, _, t, k)| (e, *p, *t, *k)),
             );
-            scratch.dead_units.sort_by_key(|row| row.0.to_bits().get());
+            scratch
+                .dead_units
+                .sort_unstable_by_key(|row| row.0.to_bits().get());
 
             scratch.dead_projectiles.clear();
             scratch.dead_projectiles.extend(
@@ -51,7 +53,7 @@ impl Game {
             );
             scratch
                 .dead_buildings
-                .sort_by_key(|row| row.0.to_bits().get());
+                .sort_unstable_by_key(|row| row.0.to_bits().get());
 
             scratch.despawn.clear();
             for index in 0..scratch.dead_units.len() {
@@ -65,7 +67,9 @@ impl Game {
             }
             // Same order/duplicate handling as `Ecs::despawn_sorted`, without
             // consuming the reusable buffer.
-            scratch.despawn.sort_by_key(|entity| entity.to_bits().get());
+            scratch
+                .despawn
+                .sort_unstable_by_key(|entity| entity.to_bits().get());
             scratch.despawn.dedup();
 
             for &(_, pos, _team, _kind) in &scratch.dead_units {

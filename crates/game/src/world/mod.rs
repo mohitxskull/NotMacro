@@ -33,7 +33,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
-use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Profiler, Simulation};
+use notmacro_engine::prelude::{Ecs, Profiler, Simulation};
 
 pub use ai::{AiManager, AiPlan, AiState, AiSub, AI_TEAM};
 pub use buildings::{Building, BuildingKind};
@@ -116,7 +116,7 @@ struct IdentityState {
     /// Next stable id handed out at spawn.
     next_id: u64,
     /// Resolution index from persistent identity to runtime handle.
-    index: BTreeMap<StableId, Entity>,
+    index: identity::StableIndex,
 }
 
 /// The complete deterministic game state.

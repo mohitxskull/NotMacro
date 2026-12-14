@@ -59,20 +59,14 @@ fn snapshot() -> (usize, usize) {
     )
 }
 
-/// Documented ceiling on steady-state allocations per live unit per tick.
-///
-/// Metric 6's target is **zero**. The current engine is far from it: the probe
-/// below measures ~0.35 allocations and ~660 bytes per unit per tick, scaling
-/// linearly with the unit count. The allocations are consistent with the
-/// `BTreeMap`/`BTreeSet` scratch in `world/scratch.rs` (`unit_positions`,
-/// `positions`, `reserved`) being `clear()`ed and refilled every tick, because
-/// clearing those containers frees their nodes.
-///
-/// This constant records the current behaviour as a regression ceiling, not as
-/// an accepted target. Lower it (to zero) when the scratch reuses nodes.
-const MAX_ALLOCATIONS_PER_UNIT_PER_TICK: f64 = 0.5;
-
 /// Ticks measured after warm-up.
+///
+/// Metric 6's target is **zero**, and the audit reports zero: every per-tick
+/// working set is a reused buffer, a generation-stamped dense table, or an
+/// in-place ECS query. The `BTreeMap`/`BTreeSet` scratch that used to be
+/// cleared and refilled every tick is gone (clearing those frees their nodes,
+/// which is what allocated), and the per-tick sorts are unstable, which does
+/// not allocate.
 const MEASURED_TICKS: usize = 120;
 /// Warm-up ticks: long enough for the AI, path cache, event queues and every
 /// scratch vector to reach their steady-state capacity.
@@ -106,10 +100,10 @@ fn steady_state_ticking_and_draw_commands_do_not_allocate() {
         "tick allocations: {tick_allocs} over {MEASURED_TICKS} ticks ({tick_bytes} bytes), \
          {units} units -> {per_unit:.3} allocs/unit/tick (per-tick {min}..={max})"
     );
-    assert!(
-        per_unit <= MAX_ALLOCATIONS_PER_UNIT_PER_TICK,
-        "steady-state ticking allocated {per_unit:.3} times per unit per tick, \
-         above the documented ceiling {MAX_ALLOCATIONS_PER_UNIT_PER_TICK}"
+    assert_eq!(
+        tick_allocs, 0,
+        "steady-state ticking allocated {tick_allocs} times ({tick_bytes} bytes) \
+         over {MEASURED_TICKS} ticks"
     );
 
     // --- Render command building ------------------------------------------

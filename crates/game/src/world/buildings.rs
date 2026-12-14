@@ -142,18 +142,21 @@ pub(crate) fn lowest_building(
     kind: BuildingKind,
 ) -> Option<(Entity, Position)> {
     // Lowest *stable* id, not lowest runtime handle: the choice must not change
-    // after a save/restore, when hecs hands out fresh ids.
+    // after a save/restore, when hecs hands out fresh ids. A plain query scan
+    // with a total-order minimum gives the same answer as ordered iteration
+    // without the engine's ordered-iteration scratch allocation.
     let mut found: Option<(StableId, Entity, Position)> = None;
-    ecs.for_each_ordered::<(&StableId, &Position, &Building, &Team), _>(
-        |entity, (stable, pos, building, owner)| {
-            if building.team() == team
-                && owner.0 == team
-                && building.kind() == kind
-                && found.is_none_or(|(best, _, _)| *stable < best)
-            {
-                found = Some((*stable, entity, *pos));
-            }
-        },
-    );
+    for (entity, stable, pos, building, owner) in ecs
+        .query::<(Entity, &StableId, &Position, &Building, &Team)>()
+        .iter()
+    {
+        if building.team() == team
+            && owner.0 == team
+            && building.kind() == kind
+            && found.is_none_or(|(best, _, _)| *stable < best)
+        {
+            found = Some((*stable, entity, *pos));
+        }
+    }
     found.map(|(_, entity, pos)| (entity, pos))
 }

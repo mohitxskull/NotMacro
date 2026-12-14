@@ -10,56 +10,39 @@
 //! whenever they are read; the fog refcounts are maintained incrementally
 //! between ticks, with [`Game::rebuild_fog`](super::Game::rebuild_fog) as the
 //! full-recompute fallback.
+//!
+//! Layout:
+//! - `spatial`: the broadphase grid, ring search and query footprint.
+//! - `table`: generation-stamped dense replacements for per-tick maps/sets.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod spatial;
+mod table;
 
-use notmacro_engine::prelude::{EntityHandle as Entity, Health, Position, Velocity};
+use notmacro_engine::prelude::{EntityHandle as Entity, Position};
 
 use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};
-use super::{AttackCooldown, Order, Projectile, StableId, Team, UnitKind};
+use super::{Order, StableId, Team, UnitKind};
 
-/// Side length in tiles of one spatial broadphase cell.
-pub(crate) const SPATIAL_CELL: i32 = 16;
-/// Number of spatial cells along the x axis.
-pub(crate) const GRID_W: i32 = MAP_W / SPATIAL_CELL;
-/// Number of spatial cells along the y axis.
-pub(crate) const GRID_H: i32 = MAP_H / SPATIAL_CELL;
-/// Total number of spatial cells (256 for the 256x256 map).
-pub(crate) const GRID_CELLS: usize = (GRID_W * GRID_H) as usize;
-
-/// One entry in the dense spatial broadphase grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SpatialEntry {
-    pub entity: Entity,
-    pub stable: StableId,
-    pub pos: Position,
-    pub team: Team,
-}
+pub(crate) use spatial::{
+    cell_distance_fx_sq, cell_distance_sq, for_each_cell_in_ring, QueryRect, SpatialEntry,
+    SpatialGrid, GRID_CELLS, GRID_W, SPATIAL_CELL,
+};
+pub(crate) use table::{StampedTable, TileStamps};
 
 /// Row captured from the ECS before a movement pass.
 pub(crate) type MoveSnapshot = (Entity, StableId, Position, Order, UnitKind);
 /// A pending movement change, applied after every unit has been decided.
 pub(crate) type MoveDecision = (Entity, Position, Position, Option<Order>);
-/// Row captured from the ECS before a combat pass.
-pub(crate) type UnitSnapshot = (
-    Entity,
-    StableId,
-    Position,
-    Team,
-    UnitKind,
-    Health,
-    Order,
-    AttackCooldown,
-);
-/// A shot decided this tick, spawned after the snapshot is done.
-pub(crate) type Shot = (Position, StableId, Team, UnitKind);
-/// Row captured from the ECS before a projectile pass.
-pub(crate) type ProjectileRow = (Entity, Position, Velocity, Projectile);
+/// A shot decided this tick: `(shooter, origin, target, team, kind)`.
+///
+/// Sorted by shooter before spawning, so projectile ids do not depend on ECS
+/// iteration order.
+pub(crate) type Shot = (StableId, Position, StableId, Team, UnitKind);
+/// A projectile that expired this tick, with its stable id.
+pub(crate) type ExpiredProjectile = (Entity, StableId);
 /// A projectile impact to resolve after the pass.
 pub(crate) type ProjectileImpact = (Entity, i32, Position);
-/// A projectile state change to write back after the pass.
-pub(crate) type ProjectileUpdate = (Entity, Position, Velocity, Projectile);
 
 /// Reusable simulation buffers.
 ///
@@ -67,21 +50,16 @@ pub(crate) type ProjectileUpdate = (Entity, Position, Velocity, Projectile);
 pub(crate) struct Scratch {
     // --- Spatial broadphase (combat target/projectile lookups) -------------
     /// Dense uniform grid: one bucket per [`SPATIAL_CELL`] x [`SPATIAL_CELL`]
-    /// tile cell, indexed row-major. Buckets keep their capacity across ticks.
-    pub spatial: Vec<Vec<SpatialEntry>>,
-    /// Flat list of units+buildings, sorted by entity id, used to refill
-    /// `spatial` deterministically.
-    pub spatial_entries: Vec<SpatialEntry>,
-    /// 3x3 neighbourhood of the last query, in fixed cell order.
-    pub nearby: Vec<SpatialEntry>,
+    /// tile cell, indexed row-major.
+    pub spatial: SpatialGrid,
 
     // --- Movement ----------------------------------------------------------
     /// Per-tile occupant (`None` when free) for O(1) collision checks.
     pub occupancy: Vec<Option<Entity>>,
     /// Unit positions by stable id, for attack-target chasing.
-    pub unit_positions: BTreeMap<StableId, Position>,
+    pub unit_positions: StampedTable<Position>,
     /// Tiles claimed by units already moved this tick.
-    pub reserved: BTreeSet<(i32, i32)>,
+    pub reserved: TileStamps,
     /// Snapshot of movement-relevant unit state.
     pub move_snapshot: Vec<MoveSnapshot>,
     /// Movement decisions gathered before they are applied.
@@ -92,34 +70,27 @@ pub(crate) struct Scratch {
     pub entity_positions: Vec<(StableId, Entity, Position)>,
 
     // --- Combat ------------------------------------------------------------
-    /// Snapshot of combat-relevant unit state.
-    pub unit_snapshot: Vec<UnitSnapshot>,
     /// Positions of every attackable entity (units and buildings), by stable id.
-    pub positions: BTreeMap<StableId, Position>,
-    /// Building positions gathered before merging into `positions`.
-    pub building_positions: Vec<(StableId, Position)>,
+    pub positions: StampedTable<Position>,
     /// New orders decided this tick.
     pub new_orders: Vec<(Entity, Order)>,
     /// Cooldown writes decided this tick.
     pub cooldowns: Vec<(Entity, u32)>,
     /// Shots decided this tick.
     pub shots: Vec<Shot>,
-    /// Snapshot of live projectiles.
-    pub projectiles: Vec<ProjectileRow>,
     /// Impacts resolved after the projectile pass.
     pub impacts: Vec<ProjectileImpact>,
-    /// Expired projectile entities.
-    pub expired: Vec<Entity>,
-    /// Projectile updates written back after the pass.
-    pub updates: Vec<ProjectileUpdate>,
+    /// Expired projectile entities, with their stable ids.
+    pub expired: Vec<ExpiredProjectile>,
 
     // --- Fog of war --------------------------------------------------------
     /// Player-team vision sources: the last stamped position per unit.
     ///
-    /// Diffing this map against the ECS is what makes fog incremental: only
-    /// units that moved, spawned or despawned since the previous tick pay for a
-    /// vision-disc update.
-    pub fog_eyes: BTreeMap<Entity, Position>,
+    /// Sorted by entity bits and diffed against the ECS: only units that
+    /// moved, spawned or despawned since the previous tick pay for a vision-disc
+    /// update. A sorted `Vec` (not a map) is used because it is rebuilt from
+    /// scratch every tick and never allocates once warm.
+    pub fog_eyes: Vec<(Entity, Position)>,
     /// Sorted `(entity, position)` list of the current player eyes.
     pub fog_current: Vec<(Entity, Position)>,
     /// Eyes that disappeared or moved since the previous tick.
@@ -149,6 +120,10 @@ pub(crate) struct Scratch {
     /// Indices set in `spawn_occupied`, cleared on the next spawn query.
     pub spawn_touched: Vec<usize>,
 
+    // --- AI ----------------------------------------------------------------
+    /// Reused entity list for AI mass-order passes (never allocated per cycle).
+    pub ai_units: Vec<Entity>,
+
     // --- Cleanup -----------------------------------------------------------
     /// Dead units `(entity, position, team, kind)`.
     pub dead_units: Vec<(Entity, Position, Team, UnitKind)>,
@@ -164,30 +139,24 @@ impl Scratch {
     pub(crate) fn new() -> Self {
         let tiles = (MAP_W * MAP_H) as usize;
         Self {
-            spatial: (0..GRID_CELLS).map(|_| Vec::new()).collect(),
-            spatial_entries: Vec::new(),
-            nearby: Vec::new(),
+            spatial: SpatialGrid::new(GRID_CELLS),
 
             occupancy: vec![None; tiles],
-            unit_positions: BTreeMap::new(),
-            reserved: BTreeSet::new(),
+            unit_positions: StampedTable::new(),
+            reserved: TileStamps::new(tiles),
             move_snapshot: Vec::new(),
             move_decisions: Vec::new(),
             flow_targets: Vec::new(),
             entity_positions: Vec::new(),
 
-            unit_snapshot: Vec::new(),
-            positions: BTreeMap::new(),
-            building_positions: Vec::new(),
+            positions: StampedTable::new(),
             new_orders: Vec::new(),
             cooldowns: Vec::new(),
             shots: Vec::new(),
-            projectiles: Vec::new(),
             impacts: Vec::new(),
             expired: Vec::new(),
-            updates: Vec::new(),
 
-            fog_eyes: BTreeMap::new(),
+            fog_eyes: Vec::new(),
             fog_current: Vec::new(),
             fog_stale: Vec::new(),
             fog_counts: vec![0; tiles],
@@ -199,6 +168,8 @@ impl Scratch {
             spawn_occupied: vec![false; tiles],
             spawn_touched: Vec::new(),
 
+            ai_units: Vec::new(),
+
             dead_units: Vec::new(),
             dead_projectiles: Vec::new(),
             dead_buildings: Vec::new(),
@@ -208,97 +179,99 @@ impl Scratch {
 
     /// Row-major cell index for a tile coordinate, clamped to the grid.
     pub(crate) fn cell_index(x: i32, y: i32) -> usize {
-        let cx = x.div_euclid(SPATIAL_CELL).clamp(0, GRID_W - 1);
-        let cy = y.div_euclid(SPATIAL_CELL).clamp(0, GRID_H - 1);
-        (cy * GRID_W + cx) as usize
+        spatial::cell_index(x, y)
     }
 
     /// Cell coordinates for a tile coordinate, clamped to the grid.
     pub(crate) fn cell_coords(x: i32, y: i32) -> (i32, i32) {
-        (
-            x.div_euclid(SPATIAL_CELL).clamp(0, GRID_W - 1),
-            y.div_euclid(SPATIAL_CELL).clamp(0, GRID_H - 1),
-        )
-    }
-}
-
-/// Collects the 3x3 neighbourhood of `pos` into `out` without sorting.
-///
-/// Cells are visited in a fixed `dy`/`dx` order. Callers that only need a
-/// minimum/maximum candidate track it inline with a total-order tie-break, so
-/// the sort is pure overhead for them. `out` keeps its capacity, so repeated
-/// calls do not allocate.
-pub(crate) fn collect_nearby_unsorted(
-    pos: Position,
-    grid: &[Vec<SpatialEntry>],
-    out: &mut Vec<SpatialEntry>,
-) {
-    out.clear();
-    let (cx, cy) = Scratch::cell_coords(pos.x, pos.y);
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let nx = cx + dx;
-            let ny = cy + dy;
-            if nx < 0 || ny < 0 || nx >= GRID_W || ny >= GRID_H {
-                continue;
-            }
-            out.extend_from_slice(&grid[(ny * GRID_W + nx) as usize]);
-        }
+        spatial::cell_coords(x, y)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::Game;
-
-    /// Collects the 3x3 neighbourhood of `pos`, sorted by stable id.
-    ///
-    /// No production path needs the order (combat callers only pick a minimum
-    /// with a total-order tie-break), so this lives with the test that checks
-    /// the unsorted collector against a sorted multiset.
-    fn collect_nearby(pos: Position, grid: &[Vec<SpatialEntry>], out: &mut Vec<SpatialEntry>) {
-        collect_nearby_unsorted(pos, grid, out);
-        out.sort_by_key(|entry| entry.stable);
-    }
-
-    #[test]
-    fn unsorted_nearby_is_the_sorted_set_as_a_multiset() {
-        let mut game = Game::new(7);
-        game.tick();
-        let pos = game
-            .ecs
-            .query::<(Entity, &Position)>()
-            .iter()
-            .next()
-            .map(|(_, position)| *position)
-            .expect("a starting unit");
-
-        let mut sorted = Vec::new();
-        let mut unsorted = Vec::new();
-        collect_nearby(pos, &game.scratch.spatial, &mut sorted);
-        collect_nearby_unsorted(pos, &game.scratch.spatial, &mut unsorted);
-
-        assert_eq!(sorted.len(), unsorted.len());
-        unsorted.sort_by_key(|entry| entry.stable);
-        assert_eq!(sorted, unsorted);
-    }
 
     #[test]
     fn grid_covers_the_map_without_gaps() {
         assert_eq!(GRID_W * SPATIAL_CELL, MAP_W);
-        assert_eq!(GRID_H * SPATIAL_CELL, MAP_H);
-        assert_eq!(GRID_CELLS, 256);
+        assert_eq!(spatial::GRID_H * SPATIAL_CELL, MAP_H);
+        assert_eq!(GRID_CELLS, 65536);
         // Corners map to the first and last bucket.
         assert_eq!(Scratch::cell_index(0, 0), 0);
         assert_eq!(Scratch::cell_index(MAP_W - 1, MAP_H - 1), GRID_CELLS - 1);
-        // A coordinate inside a cell maps to the same bucket as its origin.
-        assert_eq!(
-            Scratch::cell_index(17, 3),
-            Scratch::cell_index(SPATIAL_CELL, 0)
-        );
+        // A coordinate maps to its row-major cell.
+        assert_eq!(Scratch::cell_index(17, 3), (3 * GRID_W + 17) as usize);
         // Out-of-range coordinates clamp instead of panicking.
         assert_eq!(Scratch::cell_index(-5, -5), 0);
         assert_eq!(Scratch::cell_index(MAP_W + 5, MAP_H + 5), GRID_CELLS - 1);
+    }
+
+    #[test]
+    fn stamped_table_respects_generations() {
+        let mut table: StampedTable<i32> = StampedTable::new();
+        table.begin();
+        table.insert(3, 30);
+        assert_eq!(table.get(3), Some(30));
+        assert_eq!(table.get(2), None);
+
+        table.begin();
+        assert_eq!(table.get(3), None, "old generation is invalid");
+        table.insert(2, 20);
+        assert_eq!(table.get(2), Some(20));
+        assert_eq!(table.get(3), None);
+    }
+
+    #[test]
+    fn tile_stamps_reserve_once_per_generation() {
+        let mut stamps = TileStamps::new(4);
+        stamps.begin();
+        assert!(stamps.insert(2));
+        assert!(!stamps.insert(2), "already reserved this generation");
+        stamps.begin();
+        assert!(stamps.insert(2), "a new generation starts unreserved");
+    }
+
+    #[test]
+    fn ring_cells_are_the_chebyshev_square() {
+        let mut cells = Vec::new();
+        for ring in 0..=1 {
+            cells.clear();
+            for_each_cell_in_ring(10, 10, ring, |cell| cells.push(cell));
+            if ring == 0 {
+                assert_eq!(cells, [10 * GRID_W as usize + 10]);
+            } else {
+                assert_eq!(cells.len(), 8);
+                // Every ring cell is exactly one cell away on one axis.
+                for &cell in &cells {
+                    let x = (cell % GRID_W as usize) as i32;
+                    let y = (cell / GRID_W as usize) as i32;
+                    assert_eq!((x - 10).abs().max((y - 10).abs()), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_distance_is_zero_inside_and_exact_outside() {
+        let inside = Position::new(SPATIAL_CELL, SPATIAL_CELL);
+        assert_eq!(cell_distance_sq(inside, 1, 1), 0);
+        // The first tile of cell 1 is one tile right of cell 0's last tile.
+        assert_eq!(cell_distance_sq(inside, 0, 1), 1);
+        let far = Position::new(3 * SPATIAL_CELL, SPATIAL_CELL);
+        assert_eq!(
+            cell_distance_sq(far, 0, 1),
+            ((2 * SPATIAL_CELL + 1) as i64).pow(2)
+        );
+    }
+
+    #[test]
+    fn query_rect_is_the_legacy_3x3_block() {
+        let rect = QueryRect::around(Position::new(40, 40));
+        // 40 is in 16-tile cell 2, so the block spans tiles 16..=63.
+        assert!(rect.contains(16, 16));
+        assert!(rect.contains(63, 63));
+        assert!(!rect.contains(15, 40));
+        assert!(!rect.contains(64, 40));
     }
 }

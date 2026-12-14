@@ -7,9 +7,7 @@
 //! Every entity carries a [`StableId`] component. Cross-entity references that
 //! are part of the persistent state (`Order::Attack`, `Projectile::target`)
 //! store a `StableId`, and the game's identity index resolves it to the current
-//! `hecs` handle in O(log n).
-
-use std::collections::BTreeMap;
+//! `hecs` handle.
 
 use notmacro_engine::prelude::EntityHandle as Entity;
 
@@ -35,6 +33,54 @@ impl StableId {
     }
 }
 
+/// Dense resolution index from persistent identity to runtime handle.
+///
+/// Ids are handed out monotonically, so a `Vec` slot per id is both compact and
+/// O(1) to read, write and clear. Unlike the `BTreeMap` this replaces, insert
+/// and remove never allocate or free a node in steady state: the backing `Vec`
+/// only grows when a new maximum id appears.
+#[derive(Debug, Default)]
+pub(super) struct StableIndex {
+    slots: Vec<Option<Entity>>,
+    live: usize,
+}
+
+impl StableIndex {
+    /// Records `entity` under `id`.
+    pub(super) fn insert(&mut self, id: StableId, entity: Entity) {
+        let index = id.get() as usize;
+        if index >= self.slots.len() {
+            self.slots.resize(index + 1, None);
+        }
+        if self.slots[index].is_none() {
+            self.live += 1;
+        }
+        self.slots[index] = Some(entity);
+    }
+
+    /// Drops the mapping for `id`, if any.
+    pub(super) fn remove(&mut self, id: StableId) {
+        if let Some(slot) = self.slots.get_mut(id.get() as usize) {
+            if slot.is_some() {
+                *slot = None;
+                self.live -= 1;
+            }
+        }
+    }
+
+    /// The runtime handle currently mapped to `id` (used by persistence tests).
+    #[cfg(test)]
+    pub(super) fn get(&self, id: StableId) -> Option<Entity> {
+        self.slots.get(id.get() as usize).copied().flatten()
+    }
+
+    /// Number of live mappings (used by persistence tests).
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.live
+    }
+}
+
 /// Takes the next id from a raw counter.
 ///
 /// Free function so callers that already borrow `Game` fields disjointly (for
@@ -46,7 +92,7 @@ pub(super) fn take_stable_id(next: &mut u64) -> StableId {
 }
 
 /// Records a freshly spawned entity in the stable-id index.
-pub(super) fn track_entity(index: &mut BTreeMap<StableId, Entity>, id: StableId, entity: Entity) {
+pub(super) fn track_entity(index: &mut StableIndex, id: StableId, entity: Entity) {
     index.insert(id, entity);
 }
 
@@ -65,7 +111,7 @@ impl Game {
     pub(super) fn despawn_tracked(&mut self, entity: Entity) -> bool {
         let id = self.ecs.get::<StableId>(entity).ok().map(|id| *id);
         if let Some(id) = id {
-            self.identity.index.remove(&id);
+            self.identity.index.remove(id);
         }
         self.ecs.despawn(entity)
     }

@@ -109,8 +109,7 @@ fn assert_round_trip(game: &Game) {
         let entity = loaded
             .identity
             .index
-            .get(&stable)
-            .copied()
+            .get(stable)
             .expect("every live stable id is indexed");
         assert!(loaded.ecs().contains(entity));
     }
@@ -217,14 +216,14 @@ fn restore_after_despawn_respawn_churn_matches_checksum_and_references() {
     for entity in loaded.ecs().entity_ids_ordered() {
         if let Ok(order) = loaded.ecs().get::<Order>(entity) {
             if let Order::Attack { entity: target } = *order {
-                if let Some(handle) = loaded.identity.index.get(&target) {
-                    assert!(loaded.ecs().contains(*handle));
+                if let Some(handle) = loaded.identity.index.get(target) {
+                    assert!(loaded.ecs().contains(handle));
                 }
             }
         }
         if let Ok(projectile) = loaded.ecs().get::<Projectile>(entity) {
-            if let Some(handle) = loaded.identity.index.get(&projectile.target) {
-                assert!(loaded.ecs().contains(*handle));
+            if let Some(handle) = loaded.identity.index.get(projectile.target) {
+                assert!(loaded.ecs().contains(handle));
             }
         }
     }

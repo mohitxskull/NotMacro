@@ -1,6 +1,6 @@
 //! Move orders, occupancy and the per-tick movement system.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{Position, Velocity};
@@ -9,6 +9,7 @@ use super::flowfield::{FlowField, INF_DIST};
 use super::NEIGHBORS;
 use crate::world::combat::attack_range;
 use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W};
+use crate::world::scratch::TileStamps;
 use crate::world::units::PLAYER_TEAM;
 use crate::world::{Game, Order, Selected, StableId, Team, UnitKind};
 
@@ -72,7 +73,7 @@ impl Game {
         );
         scratch
             .entity_positions
-            .sort_by_key(|(stable, _, _)| *stable);
+            .sort_unstable_by_key(|(stable, _, _)| *stable);
         for index in 0..scratch.entity_positions.len() {
             let (_, entity, pos) = scratch.entity_positions[index];
             if in_bounds(pos.x, pos.y) {
@@ -98,7 +99,7 @@ impl Game {
             );
             scratch
                 .move_snapshot
-                .sort_by_key(|(_, stable, _, _, _)| *stable);
+                .sort_unstable_by_key(|(_, stable, _, _, _)| *stable);
 
             scratch.flow_targets.clear();
             scratch
@@ -124,12 +125,12 @@ impl Game {
         // Unit positions for attack-target chasing.
         {
             let Self { scratch, .. } = self;
-            scratch.unit_positions.clear();
+            scratch.unit_positions.begin();
             for index in 0..scratch.move_snapshot.len() {
                 let (_, stable, pos, _, _) = scratch.move_snapshot[index];
-                scratch.unit_positions.insert(stable, pos);
+                scratch.unit_positions.insert(stable.get() as usize, pos);
             }
-            scratch.reserved.clear();
+            scratch.reserved.begin();
             scratch.move_decisions.clear();
         }
 
@@ -165,7 +166,8 @@ impl Game {
                         if !due {
                             continue;
                         }
-                        if let Some(&target_pos) = scratch.unit_positions.get(&target) {
+                        if let Some(target_pos) = scratch.unit_positions.get(target.get() as usize)
+                        {
                             let range = attack_range(kind);
                             if pos.distance_squared(target_pos)
                                 > (range as i64 * 2) * (range as i64 * 2)
@@ -222,7 +224,7 @@ fn flow_step(
     target: (i32, i32),
     flows: &BTreeMap<(i32, i32), FlowField>,
     occupancy: &[Option<Entity>],
-    reserved: &mut BTreeSet<(i32, i32)>,
+    reserved: &mut TileStamps,
 ) -> Position {
     let field = flows.get(&target);
     let here_dist = field
@@ -247,9 +249,8 @@ fn flow_step(
     }
     insertion_sort(&mut candidates[..count]);
     for &(_, nx, ny) in &candidates[..count] {
-        let key = (nx, ny);
-        if occupancy[tile_index(nx, ny)].is_none() && !reserved.contains(&key) {
-            reserved.insert(key);
+        let index = tile_index(nx, ny);
+        if occupancy[index].is_none() && reserved.insert(index) {
             return Position::new(nx, ny);
         }
     }
@@ -261,7 +262,7 @@ fn direct_step(
     pos: Position,
     target: (i32, i32),
     occupancy: &[Option<Entity>],
-    reserved: &mut BTreeSet<(i32, i32)>,
+    reserved: &mut TileStamps,
 ) -> Position {
     let mut candidates = [(0i64, 0i32, 0i32); 8];
     let mut count = 0;
@@ -278,9 +279,8 @@ fn direct_step(
     }
     insertion_sort(&mut candidates[..count]);
     for &(_, nx, ny) in &candidates[..count] {
-        let key = (nx, ny);
-        if occupancy[tile_index(nx, ny)].is_none() && !reserved.contains(&key) {
-            reserved.insert(key);
+        let index = tile_index(nx, ny);
+        if occupancy[index].is_none() && reserved.insert(index) {
             return Position::new(nx, ny);
         }
     }

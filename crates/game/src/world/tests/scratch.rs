@@ -8,10 +8,9 @@ fn scratch_capacity_is_reused_across_ticks() {
     }
     let checksum = game.checksum();
 
-    // Warm the broadphase, then capture every bucket's capacity.
+    // Warm the broadphase, then capture its entry capacity.
     game.build_spatial_grid();
-    let buckets: Vec<usize> = game.scratch.spatial.iter().map(Vec::capacity).collect();
-    let entries = game.scratch.spatial_entries.capacity();
+    let entries = game.scratch.spatial.entries_capacity();
     let occupancy_ptr = game.scratch.occupancy.as_ptr();
 
     // Rebuilding repeatedly must reuse the same allocations.
@@ -20,12 +19,10 @@ fn scratch_capacity_is_reused_across_ticks() {
         game.build_occupancy();
     }
 
-    let buckets_after: Vec<usize> = game.scratch.spatial.iter().map(Vec::capacity).collect();
-    assert_eq!(buckets, buckets_after, "spatial buckets were reallocated");
     assert_eq!(
         entries,
-        game.scratch.spatial_entries.capacity(),
-        "spatial entry list was reallocated"
+        game.scratch.spatial.entries_capacity(),
+        "spatial entry storage was reallocated"
     );
     assert_eq!(
         occupancy_ptr,

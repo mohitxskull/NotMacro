@@ -15,7 +15,7 @@ impl Game {
             ecs: Ecs::new(),
             identity: IdentityState {
                 next_id: 0,
-                index: BTreeMap::new(),
+                index: identity::StableIndex::default(),
             },
             world: WorldState {
                 tiles,

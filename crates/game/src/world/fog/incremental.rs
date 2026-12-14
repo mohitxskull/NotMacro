@@ -52,7 +52,7 @@ fn collect_eyes(ecs: &Ecs, out: &mut Vec<(Entity, Position)>) {
             .filter(|(_, _, team, _)| team.0 == PLAYER_TEAM)
             .map(|(entity, pos, _, _)| (entity, *pos)),
     );
-    out.sort_by_key(|(entity, _)| entity.to_bits().get());
+    out.sort_unstable_by_key(|(entity, _)| entity.to_bits().get());
 }
 
 /// Collects the sorted, deduped tiles occupied by buildings.
@@ -100,17 +100,20 @@ impl Game {
         collect_eyes(ecs, fog_current);
 
         // Eyes that disappeared or moved: remove their old visible set first.
+        // `fog_eyes` is a sorted `Vec`, so this diff is allocation-free; the
+        // refcount updates commute, so the order of removals is irrelevant.
         fog_stale.clear();
-        for (&entity, &pos) in &*fog_eyes {
+        for &(entity, pos) in fog_eyes.iter() {
+            let key = entity.to_bits().get();
             let current = fog_current
-                .binary_search_by_key(&entity, |(entity, _)| *entity)
+                .binary_search_by_key(&key, |(entity, _)| entity.to_bits().get())
                 .ok()
                 .map(|index| fog_current[index].1);
             if current != Some(pos) {
                 fog_stale.push((entity, pos));
             }
         }
-        for &(entity, pos) in &*fog_stale {
+        for &(_, pos) in fog_stale.iter() {
             stamp_eye(
                 pos,
                 false,
@@ -120,12 +123,16 @@ impl Game {
                 &mut world.visible,
                 &mut world.explored,
             );
-            fog_eyes.remove(&entity);
         }
 
         // New or moved eyes: add their visible set at the current position.
-        for &(entity, pos) in &*fog_current {
-            if fog_eyes.get(&entity) == Some(&pos) {
+        for &(entity, pos) in fog_current.iter() {
+            let key = entity.to_bits().get();
+            let known = fog_eyes
+                .binary_search_by_key(&key, |(entity, _)| entity.to_bits().get())
+                .ok()
+                .map(|index| fog_eyes[index].1);
+            if known == Some(pos) {
                 continue;
             }
             stamp_eye(
@@ -137,8 +144,11 @@ impl Game {
                 &mut world.visible,
                 &mut world.explored,
             );
-            fog_eyes.insert(entity, pos);
         }
+
+        // Every current eye now holds its current position.
+        fog_eyes.clear();
+        fog_eyes.extend_from_slice(&fog_current[..]);
     }
 
     /// Full fog recompute: clears the refcounts and restamps every eye.
@@ -172,15 +182,16 @@ impl Game {
         // Double buffer: stamp into `fog_visible_next`, then swap it in.
         fog_visible_next.fill(false);
         collect_eyes(ecs, fog_current);
-        for &(entity, pos) in &*fog_current {
+        for &(_, pos) in fog_current.iter() {
             collect_visible_tiles(pos, VISION, &opaque, fog_visible_tiles);
             for &tile in fog_visible_tiles.iter() {
                 fog_counts[tile] += 1;
                 fog_visible_next[tile] = true;
                 world.explored[tile] = true;
             }
-            fog_eyes.insert(entity, pos);
         }
+        fog_eyes.clear();
+        fog_eyes.extend_from_slice(&fog_current[..]);
         std::mem::swap(&mut world.visible, fog_visible_next);
 
         fog_buildings_prev.clear();
