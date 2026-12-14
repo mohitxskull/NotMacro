@@ -23,195 +23,34 @@
 //! Everything here is explicit state: no globals, no static mutables. The
 //! `unsafe` GL calls are confined to this module's methods, whose contracts
 //! (current context on the calling thread) mirror [`crate::resources`].
+//!
+//! # Layout
+//!
+//! - `shaders`: embedded GLSL sources for the light and apply passes.
+//! - `falloff`: [`PointLight`], [`attenuation`] and the accumulation maths.
+//! - `tests`: headless coverage of the falloff and accumulation.
+
+mod falloff;
+mod shaders;
+
+#[cfg(test)]
+mod tests;
 
 use glam::Mat4;
 use glow::HasContext;
 
 use crate::resources::{FilterMode, RenderTarget, Resources, Shader, Texture2D};
 
+use self::falloff::finite_non_negative;
 use super::batch::extend_f32_bytes;
 
-/// Upper bound applied to every accumulated light channel.
-///
-/// The light map is an 8-bit target, so values above one already brighten the
-/// scene; clamping keeps extreme stacks of lights finite and predictable.
-pub const MAX_LIGHT: f32 = 4.0;
-
-/// GLSL 330 core vertex shader for one additive light quad.
-///
-/// `a_corner` is the unit quad in `-1..=1`; it is scaled by `u_radius` and
-/// offset by `u_center` (both world pixels) before the camera transform.
-pub const LIGHT_VERTEX_SHADER_SRC: &str = r#"#version 330 core
-layout(location = 0) in vec2 a_corner;
-
-uniform mat4 u_view_proj;
-uniform vec2 u_center;
-uniform float u_radius;
-
-out vec2 v_local;
-
-void main() {
-    v_local = a_corner * u_radius;
-    vec2 world = u_center + v_local;
-    gl_Position = u_view_proj * vec4(world, 0.0, 1.0);
-}
-"#;
-
-/// GLSL 330 core fragment shader for one additive light.
-///
-/// The falloff is quadratic and clamped to the light radius:
-/// `intensity * (1 - d / radius)^2` for `d < radius`, zero outside. This
-/// matches [`attenuation`] on the CPU side.
-pub const LIGHT_FRAGMENT_SHADER_SRC: &str = r#"#version 330 core
-in vec2 v_local;
-
-out vec4 out_color;
-
-uniform vec3 u_color;
-uniform float u_radius;
-uniform float u_intensity;
-
-void main() {
-    float distance = length(v_local);
-    float x = clamp(distance / max(u_radius, 1e-4), 0.0, 1.0);
-    float falloff = (1.0 - x) * (1.0 - x);
-    float amount = falloff * max(u_intensity, 0.0);
-    out_color = vec4(u_color * amount, amount);
-}
-"#;
-
-/// GLSL 330 core vertex shader for the apply pass (full-screen quad).
-pub const APPLY_VERTEX_SHADER_SRC: &str = r#"#version 330 core
-layout(location = 0) in vec2 a_pos;
-
-out vec2 v_uv;
-
-void main() {
-    v_uv = a_pos * 0.5 + 0.5;
-    gl_Position = vec4(a_pos, 0.0, 1.0);
-}
-"#;
-
-/// GLSL 330 core fragment shader: multiply the scene by the accumulated light.
-pub const APPLY_FRAGMENT_SHADER_SRC: &str = r#"#version 330 core
-in vec2 v_uv;
-
-out vec4 out_color;
-
-uniform sampler2D u_scene;
-uniform sampler2D u_light;
-
-void main() {
-    vec4 scene = texture(u_scene, v_uv);
-    vec3 light = texture(u_light, v_uv).rgb;
-    out_color = vec4(scene.rgb * light, scene.a);
-}
-"#;
-
-/// A radial light in world space.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointLight {
-    /// Centre in world pixels (Y-down, matching the 2D renderer).
-    pub position: [f32; 2],
-    /// Influence radius in world pixels. Zero disables the light.
-    pub radius: f32,
-    /// Linear RGB colour of the light.
-    pub color: [f32; 3],
-    /// Multiplier applied to the radial falloff.
-    pub intensity: f32,
-}
-
-impl PointLight {
-    /// Create a light.
-    pub fn new(position: [f32; 2], radius: f32, color: [f32; 3], intensity: f32) -> Self {
-        Self {
-            position,
-            radius,
-            color,
-            intensity,
-        }
-    }
-}
-
-/// A finite non-negative value, or zero.
-fn finite_non_negative(value: f32) -> f32 {
-    if value.is_finite() {
-        value.max(0.0)
-    } else {
-        0.0
-    }
-}
-
-/// Quadratic, radius-clamped radial falloff.
-///
-/// Returns `intensity` at the centre, decreases smoothly to zero at
-/// `distance == radius`, and stays zero beyond it. Non-finite inputs and
-/// non-positive radii/intensities yield zero.
-pub fn attenuation(distance: f32, radius: f32, intensity: f32) -> f32 {
-    if !distance.is_finite() || !radius.is_finite() || !intensity.is_finite() {
-        return 0.0;
-    }
-    if radius <= 0.0 || intensity <= 0.0 {
-        return 0.0;
-    }
-    let x = (distance.max(0.0) / radius).clamp(0.0, 1.0);
-    let falloff = (1.0 - x) * (1.0 - x);
-    (falloff * intensity).clamp(0.0, MAX_LIGHT)
-}
-
-/// Clamp one ambient channel to `0..=1`, mapping `NaN` to zero.
-fn clamp_ambient_channel(value: f32) -> f32 {
-    if value.is_nan() {
-        0.0
-    } else {
-        value.clamp(0.0, 1.0)
-    }
-}
-
-/// Clamp an ambient colour to the `0..=1` range, replacing `NaN` channels with
-/// zero (infinities clamp to the nearest bound).
-pub fn clamp_ambient(ambient: [f32; 3]) -> [f32; 3] {
-    [
-        clamp_ambient_channel(ambient[0]),
-        clamp_ambient_channel(ambient[1]),
-        clamp_ambient_channel(ambient[2]),
-    ]
-}
-
-/// Colour contribution of one light at a world-space point.
-pub fn light_contribution(light: &PointLight, point: [f32; 2]) -> [f32; 3] {
-    let dx = point[0] - light.position[0];
-    let dy = point[1] - light.position[1];
-    let amount = attenuation(
-        dx.hypot(dy),
-        finite_non_negative(light.radius),
-        finite_non_negative(light.intensity),
-    );
-    [
-        finite_non_negative(light.color[0]) * amount,
-        finite_non_negative(light.color[1]) * amount,
-        finite_non_negative(light.color[2]) * amount,
-    ]
-}
-
-/// Accumulated light at a world-space point: clamped ambient plus every light,
-/// clamped to [`MAX_LIGHT`] per channel.
-///
-/// This mirrors the GPU accumulation and is intentionally order independent.
-pub fn sample_lights(ambient: [f32; 3], point: [f32; 2], lights: &[PointLight]) -> [f32; 3] {
-    let mut total = clamp_ambient(ambient);
-    for light in lights {
-        let contribution = light_contribution(light, point);
-        total[0] += contribution[0];
-        total[1] += contribution[1];
-        total[2] += contribution[2];
-    }
-    [
-        total[0].clamp(0.0, MAX_LIGHT),
-        total[1].clamp(0.0, MAX_LIGHT),
-        total[2].clamp(0.0, MAX_LIGHT),
-    ]
-}
+pub use falloff::{
+    attenuation, clamp_ambient, light_contribution, sample_lights, PointLight, MAX_LIGHT,
+};
+pub use shaders::{
+    APPLY_FRAGMENT_SHADER_SRC, APPLY_VERTEX_SHADER_SRC, LIGHT_FRAGMENT_SHADER_SRC,
+    LIGHT_VERTEX_SHADER_SRC,
+};
 
 struct LightProgram {
     shader: Shader,
@@ -612,106 +451,5 @@ impl LightMap {
         resources.remove_program(self.apply.shader);
         resources.remove_render_target(self.target);
         resources.remove_render_target(self.lit);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        attenuation, clamp_ambient, light_contribution, sample_lights, PointLight, MAX_LIGHT,
-    };
-
-    fn lamp(x: f32) -> PointLight {
-        PointLight::new([x, 0.0], 10.0, [1.0, 0.5, 0.25], 1.0)
-    }
-
-    #[test]
-    fn attenuation_peaks_at_the_centre_and_vanishes_at_the_radius() {
-        assert_eq!(attenuation(0.0, 10.0, 2.0), 2.0);
-        assert_eq!(attenuation(10.0, 10.0, 2.0), 0.0);
-        assert_eq!(attenuation(25.0, 10.0, 2.0), 0.0);
-    }
-
-    #[test]
-    fn attenuation_is_monotonically_decreasing() {
-        let mut previous = attenuation(0.0, 10.0, 1.0);
-        let mut distance = 0.5;
-        while distance <= 10.0 {
-            let current = attenuation(distance, 10.0, 1.0);
-            assert!(current <= previous + 1e-6, "rose at {distance}");
-            previous = current;
-            distance += 0.5;
-        }
-    }
-
-    #[test]
-    fn attenuation_rejects_degenerate_inputs() {
-        assert_eq!(attenuation(1.0, 0.0, 1.0), 0.0);
-        assert_eq!(attenuation(1.0, -3.0, 1.0), 0.0);
-        assert_eq!(attenuation(1.0, 10.0, 0.0), 0.0);
-        assert_eq!(attenuation(f32::NAN, 10.0, 1.0), 0.0);
-        assert_eq!(attenuation(1.0, f32::INFINITY, 1.0), 0.0);
-    }
-
-    #[test]
-    fn ambient_is_clamped_and_sanitized() {
-        assert_eq!(clamp_ambient([0.5, 1.5, -2.0]), [0.5, 1.0, 0.0]);
-        assert_eq!(
-            clamp_ambient([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]),
-            [0.0, 1.0, 0.0]
-        );
-    }
-
-    #[test]
-    fn light_contribution_scales_with_colour_and_falloff() {
-        let light = lamp(0.0);
-        let centre = light_contribution(&light, [0.0, 0.0]);
-        assert!((centre[0] - 1.0).abs() < 1e-6);
-        assert!((centre[1] - 0.5).abs() < 1e-6);
-        assert!((centre[2] - 0.25).abs() < 1e-6);
-
-        let edge = light_contribution(&light, [20.0, 0.0]);
-        assert_eq!(edge, [0.0; 3]);
-    }
-
-    #[test]
-    fn accumulation_is_additive() {
-        let lights = [lamp(0.0), lamp(0.0)];
-        let sum = sample_lights([0.0; 3], [0.0, 0.0], &lights);
-        let single = sample_lights([0.0; 3], [0.0, 0.0], &[lamp(0.0)]);
-        assert!((sum[0] - 2.0 * single[0]).abs() < 1e-6);
-        assert!((sum[1] - 2.0 * single[1]).abs() < 1e-6);
-    }
-
-    #[test]
-    fn accumulation_is_order_independent() {
-        let lights = [lamp(-3.0), lamp(2.0), lamp(7.0)];
-        let forward = sample_lights([0.1, 0.2, 0.3], [0.0, 0.0], &lights);
-        let reversed = sample_lights(
-            [0.1, 0.2, 0.3],
-            [0.0, 0.0],
-            &[lights[2], lights[1], lights[0]],
-        );
-        for channel in 0..3 {
-            assert!((forward[channel] - reversed[channel]).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn accumulation_clamps_to_the_maximum() {
-        let lights = vec![lamp(0.0); 32];
-        let sum = sample_lights([1.0; 3], [0.0, 0.0], &lights);
-        for channel in sum {
-            assert!(channel <= MAX_LIGHT);
-        }
-        assert_eq!(sum[0], MAX_LIGHT);
-    }
-
-    #[test]
-    fn ambient_survives_with_no_lights() {
-        assert_eq!(
-            sample_lights([0.2, 0.4, 0.6], [5.0, 5.0], &[]),
-            [0.2, 0.4, 0.6]
-        );
     }
 }
