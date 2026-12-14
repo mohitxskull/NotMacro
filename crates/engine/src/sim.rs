@@ -94,7 +94,11 @@ pub struct Simulation {
     /// The seed this simulation was created with.
     pub seed: u64,
     /// Seeded, portable ChaCha20 RNG. All gameplay randomness must come here.
-    pub rng: ChaCha20Rng,
+    ///
+    /// Private on purpose: direct access would bypass the draw counter that
+    /// feeds [`Simulation::rng_state_fingerprint`]. Use [`Simulation::next_u32`]
+    /// or [`Simulation::random_range`] instead.
+    rng: ChaCha20Rng,
     /// Leftover time in accumulator units: `nanoseconds * TICKS_PER_SECOND`.
     ///
     /// Always less than [`NANOS_PER_TICK_SCALED`] after a tick is consumed.
@@ -180,11 +184,26 @@ impl Simulation {
     pub fn consume_tick(&mut self) -> bool {
         if self.acc_ns >= NANOS_PER_TICK_SCALED {
             self.acc_ns -= NANOS_PER_TICK_SCALED;
-            self.tick = self.tick.wrapping_add(1);
+            self.advance_tick();
             true
         } else {
             false
         }
+    }
+
+    /// Advances exactly one tick for manual stepping, leaving the accumulator
+    /// untouched.
+    ///
+    /// [`Simulation::consume_tick`] and manual callers (such as the game's
+    /// `Game::tick`) both go through the private `advance_tick`, so the tick
+    /// counter has a single increment site and the two paths cannot diverge.
+    pub fn force_tick(&mut self) {
+        self.advance_tick();
+    }
+
+    /// The single place the tick counter is incremented.
+    fn advance_tick(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
     }
 
     /// Advances the clock by `dt_seconds` and returns the number of ticks run.
@@ -222,9 +241,9 @@ impl Simulation {
 
     /// Draws one integer in `range` from the seeded RNG (e.g. `0..10`).
     ///
-    /// The RNG field is public, so callers may also use `rng.random_range(...)`
-    /// directly; this is just a convenience shim (and direct field access is
-    /// not reflected in the [`Simulation::rng_state_fingerprint`] draw count).
+    /// This is the only sanctioned way to draw a range: the generator is
+    /// private so every draw is counted for
+    /// [`Simulation::rng_state_fingerprint`].
     pub fn random_range<T, R>(&mut self, range: R) -> T
     where
         T: rand::distr::uniform::SampleUniform,
@@ -240,16 +259,20 @@ impl Simulation {
         self.draws
     }
 
-    /// Fingerprint of the RNG's observable state: `seed`, `tick` and `draws`.
+    /// Fingerprint of the RNG's observable state: `seed`, `tick`, the exact
+    /// stream position (`word_pos`) and the draw counter.
     ///
     /// Two simulations with the same seed that have consumed the same number of
-    /// draws at the same tick fingerprint identically. Including it in a state
-    /// checksum makes any divergence in RNG consumption observable even when
-    /// the resulting entities happen to look the same.
+    /// draws at the same tick fingerprint identically. Including the stream
+    /// position (not just the draw count) makes any divergence observable even
+    /// when the counter happens to line up. Including it in a state checksum
+    /// makes any divergence in RNG consumption observable even when the
+    /// resulting entities happen to look the same.
     pub fn rng_state_fingerprint(&self) -> u64 {
         let mut hash = StateHash::new();
         hash.add_u64(self.seed);
         hash.add_u64(self.tick);
+        hash.add_u128(self.rng.get_word_pos());
         hash.add_u64(self.draws);
         hash.finish()
     }
@@ -415,6 +438,12 @@ impl StateHash {
         self
     }
 
+    /// Mixes a `u128` into the digest as two `u64` halves (low, then high).
+    pub fn add_u128(&mut self, value: u128) -> &mut Self {
+        self.add_u64(value as u64);
+        self.add_u64((value >> 64) as u64)
+    }
+
     /// Mixes an `i64` into the digest (via its bit pattern).
     pub fn add_i64(&mut self, value: i64) -> &mut Self {
         self.add_u64(value as u64)
@@ -535,6 +564,41 @@ mod tests {
         // Reset clears the draw counter.
         a.reset(9);
         assert_eq!(a.draws(), 0);
+    }
+
+    #[test]
+    fn rng_fingerprint_tracks_exact_stream_position_and_reproduces() {
+        let mut a = Simulation::new(21);
+        let mut b = Simulation::new(21);
+        assert_eq!(a.rng_state_fingerprint(), b.rng_state_fingerprint());
+
+        // A range draw goes through the counting method and moves the
+        // fingerprint; replaying the same call reproduces it exactly.
+        let first = a.random_range::<u32, _>(0..1_000);
+        assert_ne!(a.rng_state_fingerprint(), b.rng_state_fingerprint());
+        let second = b.random_range::<u32, _>(0..1_000);
+        assert_eq!(first, second);
+        assert_eq!(a.rng_state_fingerprint(), b.rng_state_fingerprint());
+
+        // The exact stream position is part of the fingerprint, not just the
+        // draw counter: same seed/tick/draws but a different word position must
+        // fingerprint differently.
+        let state = a.rng_state();
+        let mut shifted = Simulation::new(21);
+        shifted.restore_rng_state(&RngState {
+            word_pos: state.word_pos + 1,
+            ..state
+        });
+        assert_eq!(shifted.draws(), a.draws());
+        assert_ne!(shifted.rng_state_fingerprint(), a.rng_state_fingerprint());
+
+        // A full sequence from the same seed is reproducible.
+        let mut x = Simulation::new(77);
+        let mut y = Simulation::new(77);
+        let xs: Vec<u32> = (0..16).map(|_| x.random_range(0..10_000)).collect();
+        let ys: Vec<u32> = (0..16).map(|_| y.random_range(0..10_000)).collect();
+        assert_eq!(xs, ys);
+        assert_eq!(x.rng_state(), y.rng_state());
     }
 
     #[test]

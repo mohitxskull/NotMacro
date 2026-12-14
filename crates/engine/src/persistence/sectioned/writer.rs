@@ -15,20 +15,29 @@ use super::schema::{Schema, Section, SECTIONED_MAGIC, SECTIONED_VERSION};
 ///
 /// Lookups go through a canonical `key -> position` index, so
 /// [`SectionedSave::insert`] and [`SectionedSave::get`] are `O(log n)` instead
-/// of scanning every section. The `sections` vector stays public for
-/// compatibility; mutate it only through the methods so the index stays
-/// consistent.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// of scanning every section. The sections themselves are private: iterate them
+/// with [`SectionedSave::iter`] so the index cannot drift out of sync.
+#[derive(Clone, Debug, Default)]
 pub struct SectionedSave {
     /// The seed the saved simulation was created with.
     pub seed: u64,
     /// The tick the sections were captured at.
     pub tick: u64,
     /// Keyed payloads, one per key.
-    pub sections: Vec<Section>,
+    sections: Vec<Section>,
     /// Canonical `key -> sections` position. Kept in sync by the methods.
     index: BTreeMap<u32, usize>,
 }
+
+/// Equality is defined by the observable contents only: the header and the
+/// ordered sections. The cached `index` is derived state and never compared.
+impl PartialEq for SectionedSave {
+    fn eq(&self, other: &Self) -> bool {
+        self.seed == other.seed && self.tick == other.tick && self.sections == other.sections
+    }
+}
+
+impl Eq for SectionedSave {}
 
 impl SectionedSave {
     /// Creates an empty save for a simulation at `tick`.
@@ -80,12 +89,34 @@ impl SectionedSave {
         self.sections.len()
     }
 
+    /// Iterates over the stored sections in insertion (file) order.
+    pub fn iter(&self) -> impl Iterator<Item = &Section> + '_ {
+        self.sections.iter()
+    }
+
     /// Whether the save has no sections.
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()
     }
 
-    /// Encodes the save into the versioned binary container.
+    /// Encodes the save into the versioned binary container, tagged with
+    /// [`Schema::CURRENT`].
+    ///
+    /// This is exactly [`SectionedSave::to_bytes_with_schema`] with
+    /// `Schema::CURRENT`; use that method when writing data for a different
+    /// (but compatible) schema so the reader sees the tag the payloads
+    /// actually follow.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.to_bytes_with_schema(Schema::CURRENT)
+    }
+
+    /// Encodes the save into the versioned binary container with an explicit
+    /// schema tag.
+    ///
+    /// The [`SectionedReader`] only accepts tags compatible with
+    /// [`Schema::CURRENT`] (same id, version not newer), so `schema` is
+    /// typically the current tag or an older version of it. Everything else is
+    /// identical to [`SectionedSave::to_bytes`].
     ///
     /// Layout (all integers little-endian):
     ///
@@ -102,14 +133,14 @@ impl SectionedSave {
     ///   payload      [u8; len]
     /// ... repeated section_count times ...
     /// ```
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes_with_schema(&self, schema: Schema) -> Vec<u8> {
         let mut out = Vec::new();
         codec::put_magic(&mut out, SECTIONED_MAGIC);
         codec::put_u16(&mut out, SECTIONED_VERSION);
         codec::put_u64(&mut out, self.seed);
         codec::put_u64(&mut out, self.tick);
-        codec::put_u32(&mut out, Schema::CURRENT.id);
-        codec::put_u16(&mut out, Schema::CURRENT.version);
+        codec::put_u32(&mut out, schema.id);
+        codec::put_u16(&mut out, schema.version);
         codec::put_u32(
             &mut out,
             u32::try_from(self.sections.len()).expect("too many save sections"),

@@ -33,6 +33,8 @@
 //! Restoring mirrors it: read the id, then use [`Ecs::get_mut`] per component.
 //! Iterating by ascending entity id is what makes the bytes reproducible.
 
+use std::sync::Mutex;
+
 use hecs::{Bundle, ComponentError, Entity, Query, QueryBorrow, QueryMut, World};
 
 pub use hecs::Entity as EntityHandle;
@@ -91,6 +93,13 @@ impl Health {
 /// guarantees stable, entity-id-ordered iteration where order matters.
 pub struct Ecs {
     world: World,
+    /// Reusable id buffer for ordered iteration.
+    ///
+    /// The buffer is *taken out* of the mutex while it is in use and returned
+    /// afterwards, so a callback that re-enters the ECS never deadlocks: the
+    /// nested call simply finds an empty buffer and allocates its own once.
+    /// `Mutex` (rather than `RefCell`) keeps `Ecs: Send + Sync`.
+    ordered_scratch: Mutex<Vec<Entity>>,
 }
 
 impl Default for Ecs {
@@ -104,6 +113,27 @@ impl Ecs {
     pub fn new() -> Self {
         Self {
             world: World::new(),
+            ordered_scratch: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Takes the reusable id buffer out of its slot.
+    fn take_scratch(&self) -> Vec<Entity> {
+        let mut slot = self
+            .ordered_scratch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *slot)
+    }
+
+    /// Returns an id buffer to the slot, keeping the larger allocation.
+    fn return_scratch(&self, buffer: Vec<Entity>) {
+        let mut slot = self
+            .ordered_scratch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.capacity() < buffer.capacity() {
+            *slot = buffer;
         }
     }
 
@@ -160,19 +190,26 @@ impl Ecs {
         Q: Query,
         F: FnMut(Entity, Q::Item<'_>),
     {
-        let mut entities: Vec<Entity> = self
-            .world
-            .query::<(Entity, Q)>()
-            .iter()
-            .map(|(entity, _)| entity)
-            .collect();
-        entities.sort_by_key(|entity| entity.to_bits().get());
-        for entity in entities {
-            let mut one = self.world.query_one::<Q>(entity);
-            if let Ok(item) = one.get() {
-                f(entity, item);
-            };
+        let mut entities = self.take_scratch();
+        entities.clear();
+
+        {
+            let mut query = self.world.query::<(Entity, Q)>();
+            entities.extend(query.iter().map(|(entity, _)| entity));
+            entities.sort_by_key(|entity| entity.to_bits().get());
+
+            // A `View` caches the matching fetch per archetype, so random
+            // access by entity is O(1): one dense index lookup instead of the
+            // archetype search `query_one` repeats for every entity.
+            let mut view = query.view();
+            for entity in entities.drain(..) {
+                if let Some((_, item)) = view.get_mut(entity) {
+                    f(entity, item);
+                }
+            }
         }
+
+        self.return_scratch(entities);
     }
 
     /// Returns every living entity id in ascending order.
@@ -367,5 +404,53 @@ mod tests {
         sorted.sort_unstable();
         assert_eq!(ordered, sorted);
         assert_eq!(ordered.len(), 16);
+    }
+
+    #[test]
+    fn for_each_ordered_filters_and_orders_across_archetypes() {
+        let mut ecs = Ecs::new();
+        let mut expected = Vec::new();
+        for i in 0..24 {
+            let entity = match i % 3 {
+                0 => ecs.spawn((Position::new(i, -i),)),
+                1 => ecs.spawn((Position::new(i, -i), Health::new(i))),
+                _ => ecs.spawn((Velocity::default(),)),
+            };
+            if i % 3 != 2 {
+                expected.push((entity, i));
+            }
+        }
+        // Remove one matching entity in the middle so the result must reflect
+        // the current world, not a stale cache.
+        let removed = expected.remove(4).0;
+        assert!(ecs.despawn(removed));
+
+        for _ in 0..3 {
+            let mut seen = Vec::new();
+            ecs.for_each_ordered::<&Position, _>(|entity, position| {
+                seen.push((entity, position.x));
+            });
+            assert_eq!(seen, expected);
+            let ids: Vec<u64> = seen.iter().map(|(e, _)| e.to_bits().get()).collect();
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            assert_eq!(ids, sorted, "visitation must be ascending by entity id");
+        }
+    }
+
+    #[test]
+    fn for_each_ordered_supports_exclusive_items() {
+        // `&mut T` is a valid query even through `&self`: hecs enforces the
+        // borrow at runtime, and the ordered helper hands out one item at a time.
+        let mut ecs = Ecs::new();
+        for i in 0..8 {
+            ecs.spawn((Position::new(i, 0),));
+        }
+        ecs.for_each_ordered::<&mut Position, _>(|_, position| {
+            position.y = position.x * 2;
+        });
+        let mut pairs = Vec::new();
+        ecs.for_each_ordered::<&Position, _>(|_, position| pairs.push((position.x, position.y)));
+        assert_eq!(pairs, (0..8).map(|i| (i, i * 2)).collect::<Vec<_>>());
     }
 }

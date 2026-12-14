@@ -48,11 +48,15 @@ fn load_game(state: &mut AppState) {
             return;
         }
     };
-    let mut game = Game::new(save.seed);
-    if let Err(error) = save.restore_into(&mut game) {
-        eprintln!("could not restore {SAVE_PATH}: {error}");
-        return;
-    }
+    // Restore straight into an empty world: a full `Game::new` would build the
+    // map, armies, path graph and fog only to overwrite all of it.
+    let game = match Game::from_snapshot(save.seed, &save.payload) {
+        Ok(game) => game,
+        Err(error) => {
+            eprintln!("could not restore {SAVE_PATH}: {error}");
+            return;
+        }
+    };
 
     // Seed a fresh recording with the restored command history so a replay
     // exported after loading still covers the whole session.
@@ -61,9 +65,10 @@ fn load_game(state: &mut AppState) {
         recorder.record_command(*tick, command.to_bytes());
     }
     let tick = game.sim().tick;
-    // Pending commands will run on the next tick after the restored state.
-    for command in game.pending_commands() {
-        recorder.record_command(tick + 1, command.to_bytes());
+    // Pending commands run at their scheduled tick, or on the next tick for
+    // ones scheduled at the current tick.
+    for (scheduled, command) in game.scheduled_commands() {
+        recorder.record_command(scheduled.max(tick + 1), command.to_bytes());
     }
     let checksum = game.checksum();
     recorder.record_checksum(tick, checksum);

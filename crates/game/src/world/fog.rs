@@ -248,7 +248,7 @@ impl Game {
         if !in_bounds(x, y) {
             return false;
         }
-        if tile_occludes(self.tiles[tile_index(x, y)]) {
+        if tile_occludes(self.world.tiles[tile_index(x, y)]) {
             return true;
         }
         self.ecs
@@ -259,12 +259,12 @@ impl Game {
 
     /// Whether a tile is currently revealed by player vision.
     pub fn is_visible(&self, x: i32, y: i32) -> bool {
-        in_bounds(x, y) && self.visible[tile_index(x, y)]
+        in_bounds(x, y) && self.world.visible[tile_index(x, y)]
     }
 
     /// Whether a tile has ever been revealed (persistent fog memory).
     pub fn is_explored(&self, x: i32, y: i32) -> bool {
-        in_bounds(x, y) && self.explored[tile_index(x, y)]
+        in_bounds(x, y) && self.world.explored[tile_index(x, y)]
     }
 
     /// Applies only the eye changes since the previous tick.
@@ -283,10 +283,8 @@ impl Game {
 
         let Self {
             ecs,
-            tiles,
+            world,
             scratch,
-            visible,
-            explored,
             ..
         } = self;
         let Scratch {
@@ -298,7 +296,7 @@ impl Game {
             fog_visible_tiles,
             ..
         } = scratch;
-        let opaque = occluder(tiles, fog_buildings);
+        let opaque = occluder(&world.tiles, fog_buildings);
 
         collect_eyes(ecs, fog_current);
 
@@ -320,8 +318,8 @@ impl Game {
                 &opaque,
                 fog_visible_tiles,
                 fog_counts,
-                visible,
-                explored,
+                &mut world.visible,
+                &mut world.explored,
             );
             fog_eyes.remove(&entity);
         }
@@ -337,8 +335,8 @@ impl Game {
                 &opaque,
                 fog_visible_tiles,
                 fog_counts,
-                visible,
-                explored,
+                &mut world.visible,
+                &mut world.explored,
             );
             fog_eyes.insert(entity, pos);
         }
@@ -354,10 +352,8 @@ impl Game {
 
         let Self {
             ecs,
-            tiles,
+            world,
             scratch,
-            visible,
-            explored,
             ..
         } = self;
         let Scratch {
@@ -370,7 +366,7 @@ impl Game {
             fog_visible_next,
             ..
         } = scratch;
-        let opaque = occluder(tiles, fog_buildings);
+        let opaque = occluder(&world.tiles, fog_buildings);
 
         fog_counts.fill(0);
         fog_eyes.clear();
@@ -382,11 +378,11 @@ impl Game {
             for &tile in fog_visible_tiles.iter() {
                 fog_counts[tile] += 1;
                 fog_visible_next[tile] = true;
-                explored[tile] = true;
+                world.explored[tile] = true;
             }
             fog_eyes.insert(entity, pos);
         }
-        std::mem::swap(visible, fog_visible_next);
+        std::mem::swap(&mut world.visible, fog_visible_next);
 
         fog_buildings_prev.clear();
         fog_buildings_prev.extend_from_slice(fog_buildings);
@@ -565,11 +561,21 @@ mod tests {
     fn forest_tiles_are_opaque_and_generated() {
         for seed in [0u64, 7, 99, 0xABCD] {
             let game = Game::new(seed);
-            let forest = game.tiles.iter().filter(|t| **t == TILE_FOREST).count();
+            let forest = game
+                .world
+                .tiles
+                .iter()
+                .filter(|t| **t == TILE_FOREST)
+                .count();
             let total = (MAP_W * MAP_H) as usize;
             assert!(forest > 0, "seed {seed} generated no occluding terrain");
             assert!(forest * 2 < total, "seed {seed} is mostly opaque");
-            let index = game.tiles.iter().position(|t| *t == TILE_FOREST).unwrap();
+            let index = game
+                .world
+                .tiles
+                .iter()
+                .position(|t| *t == TILE_FOREST)
+                .unwrap();
             let x = index as i32 % MAP_W;
             let y = index as i32 / MAP_W;
             assert!(game.blocks_sight(x, y));
@@ -607,16 +613,16 @@ mod tests {
         // Clear terrain around the eye, then place one opaque tile.
         for y in 10..=30 {
             for x in 10..=30 {
-                game.tiles[tile_index(x, y)] = TILE_GRASS;
+                game.world.tiles[tile_index(x, y)] = TILE_GRASS;
             }
         }
-        game.tiles[tile_index(22, 20)] = TILE_FOREST;
+        game.world.tiles[tile_index(22, 20)] = TILE_FOREST;
         game.rebuild_fog();
         game.tick();
         assert!(game.is_visible(21, 20));
         assert!(!game.is_visible(24, 20), "sight passes through the thicket");
 
-        game.tiles[tile_index(22, 20)] = TILE_GRASS;
+        game.world.tiles[tile_index(22, 20)] = TILE_GRASS;
         // Terrain is static during play, so the fog system only reacts to eye
         // and building changes; a direct terrain edit needs a rebuild.
         game.rebuild_fog();
@@ -641,11 +647,11 @@ mod tests {
                 }
                 game.tick();
                 if tick % 20 == 19 {
-                    let visible = game.visible.clone();
-                    let explored = game.explored.clone();
+                    let visible = game.world.visible.clone();
+                    let explored = game.world.explored.clone();
                     game.rebuild_fog();
-                    assert_eq!(game.visible, visible, "seed {seed} tick {tick}");
-                    assert_eq!(game.explored, explored, "seed {seed} tick {tick}");
+                    assert_eq!(game.world.visible, visible, "seed {seed} tick {tick}");
+                    assert_eq!(game.world.explored, explored, "seed {seed} tick {tick}");
                 }
             }
         }
@@ -669,19 +675,19 @@ mod tests {
         *game.ecs.get_mut::<Position>(b).unwrap() = tile;
         game.tick();
         assert_eq!(game.scratch.fog_counts[index], 2);
-        assert!(game.visible[index]);
+        assert!(game.world.visible[index]);
 
         // Moving one eye away must keep the tile visible (one eye remains).
         *game.ecs.get_mut::<Position>(b).unwrap() = Position::new(200, 200);
         game.tick();
         assert_eq!(game.scratch.fog_counts[index], 1);
-        assert!(game.visible[index]);
+        assert!(game.world.visible[index]);
 
         // Moving the last eye away hides it again.
         *game.ecs.get_mut::<Position>(a).unwrap() = Position::new(20, 20);
         game.tick();
         assert_eq!(game.scratch.fog_counts[index], 0);
-        assert!(!game.visible[index]);
+        assert!(!game.world.visible[index]);
     }
 
     #[test]
@@ -696,8 +702,8 @@ mod tests {
             a.tick();
             b.tick();
         }
-        assert_eq!(a.visible, b.visible);
-        assert_eq!(a.explored, b.explored);
+        assert_eq!(a.world.visible, b.world.visible);
+        assert_eq!(a.world.explored, b.world.explored);
         assert_eq!(a.checksum(), b.checksum());
     }
 }

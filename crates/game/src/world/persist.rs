@@ -14,7 +14,7 @@
 //! | `0x00` | `FORMAT`    | `NMG1` magic + `u16` payload version                  |
 //! | `0x01` | `SIM`       | [`Simulation::snapshot`] (tick, seed, RNG, accumulator) |
 //! | `0x02` | `TILES`     | tilemap bytes                                        |
-//! | `0x03` | `ENTITIES`  | every live entity: id bits + component bundle        |
+//! | `0x03` | `ENTITIES`  | `next_stable_id` + every entity: stable id + bundle  |
 //! | `0x04` | `RESOURCES` | per-team mineral stockpiles                          |
 //! | `0x05` | `QUEUES`    | per-team production queues                           |
 //! | `0x06` | `OUTCOME`   | match outcome                                        |
@@ -32,21 +32,20 @@
 //!
 //! ## Entity identity
 //!
-//! `Order::Attack { entity }` and `Projectile { target }` embed `notmacro_engine::ecs::EntityHandle`
-//! handles, and [`Game::checksum`] hashes entity ids, so ids must survive a
-//! round trip exactly (index *and* generation). The snapshot stores each
-//! entity's `to_bits()` value; restore spawns entities into a fresh world and
-//! drives the allocator so that every live handle is reproduced bit for bit
-//! (see [`rebuild_ecs`]). Embedded references are restored from the same bits.
+//! Each entity carries a game-owned [`StableId`], assigned monotonically at
+//! spawn. Cross-entity references (`Order::Attack`, `Projectile::target`) store
+//! that stable id, never a `hecs` handle. The `ENTITIES` section is therefore a
+//! list of `(StableId, component bundle)` records plus the `next_stable_id`
+//! counter, and restore simply spawns the records in ascending `StableId` order
+//! into a fresh world and builds the `StableId -> Entity` index. `hecs` is free
+//! to hand out any ids or generations: no persistent state depends on them.
 //!
-//! The allocator's *free list* is not observable through the engine ECS facade,
-//! so the order in which dead ids are recycled after a restore is canonical
-//! (ascending) rather than the original history's. Current state is exact;
-//! only the ids handed out by *future* spawns could differ from the original
-//! session in the unlikely case that it depended on that free-list order.
+//! This replaces the old approach of storing `Entity::to_bits()` and driving
+//! the `hecs` allocator (despawn/respawn LIFO) until the generation bits
+//! matched, which depended on allocator internals.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use notmacro_engine::ecs::EntityHandle as Entity;
 use notmacro_engine::ecs::{Ecs, Health, Position, Velocity};
@@ -57,8 +56,9 @@ use super::map::{MAP_H, MAP_W};
 use super::scratch::Scratch;
 use super::view::ViewCache;
 use super::{
-    AiManager, AttackCooldown, Building, BuildingKind, Game, GameOutcome, Order, PlayerCommand,
-    ProductionOrder, Projectile, Resources, Selected, Team, UnitKind, AI_TEAM, TEAM_COUNT,
+    AiManager, AttackCooldown, Building, BuildingKind, CommandInbox, Game, GameOutcome, Order,
+    PlayerCommand, ProductionOrder, Projectile, Resources, Selected, StableId, Team, UnitKind,
+    AI_TEAM, TEAM_COUNT,
 };
 
 // --- Section keys -----------------------------------------------------------
@@ -77,7 +77,15 @@ const KEY_COMMANDS: u32 = 0x09;
 /// Magic at the start of the `FORMAT` section.
 const FORMAT_MAGIC: [u8; 4] = *b"NMG1";
 /// Version of the section payloads below. Bumped when their meaning changes.
-const FORMAT_VERSION: u16 = 1;
+///
+/// Version 2 stores the pending inbox exactly: input delay, next sequence and
+/// each pending command's `(tick, sequence)` key, so a restore reproduces the
+/// inbox (and therefore the state checksum) bit for bit.
+///
+/// Version 3 stores game-owned stable identity in `ENTITIES` (`next_stable_id`
+/// plus one `StableId` per record) instead of `hecs` handle bits. Older saves
+/// are rejected with [`PersistenceError::UnsupportedVersion`].
+const FORMAT_VERSION: u16 = 3;
 
 // --- Component presence mask ------------------------------------------------
 
@@ -100,19 +108,6 @@ const BUILDING_MASK: u32 = C_POSITION | C_HEALTH | C_TEAM | C_BUILDING;
 /// Every component a projectile entity carries.
 const PROJECTILE_MASK: u32 = C_POSITION | C_VELOCITY | C_PROJECTILE;
 
-/// Upper bound on the highest entity index accepted from a save.
-///
-/// Restore has to walk ids up to the maximum to reproduce handles exactly, so
-/// this keeps a corrupt or hostile file from requesting billions of spawns.
-const MAX_ENTITY_INDEX: u32 = 1 << 20;
-
-/// Upper bound on an entity's generation accepted from a save.
-///
-/// Restore bumps generations one step at a time, so this is the second guard
-/// against a corrupt file asking for an unbounded amount of work. An id would
-/// have to be recycled this many times in one session to be legitimate.
-const MAX_ENTITY_GENERATION: u32 = 1 << 16;
-
 // --- Order tags -------------------------------------------------------------
 
 const ORDER_IDLE: u8 = 0;
@@ -133,8 +128,8 @@ impl Snapshot for Game {
         save.insert(KEY_SIM, sim);
 
         let mut tiles = Vec::new();
-        put_u32(&mut tiles, u32_len(self.tiles.len()));
-        tiles.extend_from_slice(&self.tiles);
+        put_u32(&mut tiles, u32_len(self.world.tiles.len()));
+        tiles.extend_from_slice(&self.world.tiles);
         save.insert(KEY_TILES, tiles);
 
         save.insert(KEY_ENTITIES, self.encode_entities());
@@ -150,20 +145,24 @@ impl Snapshot for Game {
         save.insert(KEY_AI, ai);
 
         let mut fog = Vec::new();
-        put_u32(&mut fog, u32_len(self.explored.len()));
-        for explored in &self.explored {
+        put_u32(&mut fog, u32_len(self.world.explored.len()));
+        for explored in &self.world.explored {
             put_u8(&mut fog, u8::from(*explored));
         }
         save.insert(KEY_FOG, fog);
 
         let mut commands = Vec::new();
-        put_u32(&mut commands, u32_len(self.command_log.len()));
-        for (tick, command) in &self.command_log {
+        put_u32(&mut commands, u32_len(self.input.log.len()));
+        for (tick, command) in &self.input.log {
             put_u64(&mut commands, *tick);
             put_bytes(&mut commands, &command.to_bytes());
         }
-        put_u32(&mut commands, u32_len(self.pending.len()));
-        for command in &self.pending {
+        put_u64(&mut commands, self.input.inbox.delay());
+        put_u64(&mut commands, self.input.inbox.next_sequence());
+        put_u32(&mut commands, u32_len(self.input.inbox.len()));
+        for (tick, sequence, command) in self.input.inbox.scheduled_entries() {
+            put_u64(&mut commands, tick);
+            put_u64(&mut commands, sequence);
             put_bytes(&mut commands, &command.to_bytes());
         }
         save.insert(KEY_COMMANDS, commands);
@@ -197,8 +196,8 @@ impl Snapshot for Game {
         }
 
         // --- ENTITIES -------------------------------------------------------
-        let entities = decode_entities(required(&save, KEY_ENTITIES)?)?;
-        let ecs = rebuild_ecs(&entities)?;
+        let (entities, next_stable_id) = decode_entities(required(&save, KEY_ENTITIES)?)?;
+        let (ecs, stable_index) = rebuild_entities(&entities)?;
 
         // --- RESOURCES / QUEUES / OUTCOME -----------------------------------
         let resources = decode_resources(required(&save, KEY_RESOURCES)?)?;
@@ -240,31 +239,47 @@ impl Snapshot for Game {
             let command = PlayerCommand::from_bytes(commands.bytes()?)?;
             command_log.push((tick, command));
         }
+        let delay = commands.u64()?;
+        let next_sequence = commands.u64()?;
         let pending_count = commands.u32()? as usize;
-        if pending_count > commands.remaining() / 4 {
+        // Tick + sequence + length prefix per command.
+        if pending_count > commands.remaining() / 20 {
             return Err(PersistenceError::Truncated);
         }
-        let mut pending = VecDeque::with_capacity(pending_count);
+        let mut pending = Vec::with_capacity(pending_count);
         for _ in 0..pending_count {
-            pending.push_back(PlayerCommand::from_bytes(commands.bytes()?)?);
+            let tick = commands.u64()?;
+            let sequence = commands.u64()?;
+            let command = PlayerCommand::from_bytes(commands.bytes()?)?;
+            pending.push((tick, sequence, command));
         }
         commands.finish()?;
 
         // Everything parsed cleanly: commit the new state.
         self.sim = sim;
         self.ecs = ecs;
-        self.tiles = tiles;
-        self.explored = explored;
-        self.visible = vec![false; self.explored.len()];
-        self.flows.clear();
-        self.flow_order.clear();
+        self.identity.index = stable_index;
+        self.identity.next_id = next_stable_id;
+        self.world.tiles = tiles;
+        self.world.explored = explored;
+        self.world.visible = vec![false; self.world.explored.len()];
+        self.path.flows.clear();
+        self.path.order.clear();
         self.events.clear();
         self.build_events.clear();
-        self.resources = resources;
-        self.queues = queues;
+        self.economy.resources = resources;
+        self.economy.queues = queues;
         self.outcome = outcome;
-        self.pending = pending;
-        self.command_log = command_log;
+        // Restore the inbox exactly: same delay, same `(tick, sequence)` keys
+        // and the same next sequence counter. Re-scheduling at the current tick
+        // would silently retime commands and change the checksum.
+        let mut inbox = CommandInbox::new(delay);
+        for (tick, sequence, command) in pending {
+            inbox.schedule_with_sequence(tick, sequence, command);
+        }
+        inbox.set_next_sequence(next_sequence);
+        self.input.inbox = inbox;
+        self.input.log = command_log;
         self.ai = ai;
         self.scratch = Scratch::new();
         self.view_cache = RefCell::new(ViewCache::default());
@@ -277,13 +292,30 @@ impl Snapshot for Game {
 }
 
 impl Game {
-    /// Serialises every live entity in ascending id order.
+    /// Restores a snapshot payload into a fresh [`Game::empty`] world.
+    ///
+    /// This is the cheap load path: no procedural map, armies, path graph or
+    /// fog pass is built first only to be overwritten by the restore.
+    pub fn from_snapshot(seed: u64, bytes: &[u8]) -> Result<Self, PersistenceError> {
+        let mut game = Self::empty(seed);
+        game.restore(bytes)?;
+        Ok(game)
+    }
+
+    /// Serialises every live entity in ascending stable-id order.
     fn encode_entities(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        let ids = self.ecs.entity_ids_ordered();
+        put_u64(&mut out, self.identity.next_id);
+        let mut ids: Vec<(StableId, Entity)> = self
+            .ecs
+            .query::<(Entity, &StableId)>()
+            .iter()
+            .map(|(entity, stable)| (*stable, entity))
+            .collect();
+        ids.sort_by_key(|(stable, _)| *stable);
         put_u32(&mut out, u32_len(ids.len()));
-        for entity in ids {
-            put_u64(&mut out, entity.to_bits().get());
+        for (stable, entity) in ids {
+            put_u64(&mut out, stable.get());
 
             let mut position = None;
             self.ecs
@@ -322,7 +354,7 @@ impl Game {
                 .query_one_with::<&Projectile, _>(entity, |value| projectile = Some(*value));
 
             let saved = SavedEntity {
-                bits: entity.to_bits().get(),
+                stable,
                 position,
                 velocity,
                 health,
@@ -342,7 +374,7 @@ impl Game {
     fn encode_resources(&self) -> Vec<u8> {
         let mut out = Vec::new();
         put_u32(&mut out, TEAM_COUNT as u32);
-        for pool in &self.resources {
+        for pool in &self.economy.resources {
             put_i32(&mut out, pool.minerals);
         }
         out
@@ -351,7 +383,7 @@ impl Game {
     fn encode_queues(&self) -> Vec<u8> {
         let mut out = Vec::new();
         put_u32(&mut out, TEAM_COUNT as u32);
-        for queue in &self.queues {
+        for queue in &self.economy.queues {
             put_u32(&mut out, u32_len(queue.len()));
             for order in queue {
                 put_u8(
@@ -370,10 +402,10 @@ impl Game {
 
 // --- Entity records ---------------------------------------------------------
 
-/// One live entity's handle plus whichever components it carries.
+/// One live entity's stable identity plus whichever components it carries.
 #[derive(Default)]
 struct SavedEntity {
-    bits: u64,
+    stable: StableId,
     position: Option<Position>,
     velocity: Option<Velocity>,
     health: Option<Health>,
@@ -387,14 +419,6 @@ struct SavedEntity {
 }
 
 impl SavedEntity {
-    fn index(&self) -> u32 {
-        self.bits as u32
-    }
-
-    fn generation(&self) -> u32 {
-        (self.bits >> 32) as u32
-    }
-
     fn mask(&self) -> u32 {
         let mut mask = 0;
         if self.position.is_some() {
@@ -463,7 +487,7 @@ impl SavedEntity {
                 }
                 Order::Attack { entity } => {
                     put_u8(out, ORDER_ATTACK);
-                    put_u64(out, entity.to_bits().get());
+                    put_u64(out, entity.get());
                 }
             }
         }
@@ -478,7 +502,7 @@ impl SavedEntity {
             put_i32(out, projectile.damage);
             put_u8(out, projectile.team.0);
             put_u32(out, projectile.ttl);
-            put_u64(out, projectile.target.to_bits().get());
+            put_u64(out, projectile.target.get());
             put_i32(out, projectile.fx);
             put_i32(out, projectile.fy);
         }
@@ -510,6 +534,7 @@ impl SavedEntity {
                     Selected(selected),
                     order,
                     AttackCooldown(cooldown),
+                    self.stable,
                 )))
             }
             BUILDING_MASK => {
@@ -529,12 +554,13 @@ impl SavedEntity {
                         kind,
                         team: building_team,
                     },
+                    self.stable,
                 )))
             }
             PROJECTILE_MASK => {
                 let velocity = self.velocity.ok_or(PersistenceError::Truncated)?;
                 let projectile = self.projectile.ok_or(PersistenceError::Truncated)?;
-                Ok(ecs.spawn((position, velocity, projectile)))
+                Ok(ecs.spawn((position, velocity, projectile, self.stable)))
             }
             _ => Err(PersistenceError::UnsupportedSchema {
                 id: mask,
@@ -544,23 +570,20 @@ impl SavedEntity {
     }
 }
 
-fn decode_entities(bytes: &[u8]) -> Result<Vec<SavedEntity>, PersistenceError> {
+fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), PersistenceError> {
     let mut reader = Reader::new(bytes);
+    let next_stable_id = reader.u64()?;
     let count = reader.u32()? as usize;
-    // At least a handle and a mask per entity.
-    if count > reader.remaining() / 9 {
+    // At least a stable id and a mask per entity.
+    if count > reader.remaining() / 12 {
         return Err(PersistenceError::Truncated);
     }
     let mut entities = Vec::with_capacity(count);
     for _ in 0..count {
-        let bits = reader.u64()?;
-        if Entity::from_bits(bits).is_none() {
-            return Err(PersistenceError::Truncated);
-        }
-
+        let stable = StableId(reader.u64()?);
         let mask = reader.u32()?;
         let mut entity = SavedEntity {
-            bits,
+            stable,
             ..SavedEntity::default()
         };
         if mask & C_POSITION != 0 {
@@ -595,7 +618,7 @@ fn decode_entities(bytes: &[u8]) -> Result<Vec<SavedEntity>, PersistenceError> {
                     y: reader.i32()?,
                 },
                 ORDER_ATTACK => Order::Attack {
-                    entity: read_entity(&mut reader)?,
+                    entity: StableId(reader.u64()?),
                 },
                 _ => return Err(PersistenceError::Truncated),
             });
@@ -611,7 +634,7 @@ fn decode_entities(bytes: &[u8]) -> Result<Vec<SavedEntity>, PersistenceError> {
                 damage: reader.i32()?,
                 team: Team(reader.u8()?),
                 ttl: reader.u32()?,
-                target: read_entity(&mut reader)?,
+                target: StableId(reader.u64()?),
                 fx: reader.i32()?,
                 fy: reader.i32()?,
             });
@@ -619,105 +642,37 @@ fn decode_entities(bytes: &[u8]) -> Result<Vec<SavedEntity>, PersistenceError> {
         entities.push(entity);
     }
     reader.finish()?;
-    // The on-disk order is by full handle bits (generation-major, matching
-    // `entity_ids_ordered`), but rebuilding needs ascending ids.
-    entities.sort_by_key(SavedEntity::index);
+
+    // Canonical order: ascending stable id. Ids are unique and already handed
+    // out, so every record must be below the saved counter.
+    entities.sort_by_key(|entity| entity.stable);
     if entities
         .windows(2)
-        .any(|pair| pair[0].index() == pair[1].index())
+        .any(|pair| pair[0].stable == pair[1].stable)
+        || entities
+            .last()
+            .is_some_and(|entity| entity.stable.get() >= next_stable_id)
     {
         return Err(PersistenceError::Truncated);
     }
-    Ok(entities)
+    Ok((entities, next_stable_id))
 }
 
-fn read_entity(reader: &mut Reader<'_>) -> Result<Entity, PersistenceError> {
-    Entity::from_bits(reader.u64()?).ok_or(PersistenceError::Truncated)
-}
-
-fn entity_handle(index: u32, generation: u32) -> Result<Entity, PersistenceError> {
-    let bits = ((generation as u64) << 32) | index as u64;
-    Entity::from_bits(bits).ok_or(PersistenceError::Truncated)
-}
-
-/// Rebuilds the ECS so every live entity keeps its exact `(index, generation)`.
+/// Spawns every saved entity into a fresh ECS in ascending stable-id order and
+/// builds the `StableId -> Entity` resolution index.
 ///
-/// `entities` is sorted by ascending index (the snapshot order). The steps are:
-///
-/// 1. Allocate ids `0..=max` in order, so the allocator's meta table has an
-///    entry for every handle we may need. Entities already at generation 1 are
-///    spawned with their real bundle.
-/// 2. For each entity that needs a higher generation, repeatedly despawn and
-///    respawn it. The allocator is LIFO, so the just-freed id is handed back
-///    each time; the final respawn uses the real bundle.
-/// 3. Despawn the ids that are not live, restoring the free set.
-fn rebuild_ecs(entities: &[SavedEntity]) -> Result<Ecs, PersistenceError> {
+/// `hecs` assigns whatever handles it likes; no persistent state refers to
+/// them, so the restored world only needs the index to resolve references.
+fn rebuild_entities(
+    entities: &[SavedEntity],
+) -> Result<(Ecs, BTreeMap<StableId, Entity>), PersistenceError> {
     let mut ecs = Ecs::new();
-    let Some(last) = entities.last() else {
-        return Ok(ecs);
-    };
-    let max_index = last.index();
-    if max_index > MAX_ENTITY_INDEX {
-        return Err(PersistenceError::UnsupportedVersion(u16::MAX));
-    }
-
-    let mut cursor = 0usize;
-    for index in 0..=max_index {
-        let live = entities
-            .get(cursor)
-            .filter(|entity| entity.index() == index);
-        match live {
-            Some(entity) if entity.generation() == 1 => {
-                entity.spawn_into(&mut ecs)?;
-                cursor += 1;
-            }
-            Some(_) => {
-                ecs.spawn(());
-                cursor += 1;
-            }
-            None => {
-                ecs.spawn(());
-            }
-        }
-    }
-
-    // Bump the generations of reused ids to their saved values.
+    let mut index = BTreeMap::new();
     for entity in entities {
-        if entity.generation() <= 1 {
-            continue;
-        }
-        if entity.generation() > MAX_ENTITY_GENERATION {
-            return Err(PersistenceError::UnsupportedVersion(u16::MAX));
-        }
-        let mut generation = 1u32;
-        let mut handle = entity_handle(entity.index(), generation)?;
-        while generation < entity.generation() {
-            if !ecs.despawn(handle) {
-                return Err(PersistenceError::Truncated);
-            }
-            generation += 1;
-            handle = if generation < entity.generation() {
-                ecs.spawn(())
-            } else {
-                entity.spawn_into(&mut ecs)?
-            };
-        }
+        let handle = entity.spawn_into(&mut ecs)?;
+        index.insert(entity.stable, handle);
     }
-
-    // Free the ids that are not live.
-    cursor = 0;
-    for index in 0..=max_index {
-        if entities
-            .get(cursor)
-            .is_some_and(|entity| entity.index() == index)
-        {
-            cursor += 1;
-        } else {
-            let _ = ecs.despawn(entity_handle(index, 1)?);
-        }
-    }
-
-    Ok(ecs)
+    Ok((ecs, index))
 }
 
 fn decode_resources(bytes: &[u8]) -> Result<[Resources; TEAM_COUNT], PersistenceError> {

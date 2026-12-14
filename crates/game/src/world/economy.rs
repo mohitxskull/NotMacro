@@ -33,7 +33,8 @@ impl Resources {
 impl Game {
     /// Current resources of `team` (zero for an unknown team).
     pub fn resources(&self, team: u8) -> Resources {
-        self.resources
+        self.economy
+            .resources
             .get(team as usize)
             .copied()
             .unwrap_or_default()
@@ -46,7 +47,7 @@ impl Game {
         }
         for team in 0..TEAM_COUNT {
             let hqs = self.building_count_kind(team as u8, BuildingKind::Hq) as i32;
-            if let Some(pool) = self.resources.get_mut(team) {
+            if let Some(pool) = self.economy.resources.get_mut(team) {
                 pool.minerals += hqs * INCOME_PER_HQ;
             }
         }

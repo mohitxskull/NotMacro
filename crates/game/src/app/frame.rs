@@ -11,9 +11,7 @@ use notmacro_game::world::{BuildEvent, GameEvent, GameOutcome, PlayerCommand};
 
 use super::input::{self, FrameInput};
 use super::screen::Screen;
-use super::state::{
-    finish_recording, push_command, queue_hotkey, record_checksum, start_replay, AppState, TILE,
-};
+use super::state::{finish_recording, push_command, queue_hotkey, start_replay, AppState, TILE};
 use super::{hud, persistence_ui, render, screens};
 
 fn event_sfx(event: &GameEvent) -> (u8, f32, f32) {
@@ -77,11 +75,19 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     if focused {
         match state.screen {
             Screen::Playing => {
-                let before = state.game.sim().tick;
-                state.game.advance(dt);
-                if state.game.sim().tick != before {
-                    record_checksum(state);
-                }
+                // One checksum per simulation tick, not one per rendered frame:
+                // a frame that catches up N ticks records N entries in order.
+                state.game.advance_with_after_tick(
+                    dt,
+                    |_| Vec::new(),
+                    |game| {
+                        let tick = game.sim().tick;
+                        let checksum = game.checksum();
+                        if let Some(recorder) = state.recorder.as_mut() {
+                            recorder.record_checksum(tick, checksum);
+                        }
+                    },
+                );
                 let outcome = state.game.outcome();
                 if outcome != GameOutcome::Ongoing {
                     finish_recording(state);
@@ -109,6 +115,10 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         }
     }
 
+    // 5b. Presentation animations follow the simulation tick (one update per
+    //     elapsed tick), never the wall clock, so replays look identical.
+    state.presentation.sync(state.game.sim().tick);
+
     // 6. Camera pan / zoom (world interaction is disabled off-screen).
     if state.screen.is_playing() {
         input::update_camera(state, &input, wheel, dtf);
@@ -133,6 +143,9 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         if input::just_pressed(&input, &state.prev_keys, KeyCode::KeyX) {
             push_command(state, PlayerCommand::Stop);
         }
+    }
+    if input::just_pressed(&input, &state.prev_keys, KeyCode::F3) {
+        state.debug_overlay = !state.debug_overlay;
     }
     if matches!(state.screen, Screen::GameOver(_))
         && input::just_pressed(&input, &state.prev_keys, KeyCode::KeyR)
@@ -164,6 +177,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
             &mut state.renderer,
             &state.assets,
             &state.camera,
+            &state.presentation,
         );
         render::draw_projectiles(&state.game, &mut state.renderer);
         if let Some(start) = state.drag_start {
@@ -188,6 +202,17 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
                 state.camera.zoom,
                 &mut state.hud_cache,
             );
+            if state.debug_overlay {
+                let samples = state.game.profiler().report();
+                hud::draw_profile(
+                    &mut state.renderer,
+                    &state.assets,
+                    &state.camera,
+                    w,
+                    h,
+                    &samples,
+                );
+            }
             hud::draw_game_hud(
                 &state.game,
                 &mut state.renderer,
@@ -207,9 +232,22 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         }
     }
 
-    // 11. Flush GPU work, then deferred deletions.
-    state.renderer.flush(&engine.context.gl, &state.resources);
-    state.resources.flush_deletions(&engine.context.gl);
+    // 11. Resolve the frame through the post-processing pass, then flush
+    //     deferred deletions. The off-screen target tracks the window size.
+    let gl = &engine.context.gl;
+    let pixel_w = size.width.max(1);
+    let pixel_h = size.height.max(1);
+    if state.post.size() != (pixel_w, pixel_h) {
+        state
+            .post
+            .resize(gl, &mut state.resources, pixel_w, pixel_h);
+    }
+    state.post.begin(gl);
+    state.renderer.flush(gl, &state.resources);
+    state
+        .post
+        .end_and_apply(gl, &state.resources, pixel_w, pixel_h);
+    state.resources.flush_deletions(gl);
 
     // 12. Game events -> procedural SFX (positions converted to world pixels).
     for event in state.game.drain_events() {
@@ -237,6 +275,6 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     // 13. Remember edge state for the next frame.
     state.prev_left = input.left;
     state.prev_right = input.right;
-    state.prev_keys.clear();
-    state.prev_keys.extend(input.keys.iter().copied());
+    // `KeySet` is `Copy`: no clear/extend, no allocation.
+    state.prev_keys = input.keys;
 }

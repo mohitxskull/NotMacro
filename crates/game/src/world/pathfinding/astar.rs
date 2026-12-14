@@ -24,7 +24,7 @@ impl Game {
     /// components. The move system still steps along the optimal flow field;
     /// this query is the long-range reachability/route oracle.
     pub fn find_path(&self, start: (i32, i32), goal: (i32, i32)) -> Option<Vec<(i32, i32)>> {
-        self.path_graph.find_path(start, goal)
+        self.path.graph.find_path(start, goal)
     }
 
     /// Rebuilds the multi-level component graph from the current tilemap.
@@ -33,14 +33,15 @@ impl Game {
     /// only depends on terrain; it is built once in [`Game::new`]. Call this
     /// again if blocked tiles are ever introduced.
     pub(crate) fn rebuild_path_graph(&mut self) {
-        let len = self.tiles.len();
+        let len = self.world.tiles.len();
         // Every terrain kind is passable; impassability would be folded in here.
         let passable = vec![true; len];
         let costs: Vec<u32> = self
+            .world
             .tiles
             .iter()
             .map(|tile| TileKind::from_u8(*tile).move_cost())
             .collect();
-        self.path_graph = ComponentGraph::build(MAP_W, MAP_H, &passable, &costs);
+        self.path.graph = ComponentGraph::build(MAP_W, MAP_H, &passable, &costs);
     }
 }

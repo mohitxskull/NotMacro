@@ -17,6 +17,18 @@
 //! apply stereo panning, distance attenuation and bus mixing without locking.
 //! Spatial and bus gains are cached once per callback block, not per sample.
 //!
+//! # Why `std::sync::mpsc`
+//!
+//! The channel is a single-producer/single-consumer queue: the game thread owns
+//! the only [`Sender`], the audio callback owns the only `Receiver`. The
+//! callback side (`try_recv`) is allocation-free and never blocks, which is the
+//! hard real-time requirement. `send` may allocate as the queue grows, but that
+//! happens only on the game thread inside [`Audio::update`], never in the
+//! callback. A hand-rolled lock-free ring would have to be *bounded*: it would
+//! either drop events when full (a behaviour change) or grow, and growing while
+//! the consumer reads is exactly the hard part `mpsc` already solves soundly
+//! without a new crate. So `mpsc` is kept deliberately, not as a placeholder.
+//!
 //! The engine is deliberately game-agnostic: sounds are selected by an
 //! arbitrary `u8` kind id (see [`sfx`] for the built-in defaults). A game layer
 //! maps its own events to those ids however it likes.
@@ -30,7 +42,7 @@
 //! ```ignore
 //! use notmacro_engine::audio::{Audio, sfx};
 //!
-//! let audio = Audio::new();
+//! let mut audio = Audio::new();
 //! engine.run(|engine| {
 //!     let (cx, cy) = /* camera / listener center */;
 //!     audio.set_listener(cx, cy);
@@ -62,7 +74,7 @@ pub use presets::{priority, sfx};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use cpal::Stream;
 
@@ -93,8 +105,9 @@ struct AudioEvent {
 /// thread. Every method is safe to call when no audio device is available; in
 /// that case the calls are no-ops.
 pub struct Audio {
-    /// Game-thread-only staging queue (guarded for `&self` ergonomics).
-    pending: Mutex<VecDeque<AudioEvent>>,
+    /// Game-thread-only staging queue. Not shared with the callback, so it
+    /// needs no lock: the queue methods take `&mut self`.
+    pending: VecDeque<AudioEvent>,
     /// `None` when there is no device/callback to receive our events.
     tx: Option<Sender<AudioEvent>>,
     /// Listener position shared with the callback via atomics (f32 bits).
@@ -114,6 +127,9 @@ impl Audio {
     /// Never panics. If no device is present or the stream cannot be built or
     /// started, the returned `Audio` is a silent no-op.
     pub fn new() -> Self {
+        // Unbounded SPSC channel: the callback's `try_recv` is allocation-free,
+        // and the game thread's `send` is the only place that may allocate.
+        // See the module docs for why this is preferred over a bounded ring.
         let (tx, rx) = mpsc::channel::<AudioEvent>();
         let listener_x = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let listener_y = Arc::new(AtomicU32::new(0.0f32.to_bits()));
@@ -132,7 +148,7 @@ impl Audio {
         let tx = if stream.is_some() { Some(tx) } else { None };
 
         Self {
-            pending: Mutex::new(VecDeque::new()),
+            pending: VecDeque::new(),
             tx,
             listener_x,
             listener_y,
@@ -188,7 +204,7 @@ impl Audio {
     /// to say how important it is when the voice pool is full. Call
     /// [`Audio::update`] afterwards to flush the queued sound to the audio
     /// thread.
-    pub fn play_sfx(&self, kind: u8, x: f32, y: f32) {
+    pub fn play_sfx(&mut self, kind: u8, x: f32, y: f32) {
         self.play_sfx_on(AudioBus::Sfx, kind, x, y);
     }
 
@@ -196,7 +212,7 @@ impl Audio {
     ///
     /// Same as [`Audio::play_sfx`] but lets the caller choose the mix
     /// destination (UI, ambience, ...). Uses [`priority::DEFAULT`] importance.
-    pub fn play_sfx_on(&self, bus: AudioBus, kind: u8, x: f32, y: f32) {
+    pub fn play_sfx_on(&mut self, bus: AudioBus, kind: u8, x: f32, y: f32) {
         self.queue_sfx(bus, kind, x, y, priority::DEFAULT);
     }
 
@@ -207,12 +223,12 @@ impl Audio {
     /// than itself. Values above [`priority::MAX`] are clamped. This is a
     /// strict superset of [`Audio::play_sfx`], which uses
     /// [`priority::DEFAULT`].
-    pub fn play_sfx_with_priority(&self, kind: u8, x: f32, y: f32, priority: u8) {
+    pub fn play_sfx_with_priority(&mut self, kind: u8, x: f32, y: f32, priority: u8) {
         self.queue_sfx(AudioBus::Sfx, kind, x, y, priority);
     }
 
     /// Queue an event on `bus` with clamped priority.
-    fn queue_sfx(&self, bus: AudioBus, kind: u8, x: f32, y: f32, priority: u8) {
+    fn queue_sfx(&mut self, bus: AudioBus, kind: u8, x: f32, y: f32, priority: u8) {
         self.queue(AudioEvent {
             x,
             y,
@@ -223,17 +239,17 @@ impl Audio {
     }
 
     /// Convenience wrapper for [`sfx::ZAP`]: a short, bright descending sound.
-    pub fn play_zap(&self, x: f32, y: f32) {
+    pub fn play_zap(&mut self, x: f32, y: f32) {
         self.play_sfx(sfx::ZAP, x, y);
     }
 
     /// Convenience wrapper for [`sfx::IMPACT`]: a weighty low impact.
-    pub fn play_impact(&self, x: f32, y: f32) {
+    pub fn play_impact(&mut self, x: f32, y: f32) {
         self.play_sfx(sfx::IMPACT, x, y);
     }
 
     /// Convenience wrapper for [`sfx::BURST`]: a noisy burst with a low thump.
-    pub fn play_burst(&self, x: f32, y: f32) {
+    pub fn play_burst(&mut self, x: f32, y: f32) {
         self.play_sfx(sfx::BURST, x, y);
     }
 
@@ -242,12 +258,12 @@ impl Audio {
     /// Routed to [`AudioBus::Ui`] and queued at [`priority::CRITICAL`] because
     /// blips are UI feedback and should never be stolen by distant world
     /// sounds.
-    pub fn play_blip(&self, x: f32, y: f32) {
+    pub fn play_blip(&mut self, x: f32, y: f32) {
         self.queue_sfx(AudioBus::Ui, sfx::BLIP, x, y, priority::CRITICAL);
     }
 
     /// Convenience wrapper for [`sfx::FALLING`]: a descending, fading tone.
-    pub fn play_falling(&self, x: f32, y: f32) {
+    pub fn play_falling(&mut self, x: f32, y: f32) {
         self.play_sfx(sfx::FALLING, x, y);
     }
 
@@ -257,30 +273,21 @@ impl Audio {
     /// after updating the listener. The audio callback drains the channel and
     /// advances synth voices in real time as it renders each device buffer.
     /// When audio is disabled this simply discards queued events.
-    pub fn update(&self) {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    pub fn update(&mut self) {
         if let Some(tx) = &self.tx {
-            while let Some(event) = pending.pop_front() {
+            while let Some(event) = self.pending.pop_front() {
                 if tx.send(event).is_err() {
                     // Callback is gone; drop the rest to avoid unbounded growth.
                     break;
                 }
             }
         }
-        pending.clear();
+        self.pending.clear();
     }
 
-    /// Append an event to the staging queue (recovering from a poisoned mutex
-    /// so audio can never bring down the game loop).
-    fn queue(&self, event: AudioEvent) {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pending.push_back(event);
+    /// Append an event to the staging queue.
+    fn queue(&mut self, event: AudioEvent) {
+        self.pending.push_back(event);
     }
 
     /// `true` if a real output stream was opened and started.
@@ -292,5 +299,84 @@ impl Audio {
 impl Default for Audio {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+
+    /// An `Audio` with no device, optionally wired to a test receiver.
+    fn test_audio(tx: Option<Sender<AudioEvent>>) -> Audio {
+        Audio {
+            pending: VecDeque::new(),
+            tx,
+            listener_x: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            listener_y: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            bus_gains: Arc::new(SharedBusGains::new()),
+            ambience: Arc::new(AtomicU32::new(0)),
+            _stream: None,
+        }
+    }
+
+    fn drain(rx: &Receiver<AudioEvent>) -> Vec<AudioEvent> {
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn queued_events_are_flushed_in_order_and_cleared() {
+        let (tx, rx) = mpsc::channel();
+        let mut audio = test_audio(Some(tx));
+
+        audio.play_sfx(sfx::ZAP, 1.0, 2.0);
+        audio.play_blip(3.0, 4.0);
+        audio.play_sfx_on(AudioBus::Ambient, sfx::BURST, 5.0, 6.0);
+        assert_eq!(audio.pending.len(), 3);
+
+        audio.update();
+        assert!(audio.pending.is_empty());
+
+        let events = drain(&rx);
+        assert_eq!(events.len(), 3);
+        assert_eq!((events[0].kind, events[0].bus), (sfx::ZAP, AudioBus::Sfx));
+        assert_eq!((events[1].kind, events[1].bus), (sfx::BLIP, AudioBus::Ui));
+        assert_eq!(
+            (events[2].kind, events[2].bus),
+            (sfx::BURST, AudioBus::Ambient)
+        );
+        assert_eq!((events[2].x, events[2].y), (5.0, 6.0));
+
+        // A second update with nothing queued forwards nothing.
+        audio.update();
+        assert!(drain(&rx).is_empty());
+    }
+
+    #[test]
+    fn priority_is_clamped_when_queued() {
+        let mut audio = test_audio(None);
+        audio.play_sfx_with_priority(sfx::IMPACT, 0.0, 0.0, u8::MAX);
+        assert_eq!(
+            audio.pending.back().expect("event queued").priority,
+            priority::MAX
+        );
+    }
+
+    #[test]
+    fn update_discards_events_without_a_receiver() {
+        // No device: `tx` is `None`, so events are dropped instead of piling up.
+        let mut audio = test_audio(None);
+        audio.play_sfx(sfx::FALLING, 0.0, 0.0);
+        audio.update();
+        assert!(audio.pending.is_empty());
+
+        // Receiver already gone: `send` fails, the rest is dropped, no panic.
+        let (tx, rx) = mpsc::channel();
+        let mut audio = test_audio(Some(tx));
+        drop(rx);
+        audio.play_sfx(sfx::FALLING, 0.0, 0.0);
+        audio.play_sfx(sfx::ZAP, 0.0, 0.0);
+        audio.update();
+        assert!(audio.pending.is_empty());
     }
 }

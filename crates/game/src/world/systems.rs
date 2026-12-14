@@ -23,10 +23,11 @@ impl Game {
         super::schedule::run_all(self);
     }
 
-    /// Applies every queued command in order and records it in the log.
+    /// Applies every due command in order and records it in the log.
     fn apply_pending_commands(&mut self) {
-        while let Some(command) = self.pending.pop_front() {
-            self.command_log.push((self.sim.tick, command));
+        let tick = self.sim.tick;
+        while let Some(command) = self.input.inbox.pop_due(tick) {
+            self.input.log.push((tick, command));
             self.apply_command(command);
         }
     }
@@ -76,13 +77,14 @@ impl Game {
                     BuildingKind::Barracks => BARRACKS_COST,
                 };
                 let affordable = self
+                    .economy
                     .resources
                     .get(PLAYER_TEAM as usize)
                     .is_some_and(|pool| pool.can_afford(cost));
                 if !affordable {
                     return;
                 }
-                if let Some(pool) = self.resources.get_mut(PLAYER_TEAM as usize) {
+                if let Some(pool) = self.economy.resources.get_mut(PLAYER_TEAM as usize) {
                     pool.minerals -= cost;
                 }
                 self.spawn_building(kind, PLAYER_TEAM, x, y);

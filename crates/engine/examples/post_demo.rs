@@ -130,7 +130,9 @@ impl Demo {
             ..
         } = self;
         post.destroy(gl, &mut resources);
-        renderer.destroy(gl, &mut resources);
-        resources.flush_deletions(gl);
+        let renderer_teardown = renderer.destroy(gl, &mut resources);
+        let resources_teardown = resources.destroy_all(gl);
+        // Keep both `#[must_use]` tokens alive until the context is gone.
+        let _teardown = (renderer_teardown, resources_teardown);
     }
 }

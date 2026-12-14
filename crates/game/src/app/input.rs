@@ -1,13 +1,42 @@
 //! Keyboard and mouse input: camera pan/zoom plus selection and move orders.
 
-use std::collections::HashSet;
-
 use notmacro_engine::glam::Vec2;
 use notmacro_engine::Engine;
 use notmacro_engine::KeyCode;
 use notmacro_game::world::{PlayerCommand, MAP_H, MAP_W};
 
 use super::{AppState, TILE};
+
+/// Number of 64-bit words in [`KeySet`].
+///
+/// `KeyCode` is a fieldless enum, so its discriminant is a stable, dense
+/// index. 512 bits cover every variant winit defines with room to spare;
+/// anything beyond that is simply never reported as held.
+const KEY_WORDS: usize = 8;
+
+/// Fixed-size bitset of held keys.
+///
+/// Unlike a `HashSet` or a `Vec`, this is `Copy`, has no heap allocation and
+/// answers `contains` in O(1). The frame input and the previous frame's keys
+/// are both one of these, so edge detection costs no allocation.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct KeySet {
+    words: [u64; KEY_WORDS],
+}
+
+impl KeySet {
+    fn insert(&mut self, key: KeyCode) {
+        let index = key as usize;
+        if index < KEY_WORDS * 64 {
+            self.words[index / 64] |= 1 << (index % 64);
+        }
+    }
+
+    pub(super) fn contains(&self, key: KeyCode) -> bool {
+        let index = key as usize;
+        index < KEY_WORDS * 64 && self.words[index / 64] & (1 << (index % 64)) != 0
+    }
+}
 
 /// Input snapshot copied out of the engine so the borrow ends before we touch
 /// other engine fields (e.g. the scroll accumulator).
@@ -18,19 +47,23 @@ pub(super) struct FrameInput {
     pub(super) left: bool,
     pub(super) right: bool,
     /// Held keys this frame, used for edge-triggered hotkeys.
-    pub(super) keys: Vec<KeyCode>,
+    pub(super) keys: KeySet,
     pan: Vec2,
     zoom_dir: f32,
 }
 
 /// Whether `key` went down this frame and was not held last frame.
-pub(super) fn just_pressed(input: &FrameInput, previous: &HashSet<KeyCode>, key: KeyCode) -> bool {
-    input.keys.contains(&key) && !previous.contains(&key)
+pub(super) fn just_pressed(input: &FrameInput, previous: &KeySet, key: KeyCode) -> bool {
+    input.keys.contains(key) && !previous.contains(key)
 }
 
 pub(super) fn read_input(engine: &Engine) -> FrameInput {
     let input = &engine.context.input;
     let keys = &input.keys;
+    let mut held = KeySet::default();
+    for &key in keys {
+        held.insert(key);
+    }
 
     let mut pan = Vec2::ZERO;
     if keys.contains(&KeyCode::KeyW) || keys.contains(&KeyCode::ArrowUp) {
@@ -59,7 +92,7 @@ pub(super) fn read_input(engine: &Engine) -> FrameInput {
         mouse_y: input.mouse_y,
         left: input.mouse_left,
         right: input.mouse_right,
-        keys: keys.iter().copied().collect(),
+        keys: held,
         pan,
         zoom_dir,
     }
@@ -108,7 +141,7 @@ pub(super) fn handle_pointer(
     if input.right && !state.prev_right {
         let (x, y) = world_to_tile(cursor_world);
         let attack_move =
-            input.keys.contains(&KeyCode::ShiftLeft) || input.keys.contains(&KeyCode::ShiftRight);
+            input.keys.contains(KeyCode::ShiftLeft) || input.keys.contains(KeyCode::ShiftRight);
         commands.push(if attack_move {
             PlayerCommand::AttackMove { x, y }
         } else {
@@ -116,4 +149,24 @@ pub(super) fn handle_pointer(
         });
     }
     commands
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_set_is_a_compact_o1_membership_test() {
+        let mut keys = KeySet::default();
+        assert!(!keys.contains(KeyCode::KeyW));
+        keys.insert(KeyCode::KeyW);
+        keys.insert(KeyCode::ShiftLeft);
+        assert!(keys.contains(KeyCode::KeyW));
+        assert!(keys.contains(KeyCode::ShiftLeft));
+        assert!(!keys.contains(KeyCode::KeyS));
+        // `Copy`: taking the previous frame's set does not clear this one.
+        let previous = keys;
+        assert!(previous.contains(KeyCode::KeyW));
+        assert!(keys.contains(KeyCode::KeyW));
+    }
 }

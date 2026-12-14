@@ -54,9 +54,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let engine = Engine::new()?;
-    engine.run_with(
+    engine.run_with_teardown(
         move |engine| Bench::new(engine, config),
         |engine, bench| bench.frame(engine),
+        |engine, bench| {
+            let gl = &engine.context.gl;
+            let Bench {
+                renderer,
+                mut resources,
+                ..
+            } = bench;
+            let renderer_teardown = renderer.destroy(gl, &mut resources);
+            let resources_teardown = resources.destroy_all(gl);
+            // Keep both `#[must_use]` tokens alive until the context is gone.
+            let _teardown = (renderer_teardown, resources_teardown);
+        },
     )?;
     Ok(())
 }

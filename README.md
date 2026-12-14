@@ -72,12 +72,22 @@ simulation actually fights and loses units.
 
 ## Determinism
 
-All simulation state is integer based. The simulation runs on a fixed 60 Hz
-tick driven by a seeded `ChaCha20` RNG; floating point is used only for the
-render/audio-facing views (`f32` sprite positions, event positions) and the
-frame-clock accumulator. Entity iteration and removal are sorted by entity id,
-so archetype layout never affects the result. Given the same seed and inputs,
-two runs produce identical checksums.
+All simulation state is integer based; floating point appears only in the
+render/audio-facing views. The clock is a fixed 60 Hz tick with an
+**integer-nanosecond accumulator** (elapsed time is converted to nanoseconds
+once), so tick boundaries do not drift. Randomness comes from a seeded
+`ChaCha20` generator whose **full state is serialisable** - stream position and
+draw counter included - and systems use keyed per-system/per-entity streams
+instead of a shared global RNG. Entity iteration and removal are sorted, and
+entities carry **game-owned stable ids** rather than reused runtime handles, so
+archetype layout never affects the result.
+
+The **full-state checksum** covers the authoritative state: the RNG stream
+position, fog bitmaps, buffered commands with their scheduled ticks, identity
+counter and every component that affects future behaviour. Saves are
+**state snapshots** in a sectioned container (sim clock/RNG, entities, economy,
+fog, commands), not replay-based, so a restored game resumes bit-for-bit. Given
+the same seed and inputs, two runs produce identical checksums.
 
 ## Layout
 

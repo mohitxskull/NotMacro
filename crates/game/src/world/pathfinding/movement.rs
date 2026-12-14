@@ -10,7 +10,7 @@ use super::NEIGHBORS;
 use crate::world::combat::attack_range;
 use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W};
 use crate::world::units::PLAYER_TEAM;
-use crate::world::{Game, Order, Selected, Team, UnitKind};
+use crate::world::{Game, Order, Selected, StableId, Team, UnitKind};
 
 const INFANTRY_STEP_EVERY: u64 = 2;
 const TANK_STEP_EVERY: u64 = 3;
@@ -27,14 +27,14 @@ impl Game {
     pub fn issue_move(&mut self, x: i32, y: i32) -> usize {
         let target = (x.clamp(0, MAP_W - 1), y.clamp(0, MAP_H - 1));
 
-        let mut ordered: Vec<(Entity, Position)> = self
+        let mut ordered: Vec<(StableId, Entity, Position)> = self
             .ecs
-            .query::<(Entity, &Selected, &Team, &UnitKind, &Position)>()
+            .query::<(Entity, &StableId, &Selected, &Team, &UnitKind, &Position)>()
             .iter()
-            .filter(|(_, selected, team, _, _)| selected.0 && team.0 == PLAYER_TEAM)
-            .map(|(entity, _, _, _, position)| (entity, *position))
+            .filter(|(_, _, selected, team, _, _)| selected.0 && team.0 == PLAYER_TEAM)
+            .map(|(entity, stable, _, _, _, position)| (*stable, entity, *position))
             .collect();
-        ordered.sort_by_key(|(entity, _)| entity.to_bits().get());
+        ordered.sort_by_key(|(stable, _, _)| *stable);
         if ordered.is_empty() {
             return 0;
         }
@@ -43,14 +43,14 @@ impl Game {
         // It answers reachability in O(1) from the level-0 component ids, so a
         // hopeless order never pays for a full flow field. Short and chased
         // targets keep the plain flow-field path.
-        let origin = ordered[0].1;
+        let origin = ordered[0].2;
         let distance = (origin.x - target.0).abs().max((origin.y - target.1).abs());
         if distance > LONG_RANGE_TILES && self.find_path((origin.x, origin.y), target).is_none() {
             return 0;
         }
 
         self.ensure_flow(target);
-        for (entity, _) in ordered.iter().copied() {
+        for (_, entity, _) in ordered.iter().copied() {
             if let Ok(mut order) = self.ecs.get_mut::<Order>(entity) {
                 *order = Order::MoveTo {
                     x: target.0,
@@ -66,15 +66,15 @@ impl Game {
         scratch.occupancy.fill(None);
         scratch.entity_positions.clear();
         scratch.entity_positions.extend(
-            ecs.query::<(Entity, &Position, &UnitKind)>()
+            ecs.query::<(Entity, &StableId, &Position, &UnitKind)>()
                 .iter()
-                .map(|(entity, pos, _)| (entity, *pos)),
+                .map(|(entity, stable, pos, _)| (*stable, entity, *pos)),
         );
         scratch
             .entity_positions
-            .sort_by_key(|(entity, _)| entity.to_bits().get());
+            .sort_by_key(|(stable, _, _)| *stable);
         for index in 0..scratch.entity_positions.len() {
-            let (entity, pos) = scratch.entity_positions[index];
+            let (_, entity, pos) = scratch.entity_positions[index];
             if in_bounds(pos.x, pos.y) {
                 scratch.occupancy[tile_index(pos.x, pos.y)] = Some(entity);
             }
@@ -90,26 +90,25 @@ impl Game {
             let Self { ecs, scratch, .. } = self;
             scratch.move_snapshot.clear();
             scratch.move_snapshot.extend(
-                ecs.query::<(Entity, &Position, &Order, &UnitKind)>()
+                ecs.query::<(Entity, &StableId, &Position, &Order, &UnitKind)>()
                     .iter()
-                    .map(|(entity, pos, order, kind)| (entity, *pos, *order, *kind)),
+                    .map(|(entity, stable, pos, order, kind)| {
+                        (entity, *stable, *pos, *order, *kind)
+                    }),
             );
             scratch
                 .move_snapshot
-                .sort_by_key(|(entity, _, _, _)| entity.to_bits().get());
+                .sort_by_key(|(_, stable, _, _, _)| *stable);
 
             scratch.flow_targets.clear();
             scratch
                 .flow_targets
-                .extend(
-                    scratch
-                        .move_snapshot
-                        .iter()
-                        .filter_map(|(_, _, order, _)| match *order {
-                            Order::MoveTo { x, y } => Some((x, y)),
-                            _ => None,
-                        }),
-                );
+                .extend(scratch.move_snapshot.iter().filter_map(
+                    |(_, _, _, order, _)| match *order {
+                        Order::MoveTo { x, y } => Some((x, y)),
+                        _ => None,
+                    },
+                ));
             scratch.flow_targets.sort_unstable();
             scratch.flow_targets.dedup();
         }
@@ -127,8 +126,8 @@ impl Game {
             let Self { scratch, .. } = self;
             scratch.unit_positions.clear();
             for index in 0..scratch.move_snapshot.len() {
-                let (entity, pos, _, _) = scratch.move_snapshot[index];
-                scratch.unit_positions.insert(entity, pos);
+                let (_, stable, pos, _, _) = scratch.move_snapshot[index];
+                scratch.unit_positions.insert(stable, pos);
             }
             scratch.reserved.clear();
             scratch.move_decisions.clear();
@@ -136,13 +135,11 @@ impl Game {
 
         // Decide every move against the shared occupancy/reservation state.
         {
-            let Self { flows, scratch, .. } = self;
+            let Self { path, scratch, .. } = self;
             for index in 0..scratch.move_snapshot.len() {
-                let (entity, pos, order, kind) = scratch.move_snapshot[index];
+                let (entity, stable, pos, order, kind) = scratch.move_snapshot[index];
                 let step_every = step_period(kind);
-                let due = tick
-                    .wrapping_add(entity.id() as u64)
-                    .is_multiple_of(step_every);
+                let due = tick.wrapping_add(stable.0).is_multiple_of(step_every);
                 match order {
                     Order::MoveTo { x, y } => {
                         let target = (x, y);
@@ -158,7 +155,7 @@ impl Game {
                         let next = flow_step(
                             pos,
                             target,
-                            flows,
+                            &path.flows,
                             &scratch.occupancy,
                             &mut scratch.reserved,
                         );

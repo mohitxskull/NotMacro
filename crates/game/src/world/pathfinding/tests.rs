@@ -26,7 +26,7 @@ fn reference_dist(game: &Game, target: (i32, i32)) -> Vec<u32> {
                 continue;
             }
             let next_index = tile_index(nx, ny);
-            let enter = TileKind::from_u8(game.tiles[next_index]).move_cost();
+            let enter = TileKind::from_u8(game.world.tiles[next_index]).move_cost();
             let next_cost = cost.saturating_add(step * enter);
             if next_cost < dist[next_index] {
                 dist[next_index] = next_cost;
@@ -39,7 +39,7 @@ fn reference_dist(game: &Game, target: (i32, i32)) -> Vec<u32> {
 
 fn all_grass_game() -> Game {
     let mut game = Game::new(7);
-    game.tiles.fill(TileKind::Grass.as_u8());
+    game.world.tiles.fill(TileKind::Grass.as_u8());
     game
 }
 
@@ -74,11 +74,11 @@ fn recycled_buffers_do_not_leak_between_searches() {
     for target in [(1, 1), (2, 2), (3, 3), (4, 4)] {
         game.ensure_flow(target);
     }
-    assert_eq!(game.flow_order.len(), FLOW_CACHE_LIMIT);
+    assert_eq!(game.path.order.len(), FLOW_CACHE_LIMIT);
 
     for target in [(200, 15), (77, 88), (5, 250), (128, 64)] {
         game.ensure_flow(target);
-        let field = game.flows.get(&target).expect("freshly cached field");
+        let field = game.path.flows.get(&target).expect("freshly cached field");
         let expected = reference_dist(&game, target);
         for (index, &expected_value) in expected.iter().enumerate() {
             assert_eq!(

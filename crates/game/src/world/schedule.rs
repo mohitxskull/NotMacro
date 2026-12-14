@@ -71,17 +71,40 @@ pub(super) const SCHEDULE: &[ScheduledSystem] = &[
     },
 ];
 
-/// Runs every scheduled system once, in order.
+/// Runs every scheduled system once, in order, timing each one.
+///
+/// The profiler is moved out of the game for the duration of the schedule so a
+/// scope can borrow it while the systems borrow the game mutably; it is put
+/// back afterwards. Timing is host-only state and never enters the simulation
+/// or the checksum.
 pub(super) fn run_all(game: &mut Game) {
+    let profiler = std::mem::take(&mut game.profiler);
     for system in SCHEDULE {
         debug_assert!(!system.name.is_empty(), "scheduled systems must be named");
+        let _scope = profiler.scope(system.name);
         (system.run)(game);
     }
+    game.profiler = profiler;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_all_profiles_every_scheduled_system() {
+        let mut game = Game::new(3);
+        game.tick();
+
+        let report = game.profiler().report();
+        for system in SCHEDULE {
+            let sample = report
+                .iter()
+                .find(|sample| sample.name == system.name)
+                .unwrap_or_else(|| panic!("system {:?} was not profiled", system.name));
+            assert_eq!(sample.calls, 1, "system {:?}", system.name);
+        }
+    }
 
     #[test]
     fn schedule_order_is_explicit_and_stable() {

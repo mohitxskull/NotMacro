@@ -7,7 +7,7 @@ mod sort;
 mod tests;
 
 pub use instance::{ArraySlice, DrawCommand};
-pub use sort::Batch;
+pub use sort::{ArrayBinding, Batch};
 
 pub(super) use instance::{
     configure_instance_attributes, set_instance_pointers, Instance, FLOATS_PER_INSTANCE,
@@ -130,6 +130,7 @@ impl Renderer {
                 // `i_meta.w` carries the texture-array layer to the fragment
                 // shader; ordinary sprites leave it at 0.
                 data[15] = layer_index as f32;
+                let texture_key = texture.sort_key(layer_index);
                 Instance {
                     data,
                     layer,
@@ -138,7 +139,7 @@ impl Renderer {
                         texture,
                         layer: layer_index,
                     }),
-                    texture_key: texture.sort_key(layer_index),
+                    texture_key,
                 }
             }
         };
@@ -165,6 +166,8 @@ impl Renderer {
             let data = self.instances[index as usize].data;
             self.packed.extend_from_slice(&data);
         }
+        self.packed_bytes.clear();
+        extend_f32_bytes(&mut self.packed_bytes, &self.packed);
 
         let gl_program = match resources.get_program(self.program) {
             Some(p) => p,
@@ -205,7 +208,7 @@ impl Renderer {
                     glow::DYNAMIC_DRAW,
                 );
             }
-            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, cast_f32_slice(&self.packed));
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, &self.packed_bytes);
 
             // Re-point the instance attributes at each batch's slice of the
             // buffer. `draw_arrays_instanced` has no base-instance argument in
@@ -227,7 +230,7 @@ impl Renderer {
                             gl.use_program(Some(array_program));
                             current_program = Some(array_program);
                         }
-                        gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(slice.texture.raw()));
+                        gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(slice.texture));
                         gl.draw_arrays_instanced(
                             glow::TRIANGLES,
                             0,
@@ -276,7 +279,13 @@ impl Renderer {
     }
 }
 
-/// Zero-cost reinterpretation of a f32 slice as bytes (no extra crate needed).
-pub(super) fn cast_f32_slice(slice: &[f32]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(slice.as_ptr() as *const u8, std::mem::size_of_val(slice)) }
+/// Appends the native-endian byte representation of `slice` to `out`.
+///
+/// Safe replacement for the old pointer-cast helper: `f32::to_ne_bytes`
+/// preserves the exact bit pattern, so the uploaded buffer layout is identical.
+pub(super) fn extend_f32_bytes(out: &mut Vec<u8>, slice: &[f32]) {
+    out.reserve(std::mem::size_of_val(slice));
+    for value in slice {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
 }

@@ -83,7 +83,7 @@ impl Game {
         if !in_bounds(x, y) {
             return TileKind::Grass;
         }
-        TileKind::from_u8(self.tiles[tile_index(x, y)])
+        TileKind::from_u8(self.world.tiles[tile_index(x, y)])
     }
 
     // --- Procedural generation -------------------------------------------------
@@ -92,7 +92,7 @@ impl Game {
         let seed = self.sim.seed;
         for y in 0..MAP_H {
             for x in 0..MAP_W {
-                self.tiles.push(generate_tile(seed, x, y));
+                self.world.tiles.push(generate_tile(seed, x, y));
             }
         }
     }

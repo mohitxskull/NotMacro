@@ -23,6 +23,37 @@ fn round_trip() {
 }
 
 #[test]
+fn explicit_schema_round_trips_through_the_reader() {
+    let save = sample();
+    // An older version of the current schema: still compatible, but not the
+    // tag `to_bytes` stamps.
+    let schema = Schema::new(
+        Schema::CURRENT.id,
+        Schema::CURRENT.version.saturating_sub(1),
+    );
+    assert_ne!(schema, Schema::CURRENT);
+
+    let bytes = save.to_bytes_with_schema(schema);
+    let mut reader = SectionedReader::new(&bytes).expect("compatible schema header");
+    assert_eq!(reader.schema(), schema);
+    assert_eq!(reader.seed(), save.seed);
+    assert_eq!(reader.tick(), save.tick);
+    assert_eq!(reader.remaining_sections(), 3);
+
+    let mut decoded = SectionedSave::new(reader.seed(), reader.tick());
+    while let Some(section) = reader.next_section().expect("valid section") {
+        decoded.insert(section.key, section.payload);
+    }
+    assert!(reader.is_empty());
+    assert_eq!(decoded, save);
+
+    // `to_bytes` stays pinned to the current tag.
+    let current_bytes = save.to_bytes();
+    let current = SectionedReader::new(&current_bytes).expect("current schema header");
+    assert_eq!(current.schema(), Schema::CURRENT);
+}
+
+#[test]
 fn empty_save_round_trip() {
     let save = SectionedSave::new(7, 9);
     let decoded = SectionedSave::from_bytes(&save.to_bytes()).expect("valid empty save");
@@ -39,7 +70,11 @@ fn insert_replaces_and_remove() {
 
     assert_eq!(save.len(), 2);
     assert_eq!(save.get(5), Some(&[3u8, 3][..]));
-    assert_eq!(save.sections[0].key, 5, "replace keeps the position");
+    assert_eq!(
+        save.iter().next().map(|section| section.key),
+        Some(5),
+        "replace keeps the position"
+    );
 
     assert_eq!(save.remove(5), Some(vec![3, 3]));
     assert_eq!(save.get(5), None);
@@ -56,7 +91,11 @@ fn section_index_survives_replace_and_remove() {
     // Replace in place: same key, same position, new payload.
     save.insert(30, vec![0xEE, 0xEE]);
     assert_eq!(save.get(30), Some(&[0xEEu8, 0xEE][..]));
-    assert_eq!(save.sections[2].key, 30, "replace keeps insertion position");
+    assert_eq!(
+        save.iter().nth(2).map(|section| section.key),
+        Some(30),
+        "replace keeps insertion position"
+    );
 
     // Removing a middle section shifts later positions; the index must follow.
     assert_eq!(save.remove(30), Some(vec![0xEE, 0xEE]));
@@ -65,7 +104,7 @@ fn section_index_survives_replace_and_remove() {
         assert_eq!(save.get(key), Some(&[key as u8][..]), "key {key}");
     }
     assert_eq!(
-        save.sections.iter().map(|s| s.key).collect::<Vec<_>>(),
+        save.iter().map(|s| s.key).collect::<Vec<_>>(),
         vec![50, 10, 20, 40],
         "removal preserves the relative order"
     );
@@ -77,6 +116,30 @@ fn section_index_survives_replace_and_remove() {
     for key in [50u32, 10, 20, 40] {
         assert_eq!(decoded.get(key), save.get(key));
     }
+}
+
+#[test]
+fn equality_tracks_contents_not_the_cached_index() {
+    // Two saves built through different insert/remove histories but with the
+    // same observable contents compare equal.
+    let mut a = sample();
+    a.remove(20);
+    a.insert(20, vec![4, 5]);
+
+    let mut b = SectionedSave::new(0xDEAD_BEEF, 42);
+    b.insert(10, vec![1, 2, 3]);
+    b.insert(30, Vec::new());
+    b.insert(20, vec![4, 5]);
+
+    assert_eq!(a, b);
+
+    // Decoding rebuilds the index from scratch; equality is unaffected.
+    let decoded = SectionedSave::from_bytes(&a.to_bytes()).expect("valid save");
+    assert_eq!(decoded, a);
+
+    // A different payload is still observable.
+    b.insert(20, vec![9]);
+    assert_ne!(a, b);
 }
 
 #[test]
@@ -258,4 +321,55 @@ fn schema_compatibility() {
 
     assert!(Schema::new(7, 3).is_exact(current));
     assert!(!Schema::new(7, 2).is_exact(current));
+}
+
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut value = *state;
+    value ^= value << 13;
+    value ^= value >> 7;
+    value ^= value << 17;
+    *state = value;
+    value
+}
+
+fn mutate_bytes(base: &[u8], rng: &mut u64) -> Vec<u8> {
+    let mut bytes = base.to_vec();
+    for _ in 0..1 + xorshift64(rng) % 4 {
+        match xorshift64(rng) % 5 {
+            0 if !bytes.is_empty() => {
+                let at = xorshift64(rng) as usize % bytes.len();
+                bytes[at] = xorshift64(rng) as u8;
+            }
+            1 if !bytes.is_empty() => {
+                let at = xorshift64(rng) as usize % bytes.len();
+                bytes[at] ^= 1 << (xorshift64(rng) % 8);
+            }
+            2 => {
+                let at = xorshift64(rng) as usize % (bytes.len() + 1);
+                bytes.insert(at, xorshift64(rng) as u8);
+            }
+            3 if !bytes.is_empty() => {
+                let at = xorshift64(rng) as usize % bytes.len();
+                bytes.remove(at);
+            }
+            _ => {
+                for _ in 0..xorshift64(rng) % 8 {
+                    bytes.push(xorshift64(rng) as u8);
+                }
+            }
+        }
+    }
+    bytes
+}
+
+#[test]
+fn mutated_sectioned_bytes_never_panic_and_decoded_values_reencode() {
+    let base = sample().to_bytes();
+    let mut rng = 0x2468_ACE0_1357_9BDF;
+    for _ in 0..1000 {
+        let bytes = mutate_bytes(&base, &mut rng);
+        if let Ok(value) = SectionedSave::from_bytes(&bytes) {
+            assert_eq!(SectionedSave::from_bytes(&value.to_bytes()), Ok(value));
+        }
+    }
 }

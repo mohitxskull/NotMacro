@@ -59,6 +59,22 @@ pub struct RenderTargetObject {
     pub height: u32,
 }
 
+/// Proof that a GPU owner released the handles it was responsible for.
+///
+/// The type is `#[must_use]`, so forgetting to bind the value returned by a
+/// destruction path is a warning rather than a silent leak. Keep the token in
+/// scope until the GL context is gone.
+#[must_use = "bind the teardown token so GPU destruction cannot be silently skipped"]
+#[derive(Debug)]
+pub struct Teardown(());
+
+impl Teardown {
+    /// Token for a completed teardown.
+    pub(crate) const fn released() -> Self {
+        Self(())
+    }
+}
+
 /// Owns all GPU resources. Create one per window and keep it on the GL thread.
 pub struct Resources {
     textures: SlotMap<Texture2D, glow::Texture>,
@@ -303,12 +319,24 @@ impl Resources {
         }
     }
 
+    /// Number of live GPU objects still owned by the arena.
+    ///
+    /// Deferred deletions are not counted: they have already left the arena and
+    /// only wait for [`Resources::flush_deletions`].
+    pub fn live_handles(&self) -> usize {
+        self.textures.len() + self.programs.len() + self.targets.len()
+    }
+
     /// Schedule every live object for deletion and flush it immediately.
     ///
     /// This is the teardown counterpart to [`Resources::flush_deletions`]: call
     /// it while the GL context is still current (for example just before the
     /// window/context is destroyed) so nothing is left to the driver.
-    pub fn destroy_all(&mut self, gl: &glow::Context) {
+    ///
+    /// Returns a [`Teardown`] token. It is `#[must_use]`, so the caller has to
+    /// keep the proof of teardown in scope instead of dropping it implicitly.
+    #[must_use = "keep the teardown token until the GL context is gone"]
+    pub fn destroy_all(&mut self, gl: &glow::Context) -> Teardown {
         let targets: Vec<RenderTarget> = self.targets.keys().collect();
         for target in targets {
             self.remove_render_target(target);
@@ -322,6 +350,18 @@ impl Resources {
             self.remove_program(program);
         }
         self.flush_deletions(gl);
+        debug_assert_eq!(
+            self.live_handles(),
+            0,
+            "GPU arena still owns handles after destroy_all"
+        );
+        debug_assert!(
+            self.pending_textures.is_empty()
+                && self.pending_programs.is_empty()
+                && self.pending_framebuffers.is_empty(),
+            "deferred GPU deletions were not flushed by destroy_all"
+        );
+        Teardown::released()
     }
 }
 

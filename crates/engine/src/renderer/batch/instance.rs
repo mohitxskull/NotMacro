@@ -14,7 +14,10 @@ pub(crate) const QUAD_VERTICES: i32 = 6;
 
 /// A single batched draw command. `layer` is the Z sort key: use e.g.
 /// background = 0, sprites = 10, effects = 20, overlay/UI = 100.
-#[derive(Clone, Copy, Debug)]
+///
+/// Not `Copy`/`Clone`: [`DrawCommand::ArraySprite`] owns a move-only
+/// [`TextureArray`] handle.
+#[derive(Debug)]
 pub enum DrawCommand {
     /// Textured quad. `x, y` is the centre; `uv` is `[u, v, du, dv]`.
     Sprite {
@@ -80,12 +83,12 @@ pub enum DrawCommand {
 impl DrawCommand {
     /// The layer/Z key of this command.
     pub fn layer(&self) -> i32 {
-        match *self {
+        match self {
             DrawCommand::Sprite { layer, .. }
             | DrawCommand::Rect { layer, .. }
             | DrawCommand::Circle { layer, .. }
             | DrawCommand::Line { layer, .. }
-            | DrawCommand::ArraySprite { layer, .. } => layer,
+            | DrawCommand::ArraySprite { layer, .. } => *layer,
         }
     }
 
@@ -106,7 +109,9 @@ impl DrawCommand {
 }
 
 /// One slice of a texture array: the array handle plus the layer to sample.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+///
+/// Not `Copy`/`Clone`: it owns the move-only [`TextureArray`] handle.
+#[derive(Debug, Eq, PartialEq)]
 pub struct ArraySlice {
     pub texture: TextureArray,
     pub layer: u32,

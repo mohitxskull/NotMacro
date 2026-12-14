@@ -31,6 +31,7 @@
 //! no thread pool and no external crates.
 
 use std::fmt;
+use std::mem::MaybeUninit;
 
 /// Maps `f` over `items` in parallel, storing each result at its input index.
 ///
@@ -67,8 +68,17 @@ where
     }
 
     let chunk_size = items.len().div_ceil(workers);
-    let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    // Write results straight into their final index-addressed slots. Compared
+    // to `Vec<Option<R>>` this removes the per-item discriminant write/read and
+    // the `expect` unwrap pass; the only remaining allocation is the returned
+    // vector itself.
+    let mut out: Vec<MaybeUninit<R>> = Vec::with_capacity(items.len());
+    out.resize_with(items.len(), MaybeUninit::uninit);
 
+    // Workers are still spawned per call: `scope` lets them borrow `items`,
+    // `out` and `f` without `'static`, which a persistent pool cannot do safely
+    // without erasing lifetimes. Spawn cost is the remaining overhead; the
+    // per-item allocation/`Option` churn is gone.
     std::thread::scope(|scope| {
         let f_ref = &f;
         for (chunk_index, (chunk_items, chunk_out)) in items
@@ -81,15 +91,17 @@ where
                 for (offset, (item, slot)) in
                     chunk_items.iter().zip(chunk_out.iter_mut()).enumerate()
                 {
-                    *slot = Some(f_ref(base + offset, item));
+                    slot.write(f_ref(base + offset, item));
                 }
             });
         }
     });
 
-    out.into_iter()
-        .map(|slot| slot.expect("every index is written by exactly one chunk"))
-        .collect()
+    // SAFETY: the chunks partition `0..items.len()` exactly once, and every
+    // slot was written before the scope joined. If a worker panicked, the
+    // scope would have propagated that panic instead of reaching this point
+    // (already-written values are then leaked, not dropped twice).
+    unsafe { out.into_iter().map(|slot| slot.assume_init()).collect() }
 }
 
 /// Applies `f` to every item in parallel, in place.
@@ -350,6 +362,20 @@ mod tests {
                     reference
                 );
             }
+        }
+    }
+
+    #[test]
+    fn par_map_initializes_owned_non_copy_results() {
+        let items: Vec<usize> = (0..64).collect();
+        for workers in WORKER_COUNTS {
+            let out = par_map_deterministic(&items, workers, |i, x| format!("{i}:{x}"));
+            let expected: Vec<String> = items
+                .iter()
+                .enumerate()
+                .map(|(i, x)| format!("{i}:{x}"))
+                .collect();
+            assert_eq!(out, expected, "workers {workers}");
         }
     }
 

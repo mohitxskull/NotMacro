@@ -60,8 +60,8 @@ impl Game {
     pub fn queue_unit(&mut self, team: u8, kind: UnitKind) -> bool {
         queue_unit_impl(
             &self.ecs,
-            &mut self.queues,
-            &mut self.resources,
+            &mut self.economy.queues,
+            &mut self.economy.resources,
             &mut self.build_events,
             team,
             kind,
@@ -70,14 +70,16 @@ impl Game {
 
     /// Number of orders waiting in `team`'s queue.
     pub fn queue_len(&self, team: u8) -> usize {
-        self.queues
+        self.economy
+            .queues
             .get(team as usize)
             .map_or(0, |queue| queue.len())
     }
 
     /// The order currently being built for `team`, if any.
     pub fn production_progress(&self, team: u8) -> Option<ProductionOrder> {
-        self.queues
+        self.economy
+            .queues
             .get(team as usize)
             .and_then(|queue| queue.front().copied())
     }
@@ -89,14 +91,14 @@ impl Game {
                 continue;
             }
             let mut finished = false;
-            if let Some(order) = self.queues[team].front_mut() {
+            if let Some(order) = self.economy.queues[team].front_mut() {
                 order.remaining = order.remaining.saturating_sub(1);
                 finished = order.remaining == 0;
             }
             if !finished {
                 continue;
             }
-            let order = match self.queues[team].pop_front() {
+            let order = match self.economy.queues[team].pop_front() {
                 Some(order) => order,
                 None => continue,
             };

@@ -16,74 +16,82 @@ const TANK_COOLDOWN: u32 = 60;
 
 impl Game {
     pub(crate) fn cleanup_system(&mut self) {
-        let Self {
-            ecs,
-            scratch,
-            events,
-            build_events,
-            ..
-        } = self;
+        {
+            let Self {
+                ecs,
+                scratch,
+                events,
+                build_events,
+                ..
+            } = self;
 
-        scratch.dead_units.clear();
-        scratch.dead_units.extend(
-            ecs.query::<(Entity, &Position, &Health, &Team, &UnitKind)>()
-                .iter()
-                .filter(|(_, _, health, _, _)| health.is_dead())
-                .map(|(e, p, _, t, k)| (e, *p, *t, *k)),
-        );
-        scratch.dead_units.sort_by_key(|row| row.0.to_bits().get());
+            scratch.dead_units.clear();
+            scratch.dead_units.extend(
+                ecs.query::<(Entity, &Position, &Health, &Team, &UnitKind)>()
+                    .iter()
+                    .filter(|(_, _, health, _, _)| health.is_dead())
+                    .map(|(e, p, _, t, k)| (e, *p, *t, *k)),
+            );
+            scratch.dead_units.sort_by_key(|row| row.0.to_bits().get());
 
-        scratch.dead_projectiles.clear();
-        scratch.dead_projectiles.extend(
-            ecs.query::<(Entity, &Projectile)>()
-                .iter()
-                .filter(|(_, projectile)| projectile.ttl == 0)
-                .map(|(entity, _)| entity),
-        );
+            scratch.dead_projectiles.clear();
+            scratch.dead_projectiles.extend(
+                ecs.query::<(Entity, &Projectile)>()
+                    .iter()
+                    .filter(|(_, projectile)| projectile.ttl == 0)
+                    .map(|(entity, _)| entity),
+            );
 
-        scratch.dead_buildings.clear();
-        scratch.dead_buildings.extend(
-            ecs.query::<(Entity, &Position, &Health, &Building)>()
-                .iter()
-                .filter(|(_, _, health, _)| health.is_dead())
-                .map(|(entity, pos, _, building)| (entity, *pos, *building)),
-        );
-        scratch
-            .dead_buildings
-            .sort_by_key(|row| row.0.to_bits().get());
+            scratch.dead_buildings.clear();
+            scratch.dead_buildings.extend(
+                ecs.query::<(Entity, &Position, &Health, &Building)>()
+                    .iter()
+                    .filter(|(_, _, health, _)| health.is_dead())
+                    .map(|(entity, pos, _, building)| (entity, *pos, *building)),
+            );
+            scratch
+                .dead_buildings
+                .sort_by_key(|row| row.0.to_bits().get());
 
-        scratch.despawn.clear();
-        for index in 0..scratch.dead_units.len() {
-            scratch.despawn.push(scratch.dead_units[index].0);
-        }
-        scratch
-            .despawn
-            .extend(scratch.dead_projectiles.iter().copied());
-        for index in 0..scratch.dead_buildings.len() {
-            scratch.despawn.push(scratch.dead_buildings[index].0);
-        }
-        // Same order/duplicate handling as `Ecs::despawn_sorted`, without
-        // consuming the reusable buffer.
-        scratch.despawn.sort_by_key(|entity| entity.to_bits().get());
-        scratch.despawn.dedup();
-        for &entity in &scratch.despawn {
-            let _ = ecs.despawn(entity);
+            scratch.despawn.clear();
+            for index in 0..scratch.dead_units.len() {
+                scratch.despawn.push(scratch.dead_units[index].0);
+            }
+            scratch
+                .despawn
+                .extend(scratch.dead_projectiles.iter().copied());
+            for index in 0..scratch.dead_buildings.len() {
+                scratch.despawn.push(scratch.dead_buildings[index].0);
+            }
+            // Same order/duplicate handling as `Ecs::despawn_sorted`, without
+            // consuming the reusable buffer.
+            scratch.despawn.sort_by_key(|entity| entity.to_bits().get());
+            scratch.despawn.dedup();
+
+            for &(_, pos, _team, _kind) in &scratch.dead_units {
+                events.push(GameEvent::UnitDied {
+                    x: pos.x as f32,
+                    y: pos.y as f32,
+                });
+            }
+            for &(_, pos, building) in &scratch.dead_buildings {
+                build_events.push(BuildEvent::BuildingDestroyed {
+                    team: building.team,
+                    x: pos.x as f32,
+                    y: pos.y as f32,
+                    kind: building.kind.code(),
+                });
+            }
         }
 
-        for &(_, pos, _team, _kind) in &scratch.dead_units {
-            events.push(GameEvent::UnitDied {
-                x: pos.x as f32,
-                y: pos.y as f32,
-            });
+        // Despawn outside the disjoint-field borrow so the stable-id index is
+        // updated through the same tracked path as every other removal.
+        let mut despawn = std::mem::take(&mut self.scratch.despawn);
+        for &entity in &despawn {
+            self.despawn_tracked(entity);
         }
-        for &(_, pos, building) in &scratch.dead_buildings {
-            build_events.push(BuildEvent::BuildingDestroyed {
-                team: building.team,
-                x: pos.x as f32,
-                y: pos.y as f32,
-                kind: building.kind.code(),
-            });
-        }
+        despawn.clear();
+        self.scratch.despawn = despawn;
     }
 }
 

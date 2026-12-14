@@ -1,5 +1,6 @@
 //! Bitmap-font overlays: the in-game HUD and the debug stats panel.
 
+use notmacro_engine::profiler::Sample;
 use notmacro_engine::renderer::{Camera2D, Renderer};
 use notmacro_game::world::UnitKind;
 use notmacro_game::world::{Game, PLAYER_TEAM};
@@ -97,8 +98,7 @@ pub(super) fn draw_overlay(
         info,
         [0.8, 0.9, 1.0, 1.0],
     );
-    let help =
-        "WASD PAN  ZOOM -/+ AND WHEEL  LMB SELECT  RMB MOVE  1 INF  2 TANK  ESC PAUSE  F5 SAVE  F9 LOAD  F6 REPLAY";
+    let help = "WASD PAN  ZOOM -/+ AND WHEEL  LMB SELECT  RMB MOVE  1 INF  2 TANK  ESC PAUSE  F3 DEBUG  F5 SAVE  F9 LOAD  F6 REPLAY";
     ui::text(
         renderer,
         assets,
@@ -111,6 +111,57 @@ pub(super) fn draw_overlay(
         help,
         [0.75, 0.8, 0.85, 1.0],
     );
+}
+
+/// Compact per-system profile panel (toggled with `F3`).
+///
+/// One line per scheduled system, right-aligned at the top of the screen:
+/// mean milliseconds per call and the call count. The samples are sorted by
+/// total time, so the hottest system is listed first.
+pub(super) fn draw_profile(
+    renderer: &mut Renderer,
+    assets: &Assets,
+    camera: &Camera2D,
+    w: f32,
+    h: f32,
+    samples: &[Sample],
+) {
+    let scale = 1.2;
+    let line_height = 9.0;
+    let x = (w - 250.0).max(8.0);
+    let mut y = 76.0;
+
+    ui::text(
+        renderer,
+        assets,
+        camera,
+        w,
+        h,
+        x,
+        y,
+        scale,
+        "PROFILE (ms/call)",
+        [1.0, 0.85, 0.4, 1.0],
+    );
+    y += line_height;
+    for sample in samples {
+        let calls = sample.calls.max(1);
+        let mean_ms = sample.total_ns as f64 / calls as f64 / 1.0e6;
+        let line = format!("{:<16} {:>7.3} x{}", sample.name, mean_ms, sample.calls);
+        ui::text(
+            renderer,
+            assets,
+            camera,
+            w,
+            h,
+            x,
+            y,
+            scale,
+            &line,
+            [0.8, 0.95, 0.85, 1.0],
+        );
+        y += line_height;
+    }
 }
 
 /// Bottom-left player HUD: minerals, queue, production progress, buildings and

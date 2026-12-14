@@ -236,4 +236,60 @@ mod tests {
             Err(PersistenceError::TrailingBytes)
         );
     }
+
+    fn xorshift64(state: &mut u64) -> u64 {
+        let mut value = *state;
+        value ^= value << 13;
+        value ^= value >> 7;
+        value ^= value << 17;
+        *state = value;
+        value
+    }
+
+    fn mutate_bytes(base: &[u8], rng: &mut u64) -> Vec<u8> {
+        let mut bytes = base.to_vec();
+        for _ in 0..1 + xorshift64(rng) % 4 {
+            match xorshift64(rng) % 5 {
+                0 if !bytes.is_empty() => {
+                    let at = xorshift64(rng) as usize % bytes.len();
+                    bytes[at] = xorshift64(rng) as u8;
+                }
+                1 if !bytes.is_empty() => {
+                    let at = xorshift64(rng) as usize % bytes.len();
+                    bytes[at] ^= 1 << (xorshift64(rng) % 8);
+                }
+                2 => {
+                    let at = xorshift64(rng) as usize % (bytes.len() + 1);
+                    bytes.insert(at, xorshift64(rng) as u8);
+                }
+                3 if !bytes.is_empty() => {
+                    let at = xorshift64(rng) as usize % bytes.len();
+                    bytes.remove(at);
+                }
+                _ => {
+                    for _ in 0..xorshift64(rng) % 8 {
+                        bytes.push(xorshift64(rng) as u8);
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn mutated_replay_and_save_bytes_never_panic_and_decoded_values_reencode() {
+        let replay = sample_replay().to_bytes();
+        let save = SaveFile::new(0x1234, 9, vec![1, 2, 3, 4, 5]).to_bytes();
+        let mut rng = 0x1357_9BDF_2468_ACE0;
+        for _ in 0..1000 {
+            let bytes = mutate_bytes(&replay, &mut rng);
+            if let Ok(value) = Replay::from_bytes(&bytes) {
+                assert_eq!(Replay::from_bytes(&value.to_bytes()), Ok(value));
+            }
+            let bytes = mutate_bytes(&save, &mut rng);
+            if let Ok(value) = SaveFile::from_bytes(&bytes) {
+                assert_eq!(SaveFile::from_bytes(&value.to_bytes()), Ok(value));
+            }
+        }
+    }
 }

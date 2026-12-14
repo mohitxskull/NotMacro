@@ -6,7 +6,7 @@
 //!
 //! All components are plain `Copy` integer data: no floats, no wall clock.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
+use super::StableId;
 
 /// Team identifier. `0` is the human player's team.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -24,7 +24,7 @@ pub enum UnitKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Selected(pub bool);
 
-/// Current unit order. `Attack` stores the target `Entity` handle.
+/// Current unit order. `Attack` stores the target's [`StableId`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Order {
     MoveTo {
@@ -32,7 +32,7 @@ pub enum Order {
         y: i32,
     },
     Attack {
-        entity: Entity,
+        entity: StableId,
     },
     #[default]
     Idle,
@@ -56,8 +56,8 @@ pub struct Projectile {
     pub team: Team,
     /// Remaining lifetime in ticks; zero means "remove me".
     pub ttl: u32,
-    /// Target entity, if still alive. Homing stops when it disappears.
-    pub target: Entity,
+    /// Target entity identity, if still alive. Homing stops when it disappears.
+    pub target: StableId,
     /// Fixed-point x coordinate (1/16 tile).
     pub fx: i32,
     /// Fixed-point y coordinate (1/16 tile).

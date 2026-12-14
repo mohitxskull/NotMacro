@@ -38,6 +38,17 @@ selected on each tick) and populates a named `AnimationSet`.
 cargo run --example anim_demo -p notmacro-engine
 ```
 
+## `microbench_engine` - headless primitive microbenchmarks
+
+Dependency-free (`std::time` only, no criterion) timings for the engine's hot
+headless primitives: deterministic state hashing, index-addressed parallel map,
+tick-driven animation frame selection and sectioned-save encode/decode. Each
+case prints its name, iteration count and nanoseconds per operation.
+
+```text
+cargo run --release --example microbench_engine -p notmacro-engine
+```
+
 ## `post_demo` - full-screen post-processing
 
 Opens a window and drives the `renderer::post` path end to end: the scene is

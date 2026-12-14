@@ -9,7 +9,7 @@ use notmacro_engine::ecs::{Ecs, Health, Position};
 
 use super::map::MAP_H;
 use super::units::PLAYER_TEAM;
-use super::{Game, Team};
+use super::{Game, StableId, Team};
 
 /// Hit points of an HQ.
 pub const HQ_HEALTH: i32 = 600;
@@ -61,12 +61,16 @@ impl Game {
         x: i32,
         y: i32,
     ) -> Entity {
-        self.ecs.spawn((
+        let stable = self.alloc_stable_id();
+        let entity = self.ecs.spawn((
             Position::new(x, y),
             Health::new(kind.max_health()),
             Team(team),
             Building { kind, team },
-        ))
+            stable,
+        ));
+        self.register_stable(stable, entity);
+        entity
     }
 
     /// Places the starting HQ + barracks for both teams near their armies.
@@ -121,11 +125,19 @@ pub(crate) fn first_building_impl(
     team: u8,
     kind: BuildingKind,
 ) -> Option<(Entity, Position)> {
-    let mut found = None;
-    ecs.for_each_ordered::<(&Position, &Building, &Team), _>(|entity, (pos, building, owner)| {
-        if found.is_none() && building.team == team && owner.0 == team && building.kind == kind {
-            found = Some((entity, *pos));
-        }
-    });
-    found
+    // Lowest *stable* id, not lowest runtime handle: the choice must not change
+    // after a save/restore, when hecs hands out fresh ids.
+    let mut found: Option<(StableId, Entity, Position)> = None;
+    ecs.for_each_ordered::<(&StableId, &Position, &Building, &Team), _>(
+        |entity, (stable, pos, building, owner)| {
+            if building.team == team
+                && owner.0 == team
+                && building.kind == kind
+                && found.is_none_or(|(best, _, _)| *stable < best)
+            {
+                found = Some((*stable, entity, *pos));
+            }
+        },
+    );
+    found.map(|(_, entity, pos)| (entity, pos))
 }

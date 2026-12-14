@@ -12,7 +12,7 @@ use glow::HasContext;
 
 use crate::resources::{FilterMode, RenderTarget, Resources, Shader, Texture2D};
 
-use super::batch::cast_f32_slice;
+use super::batch::extend_f32_bytes;
 
 /// GLSL 330 core vertex shader: one oversized triangle covering the viewport.
 pub const POST_VERTEX_SHADER_SRC: &str = r#"#version 330 core
@@ -170,11 +170,9 @@ impl PostProcess {
 
             let vbo = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                cast_f32_slice(&vertices),
-                glow::STATIC_DRAW,
-            );
+            let mut vertex_bytes = Vec::new();
+            extend_f32_bytes(&mut vertex_bytes, &vertices);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &vertex_bytes, glow::STATIC_DRAW);
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
 
@@ -234,12 +232,19 @@ impl PostProcess {
         }
     }
 
-    /// Bind the off-screen framebuffer and set its viewport. Draw the scene
-    /// between this call and [`PostProcess::end_and_apply`].
+    /// Bind the off-screen framebuffer, set its viewport and clear it. Draw the
+    /// scene between this call and [`PostProcess::end_and_apply`].
+    ///
+    /// The target persists between frames, so it is cleared to transparent
+    /// black here: uncovered pixels then stay transparent instead of showing
+    /// the previous frame, and the resolve blends them over whatever the
+    /// default framebuffer already holds.
     pub fn begin(&mut self, gl: &glow::Context) {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
             gl.viewport(0, 0, self.width as i32, self.height as i32);
+            gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
         }
     }
 

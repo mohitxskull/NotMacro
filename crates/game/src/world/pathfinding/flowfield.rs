@@ -14,7 +14,7 @@ pub(crate) const INF_DIST: u32 = u32::MAX;
 
 /// Dijkstra distance field from one destination tile.
 ///
-/// The destination is stored as the key in `Game::flows`, so only the
+/// The destination is stored as the key in the game's flow cache, so only the
 /// distances are kept here. Entries are generation stamped: `dist[i]` is only
 /// meaningful when `stamp[i] == search_id`, otherwise the tile was not reached
 /// by this search and reads as [`INF_DIST`]. Buffers are recycled from evicted
@@ -63,7 +63,12 @@ impl FlowField {
 
 impl Game {
     pub(crate) fn ensure_flow(&mut self, target: (i32, i32)) {
-        ensure_flow_impl(&self.tiles, &mut self.flows, &mut self.flow_order, target);
+        ensure_flow_impl(
+            &self.world.tiles,
+            &mut self.path.flows,
+            &mut self.path.order,
+            target,
+        );
     }
 
     #[cfg(test)]
@@ -72,7 +77,7 @@ impl Game {
         target: (i32, i32),
         recycled: Option<FlowField>,
     ) -> FlowField {
-        compute_flow_impl(&self.tiles, target, recycled)
+        compute_flow_impl(&self.world.tiles, target, recycled)
     }
 }
 

@@ -18,7 +18,7 @@ use notmacro_engine::ecs::{Health, Position, Velocity};
 
 use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};
-use super::{AttackCooldown, Order, Projectile, Team, UnitKind};
+use super::{AttackCooldown, Order, Projectile, StableId, Team, UnitKind};
 
 /// Side length in tiles of one spatial broadphase cell.
 pub(crate) const SPATIAL_CELL: i32 = 16;
@@ -30,20 +30,22 @@ pub(crate) const GRID_H: i32 = MAP_H / SPATIAL_CELL;
 pub(crate) const GRID_CELLS: usize = (GRID_W * GRID_H) as usize;
 
 /// One entry in the dense spatial broadphase grid.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SpatialEntry {
     pub entity: Entity,
+    pub stable: StableId,
     pub pos: Position,
     pub team: Team,
 }
 
 /// Row captured from the ECS before a movement pass.
-pub(crate) type MoveSnapshot = (Entity, Position, Order, UnitKind);
+pub(crate) type MoveSnapshot = (Entity, StableId, Position, Order, UnitKind);
 /// A pending movement change, applied after every unit has been decided.
 pub(crate) type MoveDecision = (Entity, Position, Position, Option<Order>);
 /// Row captured from the ECS before a combat pass.
 pub(crate) type UnitSnapshot = (
     Entity,
+    StableId,
     Position,
     Team,
     UnitKind,
@@ -52,7 +54,7 @@ pub(crate) type UnitSnapshot = (
     AttackCooldown,
 );
 /// A shot decided this tick, spawned after the snapshot is done.
-pub(crate) type Shot = (Position, Entity, Team, UnitKind);
+pub(crate) type Shot = (Position, StableId, Team, UnitKind);
 /// Row captured from the ECS before a projectile pass.
 pub(crate) type ProjectileRow = (Entity, Position, Velocity, Projectile);
 /// A projectile impact to resolve after the pass.
@@ -77,8 +79,8 @@ pub(crate) struct Scratch {
     // --- Movement ----------------------------------------------------------
     /// Per-tile occupant (`None` when free) for O(1) collision checks.
     pub occupancy: Vec<Option<Entity>>,
-    /// Unit positions by entity, for attack-target chasing.
-    pub unit_positions: BTreeMap<Entity, Position>,
+    /// Unit positions by stable id, for attack-target chasing.
+    pub unit_positions: BTreeMap<StableId, Position>,
     /// Tiles claimed by units already moved this tick.
     pub reserved: BTreeSet<(i32, i32)>,
     /// Snapshot of movement-relevant unit state.
@@ -87,16 +89,16 @@ pub(crate) struct Scratch {
     pub move_decisions: Vec<MoveDecision>,
     /// Distinct flow-field destinations needed this tick.
     pub flow_targets: Vec<(i32, i32)>,
-    /// Generic `(entity, position)` scratch for occupancy/spawn rebuilds.
-    pub entity_positions: Vec<(Entity, Position)>,
+    /// Generic `(stable id, entity, position)` scratch for occupancy rebuilds.
+    pub entity_positions: Vec<(StableId, Entity, Position)>,
 
     // --- Combat ------------------------------------------------------------
     /// Snapshot of combat-relevant unit state.
     pub unit_snapshot: Vec<UnitSnapshot>,
-    /// Positions of every attackable entity (units and buildings).
-    pub positions: BTreeMap<Entity, Position>,
+    /// Positions of every attackable entity (units and buildings), by stable id.
+    pub positions: BTreeMap<StableId, Position>,
     /// Building positions gathered before merging into `positions`.
-    pub building_positions: Vec<(Entity, Position)>,
+    pub building_positions: Vec<(StableId, Position)>,
     /// New orders decided this tick.
     pub new_orders: Vec<(Entity, Order)>,
     /// Cooldown writes decided this tick.
@@ -221,12 +223,13 @@ impl Scratch {
     }
 }
 
-/// Collects the 3x3 neighbourhood of `pos` into `out`.
+/// Collects the 3x3 neighbourhood of `pos` into `out` without sorting.
 ///
-/// Cells are visited in a fixed `dy`/`dx` order and the result is sorted by
-/// entity id, matching the old `BTreeMap`-backed `nearby_units` output exactly.
-/// `out` keeps its capacity, so repeated calls do not allocate.
-pub(crate) fn collect_nearby(
+/// Cells are visited in a fixed `dy`/`dx` order. Callers that only need a
+/// minimum/maximum candidate track it inline with a total-order tie-break, so
+/// the sort is pure overhead for them. `out` keeps its capacity, so repeated
+/// calls do not allocate.
+pub(crate) fn collect_nearby_unsorted(
     pos: Position,
     grid: &[Vec<SpatialEntry>],
     out: &mut Vec<SpatialEntry>,
@@ -243,12 +246,52 @@ pub(crate) fn collect_nearby(
             out.extend_from_slice(&grid[(ny * GRID_W + nx) as usize]);
         }
     }
-    out.sort_by_key(|entry| entry.entity.to_bits().get());
+}
+
+/// Collects the 3x3 neighbourhood of `pos` into `out`, sorted by stable id.
+///
+/// Use this when iteration order is load-bearing; otherwise prefer
+/// [`collect_nearby_unsorted`]. `out` keeps its capacity.
+///
+/// No current hot path needs the order (both other combat callers only pick a
+/// minimum with a total-order tie-break), so this stays available for
+/// order-sensitive queries and tests.
+#[allow(dead_code)]
+pub(crate) fn collect_nearby(
+    pos: Position,
+    grid: &[Vec<SpatialEntry>],
+    out: &mut Vec<SpatialEntry>,
+) {
+    collect_nearby_unsorted(pos, grid, out);
+    out.sort_by_key(|entry| entry.stable);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::Game;
+
+    #[test]
+    fn unsorted_nearby_is_the_sorted_set_as_a_multiset() {
+        let mut game = Game::new(7);
+        game.tick();
+        let pos = game
+            .ecs
+            .query::<(Entity, &Position)>()
+            .iter()
+            .next()
+            .map(|(_, position)| *position)
+            .expect("a starting unit");
+
+        let mut sorted = Vec::new();
+        let mut unsorted = Vec::new();
+        collect_nearby(pos, &game.scratch.spatial, &mut sorted);
+        collect_nearby_unsorted(pos, &game.scratch.spatial, &mut unsorted);
+
+        assert_eq!(sorted.len(), unsorted.len());
+        unsorted.sort_by_key(|entry| entry.stable);
+        assert_eq!(sorted, unsorted);
+    }
 
     #[test]
     fn grid_covers_the_map_without_gaps() {

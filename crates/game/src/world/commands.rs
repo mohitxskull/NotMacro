@@ -149,23 +149,29 @@ impl PlayerCommand {
     }
 }
 
-/// Input-delay buffer that makes command application lockstep-ready.
+/// Single deterministic command inbox.
 ///
-/// Local input is not applied the instant it happens. It is scheduled for a
-/// later tick (`tick + delay`) so every peer in a lockstep session can agree on
-/// the tick a command runs on. Commands are stored keyed by
-/// `(scheduled tick, submission sequence)`, so draining them is canonical:
-/// identical submissions produce identical order on every peer.
+/// Every command is scheduled for an explicit tick and applied exactly once,
+/// in canonical `(tick, submission sequence)` order. There is no separate
+/// "immediate" queue: an immediate command is simply scheduled at the current
+/// tick with a delay of zero, and a local command at `tick + delay`. This makes
+/// lockstep peers agree on the tick a command runs on and keeps the applied
+/// tick and the command log tick identical.
+///
+/// `CommandBuffer` is kept as an alias for source compatibility.
 #[derive(Clone, Debug)]
-pub struct CommandBuffer {
+pub struct CommandInbox {
     delay: u64,
     next_sequence: u64,
     scheduled: BTreeMap<(u64, u64), PlayerCommand>,
     ready: Vec<PlayerCommand>,
 }
 
-impl CommandBuffer {
-    /// Creates a buffer that delays commands by `delay` ticks.
+/// Backwards-compatible name for [`CommandInbox`].
+pub type CommandBuffer = CommandInbox;
+
+impl CommandInbox {
+    /// Creates an inbox that delays locally pushed commands by `delay` ticks.
     pub fn new(delay: u64) -> Self {
         Self {
             delay,
@@ -185,15 +191,28 @@ impl CommandBuffer {
         self.delay = delay;
     }
 
-    /// Schedules `command` submitted at `tick` to run at `tick + delay`.
+    /// Schedules `command` to run exactly at `tick`.
     ///
-    /// The submission sequence breaks ties between commands scheduled for the
-    /// same tick, preserving the order the player issued them in.
-    pub fn push_local(&mut self, tick: u64, command: PlayerCommand) {
-        let due = tick.saturating_add(self.delay);
+    /// A delay of zero is allowed: the command is then due at the next drain at
+    /// or after `tick`. The submission sequence breaks ties between commands
+    /// scheduled for the same tick, preserving issue order.
+    pub fn schedule(&mut self, tick: u64, command: PlayerCommand) {
         let sequence = self.next_sequence;
         self.next_sequence = self.next_sequence.wrapping_add(1);
-        self.scheduled.insert((due, sequence), command);
+        self.scheduled.insert((tick, sequence), command);
+    }
+
+    /// Schedules `command` submitted at `tick` to run at `tick + delay`.
+    pub fn push_local(&mut self, tick: u64, command: PlayerCommand) {
+        self.schedule(tick.saturating_add(self.delay), command);
+    }
+
+    /// Tick at which a command pushed now will actually be applied.
+    ///
+    /// A zero delay still means "next tick": by the time input is handled the
+    /// current tick's command phase has already run.
+    pub fn scheduled_tick(&self, tick: u64) -> u64 {
+        tick.saturating_add(self.delay.max(1))
     }
 
     /// Returns every command whose scheduled tick has arrived at or before
@@ -202,18 +221,34 @@ impl CommandBuffer {
     /// Using `<=` (like the replay player) means a skipped tick never loses a
     /// command. Commands scheduled for a later tick are untouched.
     pub fn commands_for_tick(&mut self, tick: u64) -> &[PlayerCommand] {
+        // Split the map once instead of collecting the due keys: `split_off`
+        // returns everything after the boundary, leaving exactly the due
+        // commands in `self.scheduled`. They are drained into the reused
+        // `ready` buffer (which keeps its capacity) in canonical order.
         self.ready.clear();
-        let due: Vec<(u64, u64)> = self
-            .scheduled
-            .range((0, 0)..=(tick, u64::MAX))
-            .map(|(key, _)| *key)
-            .collect();
-        for key in due {
-            if let Some(command) = self.scheduled.remove(&key) {
-                self.ready.push(command);
-            }
-        }
+        let future = match tick.checked_add(1) {
+            Some(next) => self.scheduled.split_off(&(next, 0)),
+            // `tick == u64::MAX`: every scheduled command is due.
+            None => BTreeMap::new(),
+        };
+        let due = std::mem::replace(&mut self.scheduled, future);
+        self.ready.extend(due.into_values());
         &self.ready
+    }
+
+    /// Removes and returns the next command due at or before `tick`, if any.
+    ///
+    /// This is the one-at-a-time form used while applying commands: it releases
+    /// the inbox borrow before the command is logged and applied.
+    pub fn pop_due(&mut self, tick: u64) -> Option<PlayerCommand> {
+        // `pop_first` removes the smallest key in O(log n) without building a
+        // due-key list; the tick check keeps future commands in place.
+        match self.scheduled.first_key_value() {
+            Some((&(scheduled, _), _)) if scheduled <= tick => {
+                self.scheduled.pop_first().map(|(_, command)| command)
+            }
+            _ => None,
+        }
     }
 
     /// Whether any command is due at or before `tick`.
@@ -232,6 +267,55 @@ impl CommandBuffer {
     /// Whether no command is waiting.
     pub fn is_empty(&self) -> bool {
         self.scheduled.is_empty()
+    }
+
+    /// Iterates over the waiting commands in canonical application order.
+    pub fn iter(&self) -> impl Iterator<Item = &PlayerCommand> + '_ {
+        self.scheduled.values()
+    }
+
+    /// Iterates over `(scheduled tick, command)` in canonical order.
+    pub fn scheduled(&self) -> impl Iterator<Item = (u64, &PlayerCommand)> + '_ {
+        self.scheduled
+            .iter()
+            .map(|(&(tick, _), command)| (tick, command))
+    }
+
+    /// Iterates over `(scheduled tick, submission sequence, command)` in
+    /// canonical application order.
+    ///
+    /// The sequence is the tie-breaker between commands scheduled for the same
+    /// tick, so it is part of the inbox's authoritative state (and of the state
+    /// checksum) even though [`CommandInbox::scheduled`] hides it.
+    pub fn scheduled_entries(&self) -> impl Iterator<Item = (u64, u64, &PlayerCommand)> + '_ {
+        self.scheduled
+            .iter()
+            .map(|(&(tick, sequence), command)| (tick, sequence, command))
+    }
+
+    /// The sequence number that will be assigned to the next scheduled command.
+    ///
+    /// Monotonic (wrapping) and part of the inbox state: it decides the order
+    /// of commands that share a tick.
+    pub fn next_sequence(&self) -> u64 {
+        self.next_sequence
+    }
+
+    /// Restores the next sequence counter exactly.
+    ///
+    /// Used by snapshot restore so a loaded inbox hands out the same sequence
+    /// numbers as the saved one.
+    pub fn set_next_sequence(&mut self, next_sequence: u64) {
+        self.next_sequence = next_sequence;
+    }
+
+    /// Re-inserts a command under its original `(tick, sequence)` key.
+    ///
+    /// Used by snapshot restore to reproduce the saved inbox bit for bit. The
+    /// next sequence counter is raised to at least `sequence + 1`.
+    pub fn schedule_with_sequence(&mut self, tick: u64, sequence: u64, command: PlayerCommand) {
+        self.scheduled.insert((tick, sequence), command);
+        self.next_sequence = self.next_sequence.max(sequence.wrapping_add(1));
     }
 
     /// Drops every scheduled command.
@@ -398,6 +482,32 @@ mod tests {
     }
 
     #[test]
+    fn inbox_applies_at_scheduled_tick_for_zero_and_n_delay() {
+        for delay in [0u64, 3] {
+            let mut game = Game::new(5);
+            game.set_command_delay(delay);
+            let scheduled = game.next_command_tick();
+            game.push_local_command(PlayerCommand::Queue {
+                kind: UnitKind::Infantry,
+            });
+
+            // Nothing applies before the scheduled tick.
+            for _ in 0..scheduled.saturating_sub(1) {
+                game.tick();
+            }
+            assert!(game.command_log().is_empty(), "delay {delay} ran early");
+
+            game.tick();
+            let log = game.command_log();
+            assert_eq!(log.len(), 1, "delay {delay}");
+            assert_eq!(
+                log[0].0, scheduled,
+                "delay {delay}: command log tick matches the scheduled tick"
+            );
+        }
+    }
+
+    #[test]
     fn buffered_commands_apply_after_the_configured_delay() {
         let mut game = Game::new(5);
         game.set_command_delay(2);
@@ -412,5 +522,114 @@ mod tests {
         game.tick(); // tick 2: due
         assert_eq!(game.command_log().len(), 1);
         assert_eq!(game.command_log()[0].0, 2);
+    }
+
+    fn xorshift64(state: &mut u64) -> u64 {
+        let mut value = *state;
+        value ^= value << 13;
+        value ^= value >> 7;
+        value ^= value << 17;
+        *state = value;
+        value
+    }
+
+    /// Applies a few random byte mutations to `base`.
+    fn mutate_bytes(base: &[u8], rng: &mut u64) -> Vec<u8> {
+        let mut bytes = base.to_vec();
+        for _ in 0..1 + xorshift64(rng) % 4 {
+            match xorshift64(rng) % 5 {
+                0 if !bytes.is_empty() => {
+                    let at = xorshift64(rng) as usize % bytes.len();
+                    bytes[at] = xorshift64(rng) as u8;
+                }
+                1 if !bytes.is_empty() => {
+                    let at = xorshift64(rng) as usize % bytes.len();
+                    bytes[at] ^= 1 << (xorshift64(rng) % 8);
+                }
+                2 => {
+                    let at = xorshift64(rng) as usize % (bytes.len() + 1);
+                    bytes.insert(at, xorshift64(rng) as u8);
+                }
+                3 if !bytes.is_empty() => {
+                    let at = xorshift64(rng) as usize % bytes.len();
+                    bytes.remove(at);
+                }
+                _ => {
+                    for _ in 0..xorshift64(rng) % 8 {
+                        bytes.push(xorshift64(rng) as u8);
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn commands_for_tick_reuses_ready_and_handles_the_max_tick() {
+        let mut inbox = CommandInbox::new(0);
+        inbox.schedule(u64::MAX, PlayerCommand::Stop);
+        inbox.schedule(u64::MAX - 1, move_to(1, 2));
+
+        assert_eq!(
+            inbox.commands_for_tick(u64::MAX).to_vec(),
+            vec![move_to(1, 2), PlayerCommand::Stop]
+        );
+        assert!(inbox.is_empty());
+        let capacity = inbox.ready.capacity();
+        assert!(capacity > 0);
+
+        // A later drain reuses the same buffer instead of reallocating.
+        inbox.schedule(3, move_to(4, 5));
+        assert_eq!(inbox.commands_for_tick(3).to_vec(), vec![move_to(4, 5)]);
+        assert_eq!(inbox.ready.capacity(), capacity);
+        assert!(inbox.commands_for_tick(3).is_empty());
+    }
+
+    #[test]
+    fn pop_due_leaves_future_commands_scheduled() {
+        let mut inbox = CommandInbox::new(0);
+        inbox.schedule(5, move_to(1, 1));
+        inbox.schedule(9, move_to(2, 2));
+        assert_eq!(inbox.pop_due(4), None);
+        assert_eq!(inbox.pop_due(5), Some(move_to(1, 1)));
+        assert_eq!(inbox.pop_due(8), None);
+        assert_eq!(inbox.pop_due(9), Some(move_to(2, 2)));
+        assert_eq!(inbox.pop_due(u64::MAX), None);
+    }
+
+    #[test]
+    fn mutated_command_bytes_never_panic_and_decoded_values_reencode() {
+        let bases = [
+            PlayerCommand::Select {
+                x0: -3,
+                y0: 4,
+                x1: 250,
+                y1: -9,
+            },
+            PlayerCommand::Move { x: 128, y: 64 },
+            PlayerCommand::Queue {
+                kind: UnitKind::Infantry,
+            },
+            PlayerCommand::Queue {
+                kind: UnitKind::Tank,
+            },
+            PlayerCommand::AttackMove { x: -7, y: 300 },
+            PlayerCommand::Stop,
+            PlayerCommand::Build {
+                x: 12,
+                y: 34,
+                kind: BUILD_BARRACKS,
+            },
+        ];
+        let mut rng = 0xA5A5_1234_5678_9ABC;
+        for _ in 0..1000 {
+            let base = bases[xorshift64(&mut rng) as usize % bases.len()].to_bytes();
+            let mutated = mutate_bytes(&base, &mut rng);
+            // Must never panic; a successful decode must round-trip.
+            if let Ok(command) = PlayerCommand::from_bytes(&mutated) {
+                let reencoded = command.to_bytes();
+                assert_eq!(PlayerCommand::from_bytes(&reencoded), Ok(command));
+            }
+        }
     }
 }

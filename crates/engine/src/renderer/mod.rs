@@ -44,18 +44,21 @@ mod texture_array;
 #[cfg(test)]
 mod tests;
 
-pub use batch::{ArraySlice, Batch, DrawCommand};
+pub use batch::{ArrayBinding, ArraySlice, Batch, DrawCommand};
 pub use camera::{Camera2D, MAX_LOD};
 pub use post::{PostEffect, PostProcess, POST_FRAGMENT_SHADER_SRC, POST_VERTEX_SHADER_SRC};
 pub use shader::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
+// GPU-only handle with no game consumer yet; see the module docs for why it is
+// hidden rather than advertised as public API.
+#[doc(hidden)]
 pub use texture_array::TextureArray;
 
 use glow::HasContext;
 
-use crate::resources::{FilterMode, Resources, Shader, Texture2D};
+use crate::resources::{FilterMode, Resources, Shader, Teardown, Texture2D};
 
 use batch::{
-    cast_f32_slice, configure_instance_attributes, set_instance_pointers, Batcher, Instance,
+    configure_instance_attributes, extend_f32_bytes, set_instance_pointers, Batcher, Instance,
     FLOATS_PER_INSTANCE,
 };
 
@@ -77,6 +80,8 @@ pub struct Renderer {
     batcher: Batcher,
     /// CPU-side instance data in draw order, reused across frames.
     packed: Vec<f32>,
+    /// Native-endian bytes of `packed`, reused across frames for upload.
+    packed_bytes: Vec<u8>,
     instance_capacity: usize,
     camera: Camera2D,
     viewport: (f32, f32),
@@ -127,7 +132,9 @@ impl Renderer {
 
             let quad_vbo = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad_vbo));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, cast_f32_slice(&quad), glow::STATIC_DRAW);
+            let mut quad_bytes = Vec::new();
+            extend_f32_bytes(&mut quad_bytes, &quad);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &quad_bytes, glow::STATIC_DRAW);
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
 
@@ -170,6 +177,7 @@ impl Renderer {
             instances: Vec::new(),
             batcher: Batcher::default(),
             packed: Vec::new(),
+            packed_bytes: Vec::new(),
             instance_capacity: 256,
             camera: Camera2D::default(),
             viewport: (1280.0, 720.0),
@@ -221,14 +229,27 @@ impl Renderer {
     /// Consumes `self`. The program and white texture are removed from
     /// `resources`, so their actual deletion happens on the next
     /// [`Resources::flush_deletions`] call. The GL context must be current.
-    pub fn destroy(self, gl: &glow::Context, resources: &mut Resources) {
+    ///
+    /// Returns a [`Teardown`] token, which is `#[must_use]`.
+    #[must_use = "keep the teardown token until the GL context is gone"]
+    pub fn destroy(self, gl: &glow::Context, resources: &mut Resources) -> Teardown {
         unsafe {
             gl.delete_vertex_array(self.vao);
             gl.delete_buffer(self.quad_vbo);
             gl.delete_buffer(self.instance_vbo);
         }
-        resources.remove_program(self.program);
-        resources.remove_program(self.array_program);
-        resources.remove_texture(self.white_texture);
+        debug_assert!(
+            resources.remove_program(self.program),
+            "renderer program was already released"
+        );
+        debug_assert!(
+            resources.remove_program(self.array_program),
+            "renderer array program was already released"
+        );
+        debug_assert!(
+            resources.remove_texture(self.white_texture),
+            "renderer white texture was already released"
+        );
+        Teardown::released()
     }
 }

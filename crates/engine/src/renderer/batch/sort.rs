@@ -2,7 +2,7 @@
 //!
 //! The batcher is allocation-free in steady state and uses no hash maps:
 //!
-//! 1. Distinct layers are kept in a small **sorted key list** (binary search,
+//! 1. Distinct layers are kept in a small **sorted key list** (linear scan,
 //!    insertion only when a new layer appears).
 //! 2. A stable **counting sort** by layer places instances into contiguous
 //!    per-layer buckets in submission order.
@@ -16,11 +16,34 @@ use crate::resources::Texture2D;
 
 use super::instance::{ArraySlice, Instance};
 
+/// Copyable, non-owning description of a texture-array slice used by a batch.
+///
+/// Unlike [`ArraySlice`] it does not own the [`TextureArray`] handle: it only
+/// records the raw GL name and layer while the owning instance is alive.
+///
+/// [`TextureArray`]: crate::renderer::TextureArray
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArrayBinding {
+    /// Raw `GL_TEXTURE_2D_ARRAY` name.
+    pub texture: glow::Texture,
+    /// Layer to sample inside the array.
+    pub layer: u32,
+}
+
+impl ArrayBinding {
+    fn of(slice: &ArraySlice) -> Self {
+        Self {
+            texture: slice.texture.raw(),
+            layer: slice.layer,
+        }
+    }
+}
+
 /// One contiguous run of instances sharing a layer and texture, i.e. one
 /// instanced draw call produced by the last [`Renderer::flush`].
 ///
 /// [`Renderer::flush`]: crate::renderer::Renderer::flush
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct Batch {
     /// Layer/Z key shared by every instance in the run.
     pub layer: i32,
@@ -31,7 +54,7 @@ pub struct Batch {
     /// Number of instances in the run.
     pub count: usize,
     /// When set, this run samples a layer of a texture array instead.
-    pub array: Option<ArraySlice>,
+    pub array: Option<ArrayBinding>,
 }
 
 /// Reusable layer/texture bucketing state.
@@ -74,15 +97,30 @@ impl Default for Batcher {
 }
 
 impl Batcher {
+    /// Bucket index of `layer` in the sorted key list.
+    ///
+    /// The list holds a handful of entries, so a linear scan is cheaper than a
+    /// binary search (no branch misprediction on tiny sorted arrays) and it is
+    /// called on the per-instance hot path.
+    #[inline]
+    fn bucket_of(keys: &[i32], layer: i32) -> usize {
+        keys.iter()
+            .position(|&key| key == layer)
+            .expect("layer was collected above")
+    }
+
     /// Recompute the draw order and batch list for `instances`.
     pub(super) fn rebuild(&mut self, instances: &[Instance]) {
         // Pass 1: collect the distinct layers into a sorted key list. The set
-        // of layers is tiny, so binary search + insertion beats a hash map and
-        // keeps the table dense for the counting sort.
+        // of layers is tiny (a handful of small ints), so a linear scan beats
+        // both a hash map and binary search and keeps the table dense for the
+        // counting sort.
         self.layer_keys.clear();
         for inst in instances {
-            if let Err(position) = self.layer_keys.binary_search(&inst.layer) {
-                self.layer_keys.insert(position, inst.layer);
+            match self.layer_keys.iter().position(|&key| key >= inst.layer) {
+                Some(position) if self.layer_keys[position] == inst.layer => {}
+                Some(position) => self.layer_keys.insert(position, inst.layer),
+                None => self.layer_keys.push(inst.layer),
             }
         }
 
@@ -90,11 +128,7 @@ impl Batcher {
         self.layer_counts.clear();
         self.layer_counts.resize(layer_count, 0);
         for inst in instances {
-            let bucket = self
-                .layer_keys
-                .binary_search(&inst.layer)
-                .expect("layer was collected above");
-            self.layer_counts[bucket] += 1;
+            self.layer_counts[Self::bucket_of(&self.layer_keys, inst.layer)] += 1;
         }
 
         // Per-layer bucket offsets.
@@ -112,10 +146,7 @@ impl Batcher {
         self.order.clear();
         self.order.resize(instances.len(), 0);
         for (index, inst) in instances.iter().enumerate() {
-            let bucket = self
-                .layer_keys
-                .binary_search(&inst.layer)
-                .expect("layer was collected above");
+            let bucket = Self::bucket_of(&self.layer_keys, inst.layer);
             let slot = self.layer_cursor[bucket];
             self.order[slot] = index as u32;
             self.layer_cursor[bucket] += 1;
@@ -155,7 +186,7 @@ impl Batcher {
                 texture: first.texture,
                 start,
                 count: end - start,
-                array: first.array,
+                array: first.array.as_ref().map(ArrayBinding::of),
             });
             start = end;
         }

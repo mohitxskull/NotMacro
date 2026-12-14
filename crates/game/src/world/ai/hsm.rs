@@ -329,22 +329,20 @@ impl Game {
         let Self {
             sim,
             ecs,
-            tiles,
-            flows,
-            flow_order,
-            resources,
-            queues,
+            world,
+            path,
+            economy,
             build_events,
             ..
         } = self;
         AiWorld {
             sim: &*sim,
             ecs,
-            tiles: tiles.as_slice(),
-            flows,
-            flow_order,
-            resources,
-            queues,
+            tiles: world.tiles.as_slice(),
+            flows: &mut path.flows,
+            flow_order: &mut path.order,
+            resources: &mut economy.resources,
+            queues: &mut economy.queues,
             build_events,
         }
     }
@@ -358,31 +356,36 @@ impl Game {
         if tick == 0 || !self.ai.is_due(tick) {
             return;
         }
-        // Disjoint-field borrow: the manager and the rest of the game are
-        // borrowed separately, with no move-out/move-back round trip.
+        self.run_ai();
+    }
+
+    /// Runs one AI decision cycle through the disjoint-field split.
+    ///
+    /// This is the ergonomic wrapper over [`Game::ai_world`]: the manager and
+    /// the world state it touches are borrowed separately, instead of
+    /// [`AiManager::update`] re-borrowing the whole game.
+    pub fn run_ai(&mut self) -> AiState {
         let Self {
             ai,
             sim,
             ecs,
-            tiles,
-            flows,
-            flow_order,
-            resources,
-            queues,
+            world,
+            path,
+            economy,
             build_events,
             ..
         } = self;
-        let mut world = AiWorld {
+        let mut view = AiWorld {
             sim: &*sim,
             ecs,
-            tiles: tiles.as_slice(),
-            flows,
-            flow_order,
-            resources,
-            queues,
+            tiles: world.tiles.as_slice(),
+            flows: &mut path.flows,
+            flow_order: &mut path.order,
+            resources: &mut economy.resources,
+            queues: &mut economy.queues,
             build_events,
         };
-        ai.update_world(&mut world);
+        ai.update_world(&mut view)
     }
 }
 

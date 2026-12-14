@@ -1,20 +1,20 @@
 //! Shared application state plus the simulation/replay bookkeeping around it.
 
-use std::collections::HashSet;
 use std::time::Instant;
 
 use notmacro_engine::audio::Audio;
 use notmacro_engine::glam::Vec2;
 use notmacro_engine::persistence::{Replay, ReplayPlayer, ReplayRecorder};
-use notmacro_engine::renderer::{Camera2D, Renderer};
+use notmacro_engine::renderer::{Camera2D, PostProcess, Renderer};
 use notmacro_engine::resources::Resources;
 use notmacro_engine::Engine;
-use notmacro_engine::KeyCode;
 use notmacro_game::world::UnitKind;
 use notmacro_game::world::{Game, PlayerCommand};
 
 use super::assets::Assets;
 use super::hud::HudCache;
+use super::input::KeySet;
+use super::presentation::Presentation;
 use super::screen::Screen;
 
 /// World pixels per map tile. The simulation is in tiles; rendering is pixels.
@@ -40,11 +40,18 @@ pub(crate) struct AppState {
     pub(super) last_frame: Instant,
     pub(super) prev_left: bool,
     pub(super) prev_right: bool,
-    pub(super) prev_keys: HashSet<KeyCode>,
+    pub(super) prev_keys: KeySet,
     pub(super) drag_start: Option<Vec2>,
     pub(super) fps: f32,
     pub(super) fps_accum: f32,
     pub(super) fps_frames: u32,
+    /// Full-screen post-processing pass (subtle vignette over the scene).
+    pub(super) post: PostProcess,
+    /// Deterministic, tick-driven presentation animation (selection pulse,
+    /// movement bob). Never feeds back into the simulation.
+    pub(super) presentation: Presentation,
+    /// Whether the `F3` debug overlay (per-system profile) is shown.
+    pub(super) debug_overlay: bool,
     /// Formatted HUD strings, rebuilt only when their inputs change.
     pub(super) hud_cache: HudCache,
     /// Live recording of the current session (`None` during playback).
@@ -65,11 +72,15 @@ impl AppState {
         let gl = &engine.context.gl;
         let Self {
             renderer,
+            post,
             mut resources,
             ..
         } = self;
-        renderer.destroy(gl, &mut resources);
-        resources.destroy_all(gl);
+        post.destroy(gl, &mut resources);
+        let renderer_teardown = renderer.destroy(gl, &mut resources);
+        let resources_teardown = resources.destroy_all(gl);
+        // Keep both `#[must_use]` tokens alive until the context is gone.
+        let _teardown = (renderer_teardown, resources_teardown);
     }
 }
 
@@ -96,15 +107,6 @@ pub(super) fn push_command(state: &mut AppState, command: PlayerCommand) {
         recorder.record_command(apply_tick, command.to_bytes());
     }
     state.game.push_local_command(command);
-}
-
-/// Records the current state checksum for the tick that just ran.
-pub(super) fn record_checksum(state: &mut AppState) {
-    let tick = state.game.sim().tick;
-    let checksum = state.game.checksum();
-    if let Some(recorder) = state.recorder.as_mut() {
-        recorder.record_checksum(tick, checksum);
-    }
 }
 
 /// Seals the live recording when the match ends and keeps it for playback.

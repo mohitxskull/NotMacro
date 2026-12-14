@@ -1,6 +1,49 @@
 use super::*;
 use notmacro_engine::ecs::{Health, Position, Velocity};
-use notmacro_engine::persistence::{PersistenceError, ReplayPlayer, ReplayRecorder, SaveFile};
+use notmacro_engine::persistence::{
+    PersistenceError, ReplayPlayer, ReplayRecorder, SaveFile, Snapshot,
+};
+
+/// Small deterministic xorshift generator (tests must not use a thread RNG).
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut value = *state;
+    value ^= value << 13;
+    value ^= value >> 7;
+    value ^= value << 17;
+    *state = value;
+    value
+}
+
+/// A random but always-valid player command.
+fn random_command(rng: &mut u64) -> PlayerCommand {
+    let x = (xorshift64(rng) % MAP_W as u64) as i32;
+    let y = (xorshift64(rng) % MAP_H as u64) as i32;
+    let x2 = (xorshift64(rng) % MAP_W as u64) as i32;
+    let y2 = (xorshift64(rng) % MAP_H as u64) as i32;
+    match xorshift64(rng) % 6 {
+        0 => PlayerCommand::Select {
+            x0: x.min(x2),
+            y0: y.min(y2),
+            x1: x.max(x2),
+            y1: y.max(y2),
+        },
+        1 => PlayerCommand::Move { x, y },
+        2 => PlayerCommand::Queue {
+            kind: if xorshift64(rng).is_multiple_of(2) {
+                UnitKind::Infantry
+            } else {
+                UnitKind::Tank
+            },
+        },
+        3 => PlayerCommand::AttackMove { x, y },
+        4 => PlayerCommand::Stop,
+        _ => PlayerCommand::Build {
+            x,
+            y,
+            kind: (xorshift64(rng) % 2) as u8,
+        },
+    }
+}
 
 #[test]
 fn scratch_capacity_is_reused_across_ticks() {
@@ -61,6 +104,24 @@ fn different_seeds_produce_different_checksums() {
 }
 
 #[test]
+fn manual_tick_and_advance_drive_the_same_clock() {
+    // `tick()` steps manually while `advance()` consumes the accumulator; both
+    // must increment through the same Simulation path and leave identical state.
+    let mut manual = Game::new(0xC10C);
+    let mut driven = Game::new(0xC10C);
+    for _ in 0..5 {
+        manual.tick();
+        assert_eq!(
+            driven.advance(notmacro_engine::sim::FixedClock::DT),
+            1,
+            "one frame delta must run exactly one tick"
+        );
+    }
+    assert_eq!(manual.sim().tick, driven.sim().tick);
+    assert_eq!(manual.checksum(), driven.checksum());
+}
+
+#[test]
 fn checksum_covers_rng_consumption_and_fog_contents() {
     let mut game = Game::new(0x2222);
     let base = game.checksum();
@@ -79,20 +140,22 @@ fn checksum_covers_rng_consumption_and_fog_contents() {
     // Swap one explored tile for an unexplored one: the counts are identical,
     // so only a checksum over the full fog bitmaps can notice.
     let explored = game
+        .world
         .explored
         .iter()
         .position(|v| *v)
         .expect("some tile is explored");
     let unexplored = game
+        .world
         .explored
         .iter()
         .position(|v| !*v)
         .expect("some tile is unexplored");
-    let explored_count = game.explored.iter().filter(|v| **v).count();
-    game.explored[explored] = false;
-    game.explored[unexplored] = true;
+    let explored_count = game.world.explored.iter().filter(|v| **v).count();
+    game.world.explored[explored] = false;
+    game.world.explored[unexplored] = true;
     assert_eq!(
-        game.explored.iter().filter(|v| **v).count(),
+        game.world.explored.iter().filter(|v| **v).count(),
         explored_count,
         "the swap must preserve the explored count"
     );
@@ -345,15 +408,38 @@ fn save_and_load_reproduce_checksum() {
     assert_eq!(loaded.checksum(), game.checksum());
 }
 
+#[test]
+fn from_snapshot_restores_into_an_empty_world() {
+    let mut game = Game::new(0x1234);
+    for _ in 0..30 {
+        game.tick();
+    }
+    let save = SaveFile::from_snapshot(game.sim().seed, game.sim().tick, &game);
+
+    // The empty world really is empty: no procedurally spawned army or
+    // buildings, so loading cannot have run a full `Game::new` first.
+    let empty = Game::empty(save.seed);
+    assert_eq!(empty.ecs.query::<(&StableId,)>().iter().count(), 0);
+
+    let loaded = Game::from_snapshot(save.seed, &save.payload).expect("valid snapshot");
+    assert_eq!(loaded.sim().tick, game.sim().tick);
+    assert_eq!(loaded.checksum(), game.checksum());
+}
+
 /// Canonical dump of every live entity and every component it carries.
 ///
-/// Includes the raw bits of embedded entity references (`Order::Attack` and
-/// `Projectile::target`), so it proves identity survives the round trip too.
+/// Keyed and ordered by [`StableId`], not by runtime handle, and includes the
+/// stable references embedded in `Order::Attack` and `Projectile::target`, so
+/// it proves persistent identity survives the round trip.
 fn entity_dump(game: &Game) -> Vec<(u64, String)> {
     let ecs = game.ecs();
     let mut dump = Vec::new();
     for id in ecs.entity_ids_ordered() {
         let mut row = String::new();
+        let mut stable = None;
+        ecs.query_one_with::<&StableId, _>(id, |value| stable = Some(*value));
+        let stable = stable.expect("every entity carries a StableId");
+        row.push_str(&format!("sid={};", stable.get()));
         ecs.query_one_with::<&Position, _>(id, |value| row.push_str(&format!("pos={value:?};")));
         ecs.query_one_with::<&Velocity, _>(id, |value| row.push_str(&format!("vel={value:?};")));
         ecs.query_one_with::<&Health, _>(id, |value| row.push_str(&format!("hp={value:?};")));
@@ -366,8 +452,9 @@ fn entity_dump(game: &Game) -> Vec<(u64, String)> {
         });
         ecs.query_one_with::<&Building, _>(id, |value| row.push_str(&format!("bld={value:?};")));
         ecs.query_one_with::<&Projectile, _>(id, |value| row.push_str(&format!("proj={value:?};")));
-        dump.push((id.to_bits().get(), row));
+        dump.push((stable.get(), row));
     }
+    dump.sort_by_key(|(stable, _)| *stable);
     dump
 }
 
@@ -386,12 +473,21 @@ fn assert_round_trip(game: &Game) {
     assert_eq!(loaded.sim().seed, game.sim().seed);
     assert_eq!(loaded.sim().rng_state(), game.sim().rng_state());
     assert_eq!(loaded.checksum(), game.checksum());
-    assert_eq!(
-        loaded.ecs().entity_ids_ordered(),
-        game.ecs().entity_ids_ordered(),
-        "entity handles (index and generation) must be preserved"
-    );
+    // Runtime handles are deliberately *not* compared: restore spawns fresh
+    // entities and hecs may assign different ids/generations. Stable identity
+    // and every component (including embedded references) must match.
     assert_eq!(entity_dump(&loaded), entity_dump(game));
+    for (stable, _) in entity_dump(&loaded) {
+        let stable = StableId(stable);
+        let entity = loaded
+            .identity
+            .index
+            .get(&stable)
+            .copied()
+            .expect("every live stable id is indexed");
+        assert!(loaded.ecs().contains(entity));
+    }
+    assert_eq!(loaded.identity.next_id, game.identity.next_id);
     assert_eq!(loaded.command_log(), game.command_log());
     assert_eq!(
         loaded.pending_commands().collect::<Vec<_>>(),
@@ -446,6 +542,65 @@ fn snapshot_restores_combat_state_and_embedded_targets() {
         "no attack orders to exercise identity remapping"
     );
     assert_round_trip(&game);
+}
+
+#[test]
+fn restore_after_despawn_respawn_churn_matches_checksum_and_references() {
+    let mut game = Game::new(7);
+    for _ in 0..300 {
+        game.tick();
+    }
+
+    // Force allocator churn: free a unit's handle, then spawn a replacement so
+    // the original world keeps a recycled id with a bumped generation.
+    let victim = game
+        .ecs()
+        .entity_ids_ordered()
+        .into_iter()
+        .find(|entity| {
+            game.ecs().get::<UnitKind>(*entity).is_ok()
+                && game.ecs().get::<Position>(*entity).is_ok()
+        })
+        .expect("a live unit");
+    let position = *game.ecs().get::<Position>(victim).unwrap();
+    let team = game.ecs().get::<Team>(victim).unwrap().0;
+    let kind = *game.ecs().get::<UnitKind>(victim).unwrap();
+    assert!(game.despawn_tracked(victim));
+    game.spawn_unit_at(team, kind, position);
+
+    let expected = game.checksum();
+    let save = SaveFile::from_snapshot(game.sim().seed, game.sim().tick, &game);
+    let mut loaded = Game::new(game.sim().seed ^ 0xFFFF);
+    save.restore_into(&mut loaded).expect("valid snapshot");
+
+    assert_eq!(loaded.checksum(), expected, "logical state must round-trip");
+    assert_eq!(entity_dump(&loaded), entity_dump(&game));
+    assert_ne!(
+        loaded.ecs().entity_ids_ordered(),
+        game.ecs().entity_ids_ordered(),
+        "churn must leave runtime handles different after restore"
+    );
+    assert_eq!(loaded.identity.next_id, game.identity.next_id);
+    assert_eq!(
+        loaded.identity.index.len(),
+        loaded.ecs().entity_ids_ordered().len()
+    );
+
+    // Every reference that resolved before still resolves to a live entity.
+    for entity in loaded.ecs().entity_ids_ordered() {
+        if let Ok(order) = loaded.ecs().get::<Order>(entity) {
+            if let Order::Attack { entity: target } = *order {
+                if let Some(handle) = loaded.identity.index.get(&target) {
+                    assert!(loaded.ecs().contains(*handle));
+                }
+            }
+        }
+        if let Ok(projectile) = loaded.ecs().get::<Projectile>(entity) {
+            if let Some(handle) = loaded.identity.index.get(&projectile.target) {
+                assert!(loaded.ecs().contains(*handle));
+            }
+        }
+    }
 }
 
 #[test]
@@ -531,4 +686,193 @@ fn replay_of_recorded_session_reproduces_final_checksum() {
     }
     assert_eq!(replayed.checksum(), expected);
     assert_eq!(player.verify_checksum(180, replayed.checksum()), Some(true));
+}
+
+#[test]
+fn checksum_covers_buffered_commands_and_their_schedule() {
+    let mut a = Game::new(0x7777);
+    let mut b = Game::new(0x7777);
+    assert_eq!(a.checksum(), b.checksum(), "equal states must match");
+
+    // The pending command payload is state, even before it is applied.
+    a.push_command(PlayerCommand::Queue {
+        kind: UnitKind::Infantry,
+    });
+    assert_ne!(
+        a.checksum(),
+        b.checksum(),
+        "buffered command must be hashed"
+    );
+
+    // Same command, different payload.
+    b.push_command(PlayerCommand::Queue {
+        kind: UnitKind::Tank,
+    });
+    assert_ne!(a.checksum(), b.checksum(), "command bytes must be hashed");
+
+    // Same command bytes, different scheduled tick.
+    let mut c = Game::new(0x7777);
+    let mut d = Game::new(0x7777);
+    c.set_command_delay(0);
+    d.set_command_delay(5);
+    c.push_local_command(PlayerCommand::Stop);
+    d.push_local_command(PlayerCommand::Stop);
+    assert_ne!(
+        c.checksum(),
+        d.checksum(),
+        "scheduled tick must be part of the inbox state"
+    );
+
+    // Same tick and command, different submission sequence. The next counter
+    // is equalized so only the scheduled entry's sequence differs.
+    let mut e = Game::new(0x7777);
+    let mut f = Game::new(0x7777);
+    e.input
+        .inbox
+        .schedule_with_sequence(10, 5, PlayerCommand::Stop);
+    f.input
+        .inbox
+        .schedule_with_sequence(10, 6, PlayerCommand::Stop);
+    e.input.inbox.set_next_sequence(100);
+    f.input.inbox.set_next_sequence(100);
+    assert_ne!(e.checksum(), f.checksum(), "sequence must be hashed");
+}
+
+#[test]
+fn checksum_hashes_stable_identity_and_references() {
+    let mut game = Game::new(0x8888);
+    let unit = game
+        .ecs()
+        .entity_ids_ordered()
+        .into_iter()
+        .find(|entity| game.ecs().get::<Order>(*entity).is_ok())
+        .expect("a unit with an order");
+    let target_entity = game
+        .ecs()
+        .entity_ids_ordered()
+        .into_iter()
+        .next()
+        .expect("at least one entity");
+    let target = *game.ecs().get::<StableId>(target_entity).unwrap();
+
+    *game.ecs_mut().get_mut::<Order>(unit).unwrap() = Order::Attack { entity: target };
+    let first = game.checksum();
+
+    // A different stable target changes the hash.
+    *game.ecs_mut().get_mut::<Order>(unit).unwrap() = Order::Attack {
+        entity: StableId(target.get() + 1),
+    };
+    assert_ne!(
+        game.checksum(),
+        first,
+        "Order::Attack must hash its stable target"
+    );
+
+    // Projectile targets are references too.
+    let projectile = game.ecs_mut().spawn((
+        Position::new(1, 2),
+        Projectile {
+            damage: 3,
+            team: Team(0),
+            ttl: 4,
+            target,
+            fx: 16,
+            fy: 32,
+        },
+        StableId(1_000_000),
+    ));
+    let first = game.checksum();
+    *game.ecs_mut().get_mut::<Projectile>(projectile).unwrap() = Projectile {
+        damage: 3,
+        team: Team(0),
+        ttl: 4,
+        target: StableId(target.get() + 1),
+        fx: 16,
+        fy: 32,
+    };
+    assert_ne!(
+        game.checksum(),
+        first,
+        "Projectile::target must hash its stable target"
+    );
+
+    // Changing an entity's own StableId is observable state.
+    let before = game.checksum();
+    *game.ecs_mut().get_mut::<StableId>(unit).unwrap() = StableId(999_999);
+    assert_ne!(
+        game.checksum(),
+        before,
+        "a StableId change must change the checksum"
+    );
+}
+
+#[test]
+fn advance_with_after_tick_records_one_checksum_per_tick_in_order() {
+    let mut game = Game::new(0x9999);
+    let mut recorder = ReplayRecorder::new(game.sim().seed);
+    let start = game.sim().tick;
+
+    // 0.1 s is exactly six fixed ticks (integer accumulator, no epsilon).
+    let ran = game.advance_with_after_tick(
+        0.1,
+        |_| Vec::new(),
+        |game| recorder.record_checksum(game.sim().tick, game.checksum()),
+    );
+
+    assert_eq!(ran, 6);
+    let replay = recorder.finish();
+    let checksums = replay.checksums();
+    assert_eq!(checksums.len(), 6, "one checksum per simulation tick");
+    for (offset, (tick, _)) in checksums.iter().enumerate() {
+        assert_eq!(
+            *tick,
+            start + 1 + offset as u64,
+            "checksums must be recorded in tick order"
+        );
+    }
+}
+
+#[test]
+fn snapshot_and_save_round_trips_preserve_checksum_for_random_sessions() {
+    let mut rng = 0x0DDB_A115_EED1_2345;
+    for case in 0..6 {
+        let seed = xorshift64(&mut rng);
+        let mut game = Game::new(seed);
+        let ticks = 1 + xorshift64(&mut rng) % 30;
+        for _ in 0..ticks {
+            if xorshift64(&mut rng).is_multiple_of(4) {
+                let command = random_command(&mut rng);
+                if xorshift64(&mut rng).is_multiple_of(2) {
+                    game.push_command(command);
+                } else {
+                    game.push_local_command(command);
+                }
+            }
+            game.tick();
+        }
+        // Leave a command queued (possibly for a future tick) half the time.
+        if xorshift64(&mut rng).is_multiple_of(2) {
+            game.push_local_command(random_command(&mut rng));
+        }
+        let expected = game.checksum();
+
+        let mut bytes = Vec::new();
+        game.snapshot(&mut bytes);
+        let mut restored = Game::new(seed ^ 0xFFFF_FFFF);
+        restored.restore(&bytes).expect("valid snapshot");
+        assert_eq!(
+            restored.checksum(),
+            expected,
+            "snapshot -> restore invariant, case {case}"
+        );
+
+        let save = SaveFile::from_snapshot(game.sim().seed, game.sim().tick, &game);
+        let mut loaded = Game::new(seed ^ 0xAAAA_AAAA);
+        save.restore_into(&mut loaded).expect("valid save");
+        assert_eq!(
+            loaded.checksum(),
+            expected,
+            "save -> load invariant, case {case}"
+        );
+    }
 }
