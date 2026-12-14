@@ -27,6 +27,7 @@ pub mod context;
 pub mod ecs;
 pub mod error;
 pub mod jobs;
+pub mod mem;
 pub mod particles;
 pub mod persistence;
 pub mod procedural;
@@ -96,6 +97,13 @@ pub mod prelude {
 
     // Profiling.
     pub use crate::profiler::{Profiler, Sample, Scope};
+
+    // Memory management and allocation observability.
+    pub use crate::mem::{
+        counters, report, scope, AllocCounters, AllocReport, AllocScope, Arena, BudgetError,
+        BudgetReport, MemoryBudget, MemoryCategory, ScopeReport, TrackingAllocator, TransientArena,
+        TypedArena,
+    };
 
     // Deterministic simulation.
     pub use crate::sim::{Cadence, FixedClock, RngState, Simulation, StateHash};

@@ -13,9 +13,14 @@
 //! CLI: `--ticks N` (default 600), `--seed S` (default 7), `--units N` (extra
 //! units, default 0; see `Game::stress_spawn`).
 
+use std::alloc::System;
 use std::time::Instant;
 
+use notmacro_engine::mem::{report, scope, TrackingAllocator};
 use notmacro_game::world::Game;
+
+#[global_allocator]
+static ALLOCATOR: TrackingAllocator<System> = TrackingAllocator::new(System);
 
 /// Parsed command-line configuration.
 struct Config {
@@ -35,17 +40,21 @@ fn main() {
     };
 
     let setup_start = Instant::now();
+    let setup_scope = scope("setup");
     let mut game = Game::new(config.seed);
     if config.units > 0 {
         game.stress_spawn(config.units);
     }
     let setup = setup_start.elapsed();
+    drop(setup_scope);
 
     let tick_start = Instant::now();
+    let simulate_scope = scope("simulate");
     for _ in 0..config.ticks {
         game.tick();
     }
     let elapsed = tick_start.elapsed();
+    drop(simulate_scope);
 
     let seconds = elapsed.as_secs_f64();
     let ticks_per_sec = if seconds > 0.0 {
@@ -83,6 +92,24 @@ fn main() {
             sample.max_ns as f64 / 1e6,
         );
     }
+
+    let memory = report();
+    println!();
+    println!("memory attribution (sorted by bytes)");
+    println!("{:<20} {:>10} {:>14}", "scope", "allocs", "bytes");
+    for line in &memory.scopes {
+        println!(
+            "{:<20} {:>10} {:>14}",
+            line.name, line.allocations, line.bytes
+        );
+    }
+    println!(
+        "totals: {} allocs, {} deallocs, {} bytes allocated, {} peak live",
+        memory.counters.allocations,
+        memory.counters.deallocations,
+        memory.counters.bytes_allocated,
+        memory.counters.peak_bytes,
+    );
 }
 
 fn print_usage() {
