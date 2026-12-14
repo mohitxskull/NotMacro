@@ -1,0 +1,49 @@
+//! Primitive, genre-agnostic components.
+
+/// Integer grid position (tile coordinates), never sub-tile floating point.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Position {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Position {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+
+    /// Squared euclidean distance to `other` in tile units (no floats).
+    pub fn distance_squared(self, other: Self) -> i64 {
+        let dx = self.x as i64 - other.x as i64;
+        let dy = self.y as i64 - other.y as i64;
+        dx * dx + dy * dy
+    }
+}
+
+/// Movement for one tick, in tiles per tick.
+///
+/// For units this is the actual integer step taken last tick. Projectiles and
+/// other fixed-point movers may interpret it as 1/16 tile units per tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Velocity {
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// Hit points. An entity with `current <= 0` is removed by
+/// [`Ecs::remove_dead`](super::Ecs::remove_dead).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Health {
+    pub current: i32,
+    pub max: i32,
+}
+
+impl Health {
+    pub fn new(max: i32) -> Self {
+        Self { current: max, max }
+    }
+
+    pub fn is_dead(self) -> bool {
+        self.current <= 0
+    }
+}

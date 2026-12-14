@@ -1,0 +1,178 @@
+//! Serialisable RNG state and the draw-counted random methods of
+//! [`Simulation`].
+
+use rand::RngExt;
+
+use crate::persistence::{codec, PersistenceError};
+use crate::rng::Rng64;
+
+use super::clock::Simulation;
+use super::hash::StateHash;
+
+/// A serialisable snapshot of a [`Simulation`]'s random source and clock.
+///
+/// `word_pos` is the ChaCha20 stream offset in 32-bit words as reported by
+/// `rand_chacha`'s `get_word_pos`/`set_word_pos`. Those APIs make the restore
+/// **exact**: the generator is a pure function of its seed, stream and word
+/// position, and every draw consumes whole words, so replaying from the same
+/// position reproduces the same sequence. `Simulation` never changes the stream
+/// from the seed-derived default, so it is not stored here.
+///
+/// `draws` is the bookkeeping counter behind [`Simulation::draws`] and
+/// [`Simulation::rng_state_fingerprint`]; it is restored alongside the
+/// generator so the fingerprint matches too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RngState {
+    /// Seed the generator was created from.
+    pub seed: u64,
+    /// Simulation tick at capture time.
+    pub tick: u64,
+    /// Offset from the start of the ChaCha20 stream, in 32-bit words.
+    pub word_pos: u128,
+    /// Number of draws made through this simulation's RNG methods.
+    pub draws: u64,
+}
+
+impl Simulation {
+    /// Draws one uniformly distributed `u32` from the seeded RNG.
+    pub fn next_u32(&mut self) -> u32 {
+        self.draws = self.draws.wrapping_add(1);
+        rand::Rng::next_u32(&mut self.rng)
+    }
+
+    /// Draws one integer in `range` from the seeded RNG (e.g. `0..10`).
+    ///
+    /// This is the only sanctioned way to draw a range: the generator is
+    /// private so every draw is counted for
+    /// [`Simulation::rng_state_fingerprint`].
+    pub fn random_range<T, R>(&mut self, range: R) -> T
+    where
+        T: rand::distr::uniform::SampleUniform,
+        R: rand::distr::uniform::SampleRange<T>,
+    {
+        self.draws = self.draws.wrapping_add(1);
+        self.rng.random_range(range)
+    }
+
+    /// Number of draws made through [`Simulation::next_u32`] /
+    /// [`Simulation::random_range`] since the last [`Simulation::reset`].
+    pub fn draws(&self) -> u64 {
+        self.draws
+    }
+
+    /// Fingerprint of the RNG's observable state: `seed`, `tick`, the exact
+    /// stream position (`word_pos`) and the draw counter.
+    ///
+    /// Two simulations with the same seed that have consumed the same number of
+    /// draws at the same tick fingerprint identically. Including the stream
+    /// position (not just the draw count) makes any divergence observable even
+    /// when the counter happens to line up. Including it in a state checksum
+    /// makes any divergence in RNG consumption observable even when the
+    /// resulting entities happen to look the same.
+    pub fn rng_state_fingerprint(&self) -> u64 {
+        let mut hash = StateHash::new();
+        hash.add_u64(self.seed);
+        hash.add_u64(self.tick);
+        hash.add_u128(self.rng.get_word_pos());
+        hash.add_u64(self.draws);
+        hash.finish()
+    }
+
+    /// Captures the generator position and the bookkeeping counters.
+    ///
+    /// Restoring the returned value with [`Simulation::restore_rng_state`]
+    /// makes every subsequent draw identical to the captured run.
+    pub fn rng_state(&self) -> RngState {
+        RngState {
+            seed: self.seed,
+            tick: self.tick,
+            word_pos: self.rng.get_word_pos(),
+            draws: self.draws,
+        }
+    }
+
+    /// Restores a generator position captured by [`Simulation::rng_state`].
+    ///
+    /// The generator is rebuilt from `state.seed` and seeked to
+    /// `state.word_pos`; `tick` and the draw counter are restored as well. The
+    /// accumulator is clock state, not RNG state, and is left untouched (use
+    /// [`Simulation::snapshot`] / [`Simulation::restore`] for a full capture).
+    pub fn restore_rng_state(&mut self, state: &RngState) {
+        self.seed = state.seed;
+        self.tick = state.tick;
+        self.draws = state.draws;
+        self.rng = Self::seeded_rng(state.seed);
+        self.rng.set_word_pos(state.word_pos);
+    }
+
+    /// Appends this simulation's complete state to `out`.
+    ///
+    /// The payload is `tick, seed, word_pos, draws, accumulator_ns`, all
+    /// little-endian. It is self-contained and exact: restoring it reproduces
+    /// the next tick, the next RNG draw and the buffered time.
+    ///
+    /// This is the engine half of a save; a game snapshots its world into the
+    /// same buffer (see [`crate::persistence::Snapshot`] and
+    /// [`crate::ecs::Ecs`]) and records the seed/tick in a
+    /// [`crate::persistence::SaveFile`].
+    pub fn snapshot(&self, out: &mut Vec<u8>) {
+        codec::put_u64(out, self.tick);
+        codec::put_u64(out, self.seed);
+        codec::put_u128(out, self.rng.get_word_pos());
+        codec::put_u64(out, self.draws);
+        codec::put_u64(out, self.acc_ns);
+    }
+
+    /// Restores state written by [`Simulation::snapshot`].
+    ///
+    /// Nothing is changed if `bytes` is malformed or has trailing data.
+    pub fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
+        let mut reader = codec::Reader::new(bytes);
+        let tick = reader.read_u64()?;
+        let seed = reader.read_u64()?;
+        let word_pos = reader.read_u128()?;
+        let draws = reader.read_u64()?;
+        let acc_ns = reader.read_u64()?;
+        if !reader.is_empty() {
+            return Err(PersistenceError::TrailingBytes);
+        }
+
+        self.tick = tick;
+        self.seed = seed;
+        self.draws = draws;
+        self.acc_ns = acc_ns;
+        self.rng = Self::seeded_rng(seed);
+        self.rng.set_word_pos(word_pos);
+        Ok(())
+    }
+
+    /// Returns an independent, reproducible stream for `(system, entity)` at
+    /// the current tick.
+    ///
+    /// The stream is keyed on `(self.seed, system, self.tick, entity)`; see
+    /// [`crate::rng::stream`] for the key layout. Drawing from it never
+    /// advances `self.rng`, so systems cannot perturb each other's randomness
+    /// by changing execution order.
+    pub fn stream(&self, system: u32, entity: u64) -> Rng64 {
+        crate::rng::stream(self.seed, system, self.tick, entity)
+    }
+
+    /// Parallel map whose results are stored by input index.
+    ///
+    /// This is [`crate::jobs::par_map_deterministic`] exposed on the
+    /// simulation: the output is identical to a sequential `map` for any worker
+    /// count, because results are written to index-addressed slots rather than
+    /// appended in completion order.
+    ///
+    /// Parallel-safe hook: per-item randomness must come from
+    /// [`Simulation::stream`] (keyed, order-independent), **never** from the
+    /// shared `self.rng`, and the closure must not mutate shared state.
+    pub fn par_map<T, R, F>(&self, items: &[T], workers: usize, f: F) -> Vec<R>
+    where
+        T: Sync,
+        R: Send,
+        F: Fn(usize, &T) -> R + Sync,
+    {
+        crate::jobs::par_map_deterministic(items, workers, f)
+    }
+}

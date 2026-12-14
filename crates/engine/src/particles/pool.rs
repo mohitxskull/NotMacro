@@ -1,0 +1,196 @@
+//! The fixed-capacity particle pool, its ring spawner and render path.
+
+use glam::Vec2;
+
+use crate::renderer::{DrawCommand, Renderer};
+use crate::rng::{self, system, Rng64};
+
+use super::emitter::Emitter;
+use super::particle::{Particle, ParticleShape};
+
+/// Largest frame delta integrated by [`Particles::update`], in seconds.
+///
+/// A long stall, a resume from sleep or a bogus delta must not teleport every
+/// particle across the map or expire them all in one step, so larger deltas are
+/// clamped to this value. Non-finite and negative deltas are treated as zero.
+pub const MAX_DT: f32 = 0.1;
+
+/// A fixed-capacity pool of presentation particles.
+///
+/// Construct once with [`Particles::new`], then call [`Particles::update`] each
+/// frame, spawn with [`Particles::emit`] / [`Particles::spawn_burst`], and draw
+/// with [`Particles::submit`]. The pool never allocates after construction.
+pub struct Particles {
+    /// The fixed slot array. `slots.len()` is the capacity.
+    slots: Vec<Particle>,
+    /// Ring cursor: the slot the next spawn overwrites.
+    cursor: usize,
+    /// Presentation-only random source.
+    rng: Rng64,
+}
+
+impl Particles {
+    /// Creates a pool of `capacity` slots seeded from a presentation seed.
+    ///
+    /// `capacity` is clamped to at least one. The seed only affects cosmetic
+    /// variance; it must not be the simulation seed.
+    pub fn new(capacity: usize, seed: u64) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            slots: vec![Particle::DEAD; capacity],
+            cursor: 0,
+            rng: rng::stream(seed, system::RENDER_VARIANCE, 0, 0),
+        }
+    }
+
+    /// Number of slots in the pool (fixed for its lifetime).
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Number of live particles.
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|p| p.is_alive()).count()
+    }
+
+    /// Whether no particle is currently alive.
+    pub fn is_empty(&self) -> bool {
+        !self.slots.iter().any(Particle::is_alive)
+    }
+
+    /// Iterates over live particles.
+    pub fn iter(&self) -> impl Iterator<Item = &Particle> {
+        self.slots.iter().filter(|p| p.is_alive())
+    }
+
+    /// Kills every particle, leaving the capacity and RNG stream intact.
+    pub fn clear(&mut self) {
+        self.slots.fill(Particle::DEAD);
+    }
+
+    /// Spawns `count` particles from `emitter` at `(x, y)`, recycling slots as
+    /// needed. The pool never grows: after `count > capacity` spawns only the
+    /// last `capacity` writes are alive.
+    pub fn spawn_burst(&mut self, emitter: &Emitter, x: f32, y: f32, count: u32) {
+        for _ in 0..count {
+            self.spawn_one(emitter, x, y);
+        }
+    }
+
+    /// Spawns [`Emitter::count`] particles at `(x, y)`.
+    pub fn emit(&mut self, emitter: &Emitter, x: f32, y: f32) {
+        self.spawn_burst(emitter, x, y, emitter.count);
+    }
+
+    /// Spawns particles according to [`Emitter::rate`], carrying the fractional
+    /// remainder in `accumulator` so emission is frame-rate independent.
+    ///
+    /// Returns the number of particles spawned this call. A non-positive or
+    /// non-finite `dt` spawns nothing.
+    pub fn emit_continuous(
+        &mut self,
+        emitter: &Emitter,
+        x: f32,
+        y: f32,
+        dt: f32,
+        accumulator: &mut f32,
+    ) -> u32 {
+        if !dt.is_finite() || dt <= 0.0 || emitter.rate <= 0.0 {
+            return 0;
+        }
+        *accumulator += emitter.rate * dt;
+        let count = accumulator.floor().max(0.0) as u32;
+        *accumulator -= count as f32;
+        self.spawn_burst(emitter, x, y, count);
+        count
+    }
+
+    /// Integrates all live particles by `dt` seconds.
+    ///
+    /// `dt` is clamped to `[0, MAX_DT]`; non-finite values are treated as zero.
+    /// Dead slots are skipped, so the cost is one branch per slot.
+    pub fn update(&mut self, dt: f32) {
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, MAX_DT)
+        } else {
+            0.0
+        };
+        if dt == 0.0 {
+            return;
+        }
+        let damping = |drag: f32| (-drag.max(0.0) * dt).exp();
+        for p in &mut self.slots {
+            if !p.is_alive() {
+                continue;
+            }
+            p.life = (p.life - dt).max(0.0);
+            if !p.is_alive() {
+                continue;
+            }
+            p.vel += p.gravity * dt;
+            p.vel *= damping(p.drag);
+            p.pos += p.vel * dt;
+            p.rotation += p.spin * dt;
+        }
+    }
+
+    /// Submits every live particle as a draw command on `layer`.
+    ///
+    /// Circles go through [`DrawCommand::Circle`]; quads through
+    /// [`DrawCommand::Rect`] so their spin is visible. Both reuse the
+    /// renderer's white texture, so no extra GPU resource is needed.
+    pub fn submit(&self, renderer: &mut Renderer, layer: i32) {
+        for p in self.iter() {
+            let color = p.current_color();
+            match p.shape {
+                ParticleShape::Circle => renderer.submit(DrawCommand::Circle {
+                    x: p.pos.x,
+                    y: p.pos.y,
+                    radius: p.size * 0.5,
+                    color,
+                    layer,
+                }),
+                ParticleShape::Quad => renderer.submit(DrawCommand::Rect {
+                    x: p.pos.x,
+                    y: p.pos.y,
+                    w: p.size,
+                    h: p.size,
+                    rotation: p.rotation,
+                    color,
+                    layer,
+                }),
+            }
+        }
+    }
+
+    /// Writes one particle into the ring slot and advances the cursor.
+    fn spawn_one(&mut self, emitter: &Emitter, x: f32, y: f32) {
+        if self.slots.is_empty() {
+            return;
+        }
+        let slot = self.cursor;
+        self.cursor = (self.cursor + 1) % self.slots.len();
+
+        let angle = emitter.direction + (self.rng.f32_01() * 2.0 - 1.0) * emitter.spread;
+        let speed = emitter.speed.sample(&mut self.rng);
+        let life = emitter.life.sample(&mut self.rng).max(0.0);
+        let size = emitter.size.sample(&mut self.rng).max(0.0);
+        let spin = emitter.spin.sample(&mut self.rng);
+        let (sin, cos) = angle.sin_cos();
+
+        self.slots[slot] = Particle {
+            pos: Vec2::new(x, y),
+            vel: Vec2::new(cos * speed, sin * speed),
+            life,
+            max_life: life,
+            size,
+            color: emitter.color,
+            end_color: emitter.end_color,
+            spin,
+            rotation: self.rng.f32_01() * std::f32::consts::TAU,
+            gravity: emitter.gravity,
+            drag: emitter.drag,
+            shape: emitter.shape,
+        };
+    }
+}
