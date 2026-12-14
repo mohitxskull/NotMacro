@@ -11,6 +11,7 @@ pub mod replay;
 pub mod sectioned;
 pub mod snapshot;
 
+pub use codec::{ByteReader, ByteWriter};
 pub use replay::{Replay, ReplayPlayer, ReplayRecorder};
 pub use sectioned::{
     Schema, Section, SectionedReader, SectionedSave, SECTIONED_MAGIC, SECTIONED_VERSION,
@@ -32,6 +33,12 @@ pub enum PersistenceError {
     /// The input ended in the middle of a section.
     #[error("unexpected end of persistence input")]
     Truncated,
+    /// The input carried a tag this build does not understand.
+    #[error("invalid persistence tag {tag:#04x}")]
+    InvalidTag { tag: u8 },
+    /// A value did not fit the format's 32-bit length or count field.
+    #[error("value too large to encode in the persistence format")]
+    EncodeOverflow,
     /// Bytes were left over after the last section.
     #[error("trailing bytes after the end of the persistence container")]
     TrailingBytes,
@@ -74,7 +81,8 @@ mod tests {
     #[test]
     fn replay_round_trip() {
         let replay = sample_replay();
-        let decoded = Replay::from_bytes(&replay.to_bytes()).expect("valid replay");
+        let decoded =
+            Replay::from_bytes(&replay.to_bytes().expect("encode")).expect("valid replay");
         assert_eq!(decoded, replay);
         assert_eq!(decoded.seed(), 0xDEAD_BEEF);
         assert_eq!(decoded.commands().len(), 3);
@@ -146,7 +154,10 @@ mod tests {
         assert_eq!(replay.checksums(), &[(1, 0x11), (9, 0x99), (9, 0xAA)]);
 
         // The encoded form preserves the sorted order exactly.
-        assert_eq!(Replay::from_bytes(&replay.to_bytes()).unwrap(), replay);
+        assert_eq!(
+            Replay::from_bytes(&replay.to_bytes().expect("encode")).unwrap(),
+            replay
+        );
     }
 
     #[test]
@@ -171,7 +182,7 @@ mod tests {
     #[test]
     fn save_round_trip() {
         let save = SaveFile::new(42, 7, vec![9u8, 8, 7]);
-        let decoded = SaveFile::from_bytes(&save.to_bytes()).expect("valid save");
+        let decoded = SaveFile::from_bytes(&save.to_bytes().expect("encode")).expect("valid save");
         assert_eq!(decoded, save);
     }
 
@@ -188,14 +199,14 @@ mod tests {
     fn rejects_bad_magic() {
         assert_ne!(SAVE_MAGIC, REPLAY_MAGIC);
 
-        let mut save_bytes = SaveFile::new(1, 2, Vec::new()).to_bytes();
+        let mut save_bytes = SaveFile::new(1, 2, Vec::new()).to_bytes().expect("encode");
         save_bytes[0] = b'X';
         assert!(matches!(
             SaveFile::from_bytes(&save_bytes),
             Err(PersistenceError::BadMagic { .. })
         ));
 
-        let mut replay_bytes = sample_replay().to_bytes();
+        let mut replay_bytes = sample_replay().to_bytes().expect("encode");
         replay_bytes[0] = b'X';
         assert!(matches!(
             Replay::from_bytes(&replay_bytes),
@@ -205,7 +216,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_version() {
-        let mut bytes = SaveFile::new(1, 2, Vec::new()).to_bytes();
+        let mut bytes = SaveFile::new(1, 2, Vec::new()).to_bytes().expect("encode");
         bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
         assert_eq!(
             SaveFile::from_bytes(&bytes),
@@ -215,7 +226,9 @@ mod tests {
 
     #[test]
     fn rejects_truncated_bytes() {
-        let bytes = SaveFile::new(1, 2, vec![1, 2, 3]).to_bytes();
+        let bytes = SaveFile::new(1, 2, vec![1, 2, 3])
+            .to_bytes()
+            .expect("encode");
         for len in 0..bytes.len() {
             assert!(
                 SaveFile::from_bytes(&bytes[..len]).is_err(),
@@ -223,13 +236,13 @@ mod tests {
             );
         }
 
-        let replay_bytes = sample_replay().to_bytes();
+        let replay_bytes = sample_replay().to_bytes().expect("encode");
         assert!(Replay::from_bytes(&replay_bytes[..replay_bytes.len() - 1]).is_err());
     }
 
     #[test]
     fn rejects_trailing_bytes() {
-        let mut bytes = SaveFile::new(1, 2, vec![3]).to_bytes();
+        let mut bytes = SaveFile::new(1, 2, vec![3]).to_bytes().expect("encode");
         bytes.push(0);
         assert_eq!(
             SaveFile::from_bytes(&bytes),
@@ -278,17 +291,25 @@ mod tests {
 
     #[test]
     fn mutated_replay_and_save_bytes_never_panic_and_decoded_values_reencode() {
-        let replay = sample_replay().to_bytes();
-        let save = SaveFile::new(0x1234, 9, vec![1, 2, 3, 4, 5]).to_bytes();
+        let replay = sample_replay().to_bytes().expect("encode");
+        let save = SaveFile::new(0x1234, 9, vec![1, 2, 3, 4, 5])
+            .to_bytes()
+            .expect("encode");
         let mut rng = 0x1357_9BDF_2468_ACE0;
         for _ in 0..1000 {
             let bytes = mutate_bytes(&replay, &mut rng);
             if let Ok(value) = Replay::from_bytes(&bytes) {
-                assert_eq!(Replay::from_bytes(&value.to_bytes()), Ok(value));
+                assert_eq!(
+                    Replay::from_bytes(&value.to_bytes().expect("encode")),
+                    Ok(value)
+                );
             }
             let bytes = mutate_bytes(&save, &mut rng);
             if let Ok(value) = SaveFile::from_bytes(&bytes) {
-                assert_eq!(SaveFile::from_bytes(&value.to_bytes()), Ok(value));
+                assert_eq!(
+                    SaveFile::from_bytes(&value.to_bytes().expect("encode")),
+                    Ok(value)
+                );
             }
         }
     }

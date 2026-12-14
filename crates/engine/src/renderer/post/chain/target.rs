@@ -1,5 +1,6 @@
 //! Bloom mip render targets and their allocation.
 
+use crate::error::EngineError;
 use crate::resources::{FilterMode, RenderTarget, Resources};
 
 use super::super::shaders::level_size;
@@ -32,7 +33,7 @@ pub(super) fn create_level(
     resources: &mut Resources,
     width: u32,
     height: u32,
-) -> Result<BloomLevel, String> {
+) -> Result<BloomLevel, EngineError> {
     let bright = resources.create_render_target(gl, width, height, FilterMode::Linear)?;
     let ping = match resources.create_render_target(gl, width, height, FilterMode::Linear) {
         Ok(target) => target,
@@ -64,7 +65,7 @@ pub(super) fn allocate_targets(
     resources: &mut Resources,
     width: u32,
     height: u32,
-) -> Result<(RenderTarget, Vec<BloomLevel>), String> {
+) -> Result<(RenderTarget, Vec<BloomLevel>), EngineError> {
     let scene = resources.create_render_target(gl, width, height, FilterMode::Linear)?;
     let mut levels = Vec::with_capacity(BLOOM_LEVELS);
     for index in 0..BLOOM_LEVELS {

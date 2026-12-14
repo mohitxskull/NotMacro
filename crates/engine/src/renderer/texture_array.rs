@@ -28,6 +28,7 @@
 
 use glow::HasContext;
 
+use crate::error::EngineError;
 use crate::resources::FilterMode;
 
 /// Handle to a GPU `GL_TEXTURE_2D_ARRAY` plus its dimensions.
@@ -60,9 +61,11 @@ impl TextureArray {
         height: u32,
         layers: u32,
         filter: FilterMode,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EngineError> {
         if width == 0 || height == 0 || layers == 0 {
-            return Err("texture array dimensions must be non-zero".to_string());
+            return Err(EngineError::message(
+                "texture array dimensions must be non-zero",
+            ));
         }
 
         let filter = match filter {
@@ -124,22 +127,22 @@ impl TextureArray {
         gl: &glow::Context,
         layer: u32,
         pixels: &[u8],
-    ) -> Result<(), String> {
+    ) -> Result<(), EngineError> {
         if layer >= self.layers {
-            return Err(format!(
+            return Err(EngineError::message(format!(
                 "layer {layer} out of range (array has {} layers)",
                 self.layers
-            ));
+            )));
         }
         let expected = (self.width as usize)
             .checked_mul(self.height as usize)
             .and_then(|n| n.checked_mul(4))
-            .ok_or("texture array dimensions overflow")?;
+            .ok_or_else(|| EngineError::message("texture array dimensions overflow"))?;
         if pixels.len() != expected {
-            return Err(format!(
+            return Err(EngineError::message(format!(
                 "layer buffer has {} bytes, expected {expected}",
                 pixels.len()
-            ));
+            )));
         }
 
         unsafe {

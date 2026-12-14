@@ -1,6 +1,6 @@
 //! Binary encoding and decoding for [`PlayerCommand`].
 
-use notmacro_engine::persistence::PersistenceError;
+use notmacro_engine::persistence::{ByteReader, ByteWriter, PersistenceError};
 
 use super::{PlayerCommand, UnitKind};
 
@@ -17,138 +17,86 @@ const KIND_TANK: u8 = 1;
 impl PlayerCommand {
     /// Encodes this command into its stable binary form.
     pub fn to_bytes(self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut writer = ByteWriter::new(&mut out);
         match self {
             PlayerCommand::Select { x0, y0, x1, y1 } => {
-                let mut out = Vec::with_capacity(1 + 4 * 4);
-                out.push(TAG_SELECT);
+                writer.u8(TAG_SELECT);
                 for value in [x0, y0, x1, y1] {
-                    out.extend_from_slice(&value.to_le_bytes());
+                    writer.i32(value);
                 }
-                out
             }
             PlayerCommand::Move { x, y } => {
-                let mut out = Vec::with_capacity(1 + 2 * 4);
-                out.push(TAG_MOVE);
+                writer.u8(TAG_MOVE);
                 for value in [x, y] {
-                    out.extend_from_slice(&value.to_le_bytes());
+                    writer.i32(value);
                 }
-                out
             }
             PlayerCommand::Queue { kind } => {
                 let code = match kind {
                     UnitKind::Infantry => KIND_INFANTRY,
                     UnitKind::Tank => KIND_TANK,
                 };
-                vec![TAG_QUEUE, code]
+                writer.u8(TAG_QUEUE);
+                writer.u8(code);
             }
             PlayerCommand::AttackMove { x, y } => {
-                let mut out = Vec::with_capacity(1 + 2 * 4);
-                out.push(TAG_ATTACK_MOVE);
+                writer.u8(TAG_ATTACK_MOVE);
                 for value in [x, y] {
-                    out.extend_from_slice(&value.to_le_bytes());
+                    writer.i32(value);
                 }
-                out
             }
-            PlayerCommand::Stop => vec![TAG_STOP],
+            PlayerCommand::Stop => writer.u8(TAG_STOP),
             PlayerCommand::Build { x, y, kind } => {
-                let mut out = Vec::with_capacity(1 + 2 * 4 + 1);
-                out.push(TAG_BUILD);
+                writer.u8(TAG_BUILD);
                 for value in [x, y] {
-                    out.extend_from_slice(&value.to_le_bytes());
+                    writer.i32(value);
                 }
-                out.push(kind);
-                out
+                writer.u8(kind);
             }
         }
+        out
     }
 
     /// Decodes a command previously produced by [`PlayerCommand::to_bytes`].
     ///
-    /// Unknown tags, unknown unit kinds and truncated input are reported as
-    /// [`PersistenceError::Truncated`]; trailing bytes are rejected.
+    /// Unknown tags and unknown unit kinds are reported as
+    /// [`PersistenceError::InvalidTag`]; short input as
+    /// [`PersistenceError::Truncated`]. Trailing bytes are rejected.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PersistenceError> {
-        let mut cursor = Cursor::new(bytes);
-        let command = match cursor.u8()? {
+        let mut reader = ByteReader::new(bytes);
+        let command = match reader.u8()? {
             TAG_SELECT => PlayerCommand::Select {
-                x0: cursor.i32()?,
-                y0: cursor.i32()?,
-                x1: cursor.i32()?,
-                y1: cursor.i32()?,
+                x0: reader.i32()?,
+                y0: reader.i32()?,
+                x1: reader.i32()?,
+                y1: reader.i32()?,
             },
             TAG_MOVE => PlayerCommand::Move {
-                x: cursor.i32()?,
-                y: cursor.i32()?,
+                x: reader.i32()?,
+                y: reader.i32()?,
             },
             TAG_QUEUE => PlayerCommand::Queue {
-                kind: match cursor.u8()? {
+                kind: match reader.u8()? {
                     KIND_INFANTRY => UnitKind::Infantry,
                     KIND_TANK => UnitKind::Tank,
-                    _ => return Err(PersistenceError::Truncated),
+                    tag => return Err(PersistenceError::InvalidTag { tag }),
                 },
             },
             TAG_ATTACK_MOVE => PlayerCommand::AttackMove {
-                x: cursor.i32()?,
-                y: cursor.i32()?,
+                x: reader.i32()?,
+                y: reader.i32()?,
             },
             TAG_STOP => PlayerCommand::Stop,
             TAG_BUILD => PlayerCommand::Build {
-                x: cursor.i32()?,
-                y: cursor.i32()?,
-                kind: cursor.u8()?,
+                x: reader.i32()?,
+                y: reader.i32()?,
+                kind: reader.u8()?,
             },
-            _ => return Err(PersistenceError::Truncated),
+            tag => return Err(PersistenceError::InvalidTag { tag }),
         };
-        cursor.finish()?;
+        reader.finish()?;
         Ok(command)
-    }
-}
-
-/// Bounds-checked little-endian reader for command payloads.
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], PersistenceError> {
-        let end = self
-            .pos
-            .checked_add(len)
-            .ok_or(PersistenceError::Truncated)?;
-        let slice = self
-            .bytes
-            .get(self.pos..end)
-            .ok_or(PersistenceError::Truncated)?;
-        self.pos = end;
-        Ok(slice)
-    }
-
-    fn u8(&mut self) -> Result<u8, PersistenceError> {
-        let bytes: [u8; 1] = self
-            .take(1)?
-            .try_into()
-            .map_err(|_| PersistenceError::Truncated)?;
-        Ok(bytes[0])
-    }
-
-    fn i32(&mut self) -> Result<i32, PersistenceError> {
-        let bytes: [u8; 4] = self
-            .take(4)?
-            .try_into()
-            .map_err(|_| PersistenceError::Truncated)?;
-        Ok(i32::from_le_bytes(bytes))
-    }
-
-    fn finish(self) -> Result<(), PersistenceError> {
-        if self.pos == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(PersistenceError::TrailingBytes)
-        }
     }
 }
 

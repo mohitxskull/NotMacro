@@ -3,7 +3,7 @@
 
 use rand::RngExt;
 
-use crate::persistence::{codec, PersistenceError};
+use crate::persistence::{ByteReader, ByteWriter, PersistenceError};
 use crate::rng::Rng64;
 
 use super::clock::Simulation;
@@ -116,23 +116,24 @@ impl Simulation {
     /// [`crate::ecs::Ecs`]) and records the seed/tick in a
     /// [`crate::persistence::SaveFile`].
     pub fn snapshot(&self, out: &mut Vec<u8>) {
-        codec::put_u64(out, self.tick);
-        codec::put_u64(out, self.seed);
-        codec::put_u128(out, self.rng.get_word_pos());
-        codec::put_u64(out, self.draws);
-        codec::put_u64(out, self.acc_ns);
+        let mut writer = ByteWriter::new(out);
+        writer.u64(self.tick);
+        writer.u64(self.seed);
+        writer.u128(self.rng.get_word_pos());
+        writer.u64(self.draws);
+        writer.u64(self.acc_ns);
     }
 
     /// Restores state written by [`Simulation::snapshot`].
     ///
     /// Nothing is changed if `bytes` is malformed or has trailing data.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
-        let mut reader = codec::Reader::new(bytes);
-        let tick = reader.read_u64()?;
-        let seed = reader.read_u64()?;
-        let word_pos = reader.read_u128()?;
-        let draws = reader.read_u64()?;
-        let acc_ns = reader.read_u64()?;
+        let mut reader = ByteReader::new(bytes);
+        let tick = reader.u64()?;
+        let seed = reader.u64()?;
+        let word_pos = reader.u128()?;
+        let draws = reader.u64()?;
+        let acc_ns = reader.u64()?;
         if !reader.is_empty() {
             return Err(PersistenceError::TrailingBytes);
         }

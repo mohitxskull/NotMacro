@@ -18,6 +18,7 @@ pub mod anim;
 pub mod audio;
 pub mod context;
 pub mod ecs;
+pub mod error;
 pub mod jobs;
 pub mod particles;
 pub mod persistence;
@@ -38,6 +39,7 @@ pub use rand;
 pub use rand_chacha;
 pub use winit::keyboard::KeyCode;
 
+pub use error::EngineError;
 pub use runtime::Engine;
 
 /// The curated, stable engine API a game should use.
@@ -50,6 +52,7 @@ pub use runtime::Engine;
 pub mod prelude {
     // Runtime and input.
     pub use crate::context::{Context, InputState};
+    pub use crate::error::EngineError;
     pub use crate::Engine;
     pub use crate::KeyCode;
 
@@ -77,7 +80,8 @@ pub mod prelude {
 
     // Persistence.
     pub use crate::persistence::{
-        PersistenceError, Replay, ReplayPlayer, ReplayRecorder, SaveFile, Snapshot,
+        ByteReader, ByteWriter, PersistenceError, Replay, ReplayPlayer, ReplayRecorder, SaveFile,
+        Snapshot,
     };
 
     // Procedural content.

@@ -4,7 +4,7 @@
 //! [`Snapshot`] for its world, and the engine wraps the resulting bytes in a
 //! versioned [`SaveFile`] together with the deterministic seed and tick.
 
-use super::codec::{self, Reader, FORMAT_VERSION};
+use super::codec::{ByteReader, ByteWriter, FORMAT_VERSION};
 use super::PersistenceError;
 
 /// Magic number at the start of every encoded [`SaveFile`].
@@ -30,12 +30,9 @@ pub trait Snapshot {
 /// A complete save: the simulation seed and tick plus the game payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SaveFile {
-    /// The seed the saved simulation was created with.
-    pub seed: u64,
-    /// The tick the payload was captured at.
-    pub tick: u64,
-    /// Opaque game-defined snapshot bytes.
-    pub payload: Vec<u8>,
+    seed: u64,
+    tick: u64,
+    payload: Vec<u8>,
 }
 
 impl SaveFile {
@@ -55,6 +52,21 @@ impl SaveFile {
         Self::new(seed, tick, payload)
     }
 
+    /// The seed the saved simulation was created with.
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// The tick the payload was captured at.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// Opaque game-defined snapshot bytes.
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
     /// Restores this save's payload into `state`.
     pub fn restore_into<S: Snapshot>(&self, state: &mut S) -> Result<(), PersistenceError> {
         state.restore(&self.payload)
@@ -72,29 +84,30 @@ impl SaveFile {
     /// payload_len  u32
     /// payload      [u8; payload_len]
     /// ```
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        codec::put_magic(&mut out, SAVE_MAGIC);
-        codec::put_u16(&mut out, FORMAT_VERSION);
-        codec::put_u64(&mut out, self.seed);
-        codec::put_u64(&mut out, self.tick);
-        codec::put_bytes(&mut out, &self.payload);
-        out
+        let mut writer = ByteWriter::new(&mut out);
+        writer.magic(SAVE_MAGIC);
+        writer.u16(FORMAT_VERSION);
+        writer.u64(self.seed);
+        writer.u64(self.tick);
+        writer.bytes(&self.payload)?;
+        Ok(out)
     }
 
     /// Decodes a save, rejecting bad magic, unknown versions and truncation.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PersistenceError> {
-        let mut reader = Reader::new(bytes);
-        reader.read_magic(SAVE_MAGIC)?;
+        let mut reader = ByteReader::new(bytes);
+        reader.magic(SAVE_MAGIC)?;
 
-        let version = reader.read_u16()?;
+        let version = reader.u16()?;
         if version != FORMAT_VERSION {
             return Err(PersistenceError::UnsupportedVersion(version));
         }
 
-        let seed = reader.read_u64()?;
-        let tick = reader.read_u64()?;
-        let payload = reader.read_bytes()?.to_vec();
+        let seed = reader.u64()?;
+        let tick = reader.u64()?;
+        let payload = reader.bytes()?.to_vec();
 
         if !reader.is_empty() {
             return Err(PersistenceError::TrailingBytes);

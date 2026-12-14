@@ -1,6 +1,6 @@
 //! Streaming reader for the sectioned container.
 
-use crate::persistence::codec::Reader;
+use crate::persistence::codec::ByteReader;
 use crate::persistence::PersistenceError;
 
 use super::schema::{Schema, Section, SECTIONED_MAGIC, SECTIONED_VERSION};
@@ -14,7 +14,7 @@ use super::schema::{Schema, Section, SECTIONED_MAGIC, SECTIONED_VERSION};
 ///
 /// [`SectionedSave`]: super::SectionedSave
 pub struct SectionedReader<'a> {
-    reader: Reader<'a>,
+    reader: ByteReader<'a>,
     seed: u64,
     tick: u64,
     schema: Schema,
@@ -25,17 +25,17 @@ pub struct SectionedReader<'a> {
 impl<'a> SectionedReader<'a> {
     /// Parses and validates the header of `bytes`.
     pub fn new(bytes: &'a [u8]) -> Result<Self, PersistenceError> {
-        let mut reader = Reader::new(bytes);
-        reader.read_magic(SECTIONED_MAGIC)?;
+        let mut reader = ByteReader::new(bytes);
+        reader.magic(SECTIONED_MAGIC)?;
 
-        let version = reader.read_u16()?;
+        let version = reader.u16()?;
         if version != SECTIONED_VERSION {
             return Err(PersistenceError::UnsupportedVersion(version));
         }
 
-        let seed = reader.read_u64()?;
-        let tick = reader.read_u64()?;
-        let schema = Schema::new(reader.read_u32()?, reader.read_u16()?);
+        let seed = reader.u64()?;
+        let tick = reader.u64()?;
+        let schema = Schema::new(reader.u32()?, reader.u16()?);
         if !schema.is_compatible(Schema::CURRENT) {
             return Err(PersistenceError::UnsupportedSchema {
                 id: schema.id,
@@ -43,7 +43,7 @@ impl<'a> SectionedReader<'a> {
             });
         }
 
-        let remaining = reader.read_u32()?;
+        let remaining = reader.u32()?;
         // A section is at least a key and a length prefix. Checking before
         // allocating keeps a corrupt count from requesting huge memory.
         if remaining as usize > reader.remaining() / 8 {
@@ -102,9 +102,9 @@ impl<'a> SectionedReader<'a> {
         }
 
         self.current_key = None;
-        let key = self.reader.read_u32()?;
+        let key = self.reader.u32()?;
         self.current_key = Some(key);
-        let payload = self.reader.read_bytes()?.to_vec();
+        let payload = self.reader.bytes()?.to_vec();
 
         self.remaining -= 1;
         self.current_key = None;

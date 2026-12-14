@@ -3,6 +3,8 @@
 use glow::HasContext;
 use slotmap::SlotMap;
 
+use crate::error::EngineError;
+
 use super::handles::{RenderTarget, Shader, Texture2D};
 
 /// Filtering mode for a newly created texture.
@@ -97,21 +99,21 @@ impl Resources {
         height: u32,
         pixels: Option<&[u8]>,
         filter: FilterMode,
-    ) -> Result<Texture2D, String> {
+    ) -> Result<Texture2D, EngineError> {
         if width == 0 || height == 0 {
-            return Err("texture dimensions must be non-zero".to_string());
+            return Err(EngineError::message("texture dimensions must be non-zero"));
         }
         let expected = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
-            .ok_or("texture dimensions overflow")?;
+            .ok_or_else(|| EngineError::message("texture dimensions overflow"))?;
         if let Some(bytes) = pixels {
             if bytes.len() != expected {
-                return Err(format!(
+                return Err(EngineError::message(format!(
                     "texture pixel buffer has {} bytes, expected {}",
                     bytes.len(),
                     expected
-                ));
+                )));
             }
         }
 
@@ -164,7 +166,7 @@ impl Resources {
         width: u32,
         height: u32,
         filter: FilterMode,
-    ) -> Result<Texture2D, String> {
+    ) -> Result<Texture2D, EngineError> {
         self.create_texture(gl, width, height, None, filter)
     }
 
@@ -194,7 +196,7 @@ impl Resources {
         gl: &glow::Context,
         vertex_src: &str,
         fragment_src: &str,
-    ) -> Result<Shader, String> {
+    ) -> Result<Shader, EngineError> {
         let program = super::create_program(gl, vertex_src, fragment_src)?;
         Ok(self.programs.insert(program))
     }
@@ -221,13 +223,13 @@ impl Resources {
         width: u32,
         height: u32,
         filter: FilterMode,
-    ) -> Result<RenderTarget, String> {
+    ) -> Result<RenderTarget, EngineError> {
         let texture = self.create_empty_texture(gl, width, height, filter)?;
         let gl_tex = self
             .textures
             .get(texture)
             .copied()
-            .ok_or("missing texture")?;
+            .ok_or_else(|| EngineError::message("missing texture"))?;
 
         let framebuffer = unsafe {
             let fb = gl.create_framebuffer()?;
@@ -249,7 +251,9 @@ impl Resources {
                 if let Some(tex) = self.textures.remove(texture) {
                     self.pending_textures.push(tex);
                 }
-                return Err(format!("framebuffer incomplete (status 0x{:X})", status));
+                return Err(EngineError::message(format!(
+                    "framebuffer incomplete (status 0x{status:X})"
+                )));
             }
             fb
         };

@@ -2,6 +2,8 @@
 
 use glow::HasContext;
 
+use crate::error::EngineError;
+
 /// Compile a vertex + fragment shader and link them into a GLSL program.
 ///
 /// This is the low-level helper used by [`Resources::create_program`]. The
@@ -15,7 +17,7 @@ pub fn create_program(
     gl: &glow::Context,
     vertex_src: &str,
     fragment_src: &str,
-) -> Result<glow::Program, String> {
+) -> Result<glow::Program, EngineError> {
     unsafe {
         let vertex = gl.create_shader(glow::VERTEX_SHADER)?;
         gl.shader_source(vertex, vertex_src);
@@ -23,7 +25,9 @@ pub fn create_program(
         if !gl.get_shader_compile_status(vertex) {
             let log = gl.get_shader_info_log(vertex);
             gl.delete_shader(vertex);
-            return Err(format!("vertex shader compilation failed: {}", log));
+            return Err(EngineError::message(format!(
+                "vertex shader compilation failed: {log}"
+            )));
         }
 
         let fragment = gl.create_shader(glow::FRAGMENT_SHADER)?;
@@ -33,7 +37,9 @@ pub fn create_program(
             let log = gl.get_shader_info_log(fragment);
             gl.delete_shader(vertex);
             gl.delete_shader(fragment);
-            return Err(format!("fragment shader compilation failed: {}", log));
+            return Err(EngineError::message(format!(
+                "fragment shader compilation failed: {log}"
+            )));
         }
 
         let program = gl.create_program()?;
@@ -50,7 +56,7 @@ pub fn create_program(
 
         if !linked {
             gl.delete_program(program);
-            return Err(format!("program link failed: {}", log));
+            return Err(EngineError::message(format!("program link failed: {log}")));
         }
 
         Ok(program)

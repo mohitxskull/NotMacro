@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use notmacro_engine::ecs::EntityHandle as Entity;
 use notmacro_engine::ecs::{Ecs, Health, Position, Velocity};
-use notmacro_engine::persistence::PersistenceError;
+use notmacro_engine::persistence::{ByteReader, ByteWriter, PersistenceError};
 
-use super::codec::{put_i32, put_u32, put_u64, put_u8, u32_len, Reader};
 use super::FORMAT_VERSION;
 use crate::world::{
     AttackCooldown, Building, BuildingKind, Game, Order, Projectile, Selected, StableId, Team,
@@ -42,9 +41,10 @@ const ORDER_ATTACK: u8 = 2;
 
 impl Game {
     /// Serialises every live entity in ascending stable-id order.
-    pub(super) fn encode_entities(&self) -> Vec<u8> {
+    pub(super) fn encode_entities(&self) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        put_u64(&mut out, self.identity.next_id);
+        let mut writer = ByteWriter::new(&mut out);
+        writer.u64(self.identity.next_id);
         let mut ids: Vec<(StableId, Entity)> = self
             .ecs
             .query::<(Entity, &StableId)>()
@@ -52,9 +52,9 @@ impl Game {
             .map(|(entity, stable)| (*stable, entity))
             .collect();
         ids.sort_by_key(|(stable, _)| *stable);
-        put_u32(&mut out, u32_len(ids.len()));
+        writer.len_u32(ids.len())?;
         for (stable, entity) in ids {
-            put_u64(&mut out, stable.get());
+            writer.u64(stable.get());
 
             let mut position = None;
             self.ecs
@@ -105,9 +105,9 @@ impl Game {
                 building,
                 projectile,
             };
-            saved.encode(&mut out);
+            saved.encode(&mut writer);
         }
-        out
+        Ok(out)
     }
 }
 
@@ -163,57 +163,57 @@ impl SavedEntity {
         mask
     }
 
-    fn encode(&self, out: &mut Vec<u8>) {
-        put_u32(out, self.mask());
+    fn encode(&self, writer: &mut ByteWriter<'_>) {
+        writer.u32(self.mask());
         if let Some(position) = self.position {
-            put_i32(out, position.x);
-            put_i32(out, position.y);
+            writer.i32(position.x);
+            writer.i32(position.y);
         }
         if let Some(velocity) = self.velocity {
-            put_i32(out, velocity.dx);
-            put_i32(out, velocity.dy);
+            writer.i32(velocity.dx);
+            writer.i32(velocity.dy);
         }
         if let Some(health) = self.health {
-            put_i32(out, health.current);
-            put_i32(out, health.max);
+            writer.i32(health.current);
+            writer.i32(health.max);
         }
         if let Some(team) = self.team {
-            put_u8(out, team);
+            writer.u8(team);
         }
         if let Some(kind) = self.unit_kind {
-            put_u8(out, kind);
+            writer.u8(kind);
         }
         if let Some(selected) = self.selected {
-            put_u8(out, u8::from(selected));
+            writer.u8(u8::from(selected));
         }
         if let Some(order) = self.order {
             match order {
-                Order::Idle => put_u8(out, ORDER_IDLE),
+                Order::Idle => writer.u8(ORDER_IDLE),
                 Order::MoveTo { x, y } => {
-                    put_u8(out, ORDER_MOVE);
-                    put_i32(out, x);
-                    put_i32(out, y);
+                    writer.u8(ORDER_MOVE);
+                    writer.i32(x);
+                    writer.i32(y);
                 }
                 Order::Attack { entity } => {
-                    put_u8(out, ORDER_ATTACK);
-                    put_u64(out, entity.get());
+                    writer.u8(ORDER_ATTACK);
+                    writer.u64(entity.get());
                 }
             }
         }
         if let Some(cooldown) = self.cooldown {
-            put_u32(out, cooldown);
+            writer.u32(cooldown);
         }
         if let Some((kind, team)) = self.building {
-            put_u8(out, kind);
-            put_u8(out, team);
+            writer.u8(kind);
+            writer.u8(team);
         }
         if let Some(projectile) = self.projectile {
-            put_i32(out, projectile.damage);
-            put_u8(out, projectile.team.0);
-            put_u32(out, projectile.ttl);
-            put_u64(out, projectile.target.get());
-            put_i32(out, projectile.fx);
-            put_i32(out, projectile.fy);
+            writer.i32(projectile.damage);
+            writer.u8(projectile.team.0);
+            writer.u32(projectile.ttl);
+            writer.u64(projectile.target.get());
+            writer.i32(projectile.fx);
+            writer.i32(projectile.fy);
         }
     }
 
@@ -229,7 +229,7 @@ impl SavedEntity {
                 let kind = match self.unit_kind.ok_or(PersistenceError::Truncated)? {
                     0 => UnitKind::Infantry,
                     1 => UnitKind::Tank,
-                    _ => return Err(PersistenceError::Truncated),
+                    tag => return Err(PersistenceError::InvalidTag { tag }),
                 };
                 let selected = self.selected.ok_or(PersistenceError::Truncated)?;
                 let order = self.order.ok_or(PersistenceError::Truncated)?;
@@ -253,7 +253,7 @@ impl SavedEntity {
                 let kind = match kind {
                     0 => BuildingKind::Hq,
                     1 => BuildingKind::Barracks,
-                    _ => return Err(PersistenceError::Truncated),
+                    tag => return Err(PersistenceError::InvalidTag { tag }),
                 };
                 Ok(ecs.spawn((
                     position,
@@ -280,7 +280,7 @@ impl SavedEntity {
 }
 
 pub(super) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), PersistenceError> {
-    let mut reader = Reader::new(bytes);
+    let mut reader = ByteReader::new(bytes);
     let next_stable_id = reader.u64()?;
     let count = reader.u32()? as usize;
     // At least a stable id and a mask per entity.
@@ -329,7 +329,7 @@ pub(super) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
                 ORDER_ATTACK => Order::Attack {
                     entity: StableId(reader.u64()?),
                 },
-                _ => return Err(PersistenceError::Truncated),
+                tag => return Err(PersistenceError::InvalidTag { tag }),
             });
         }
         if mask & C_COOLDOWN != 0 {

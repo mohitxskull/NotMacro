@@ -11,6 +11,7 @@ use notmacro_engine::procedural::{
 use notmacro_engine::rand::{RngExt, SeedableRng};
 use notmacro_engine::rand_chacha::ChaCha8Rng;
 use notmacro_engine::resources::{FilterMode, Resources, Texture2D};
+use notmacro_engine::EngineError;
 
 /// One atlas plus the UV rectangles the RTS renderer and UI need.
 #[derive(Clone, Debug)]
@@ -47,7 +48,11 @@ impl Assets {
 ///
 /// The same `seed` always yields byte-identical output. All GPU calls are made
 /// on the calling (main) thread while the context is current.
-pub(super) fn build(gl: &Context, resources: &mut Resources, seed: u64) -> Result<Assets, String> {
+pub(super) fn build(
+    gl: &Context,
+    resources: &mut Resources,
+    seed: u64,
+) -> Result<Assets, EngineError> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
 
     let mut builder = AtlasBuilder::new(256);

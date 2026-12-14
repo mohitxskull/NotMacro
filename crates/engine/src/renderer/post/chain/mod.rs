@@ -2,6 +2,7 @@
 
 use glow::HasContext;
 
+use crate::error::EngineError;
 use crate::renderer::batch::extend_f32_bytes;
 use crate::resources::{RenderTarget, Resources, Texture2D};
 
@@ -45,7 +46,7 @@ impl PostProcess {
         resources: &mut Resources,
         width: u32,
         height: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EngineError> {
         let width = width.max(1);
         let height = height.max(1);
 
@@ -78,7 +79,7 @@ impl PostProcess {
         let scene_framebuffer = resources
             .get_render_target(scene)
             .map(|target| target.framebuffer)
-            .ok_or("scene target vanished right after creation")?;
+            .ok_or_else(|| EngineError::message("scene target vanished right after creation"))?;
 
         // Full-screen triangle: (-1,-1), (3,-1), (-1,3).
         let vertices: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];

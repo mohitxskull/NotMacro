@@ -1,5 +1,6 @@
 //! Light target allocation, resize and texture accessors.
 
+use crate::error::EngineError;
 use crate::resources::{FilterMode, RenderTarget, Resources, Texture2D};
 
 use super::LightMap;
@@ -10,7 +11,7 @@ pub(super) fn create_target(
     resources: &mut Resources,
     width: u32,
     height: u32,
-) -> Result<(RenderTarget, glow::Framebuffer), String> {
+) -> Result<(RenderTarget, glow::Framebuffer), EngineError> {
     let target = resources.create_render_target(gl, width, height, FilterMode::Linear)?;
     match resources
         .get_render_target(target)
@@ -19,7 +20,9 @@ pub(super) fn create_target(
         Some(framebuffer) => Ok((target, framebuffer)),
         None => {
             resources.remove_render_target(target);
-            Err("light target vanished right after creation".to_string())
+            Err(EngineError::message(
+                "light target vanished right after creation",
+            ))
         }
     }
 }

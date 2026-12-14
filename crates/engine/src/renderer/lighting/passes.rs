@@ -3,6 +3,7 @@
 use glam::Mat4;
 use glow::HasContext;
 
+use crate::error::EngineError;
 use crate::renderer::batch::extend_f32_bytes;
 use crate::resources::{Resources, Shader, Texture2D};
 
@@ -32,12 +33,12 @@ pub(super) struct ApplyProgram {
 fn create_light_program(
     gl: &glow::Context,
     resources: &mut Resources,
-) -> Result<LightProgram, String> {
+) -> Result<LightProgram, EngineError> {
     let shader =
         resources.create_program(gl, LIGHT_VERTEX_SHADER_SRC, LIGHT_FRAGMENT_SHADER_SRC)?;
     let program = resources
         .get_program(shader)
-        .ok_or("light program vanished right after creation")?;
+        .ok_or_else(|| EngineError::message("light program vanished right after creation"))?;
     let (u_view_proj, u_center, u_radius, u_color, u_intensity) = unsafe {
         (
             gl.get_uniform_location(program, "u_view_proj"),
@@ -60,12 +61,12 @@ fn create_light_program(
 fn create_apply_program(
     gl: &glow::Context,
     resources: &mut Resources,
-) -> Result<ApplyProgram, String> {
+) -> Result<ApplyProgram, EngineError> {
     let shader =
         resources.create_program(gl, APPLY_VERTEX_SHADER_SRC, APPLY_FRAGMENT_SHADER_SRC)?;
     let program = resources
         .get_program(shader)
-        .ok_or("apply program vanished right after creation")?;
+        .ok_or_else(|| EngineError::message("apply program vanished right after creation"))?;
     let (u_scene, u_light) = unsafe {
         (
             gl.get_uniform_location(program, "u_scene"),
@@ -87,7 +88,7 @@ impl LightMap {
         resources: &mut Resources,
         width: u32,
         height: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EngineError> {
         let width = width.max(1);
         let height = height.max(1);
 

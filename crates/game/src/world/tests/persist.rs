@@ -45,10 +45,10 @@ fn from_snapshot_restores_into_an_empty_world() {
 
     // The empty world really is empty: no procedurally spawned army or
     // buildings, so loading cannot have run a full `Game::new` first.
-    let empty = Game::empty(save.seed);
+    let empty = Game::empty(save.seed());
     assert_eq!(empty.ecs.query::<(&StableId,)>().iter().count(), 0);
 
-    let loaded = Game::from_snapshot(save.seed, &save.payload).expect("valid snapshot");
+    let loaded = Game::from_snapshot(save.seed(), save.payload()).expect("valid snapshot");
     assert_eq!(loaded.sim().tick, game.sim().tick);
     assert_eq!(loaded.checksum(), game.checksum());
 }

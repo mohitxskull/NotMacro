@@ -2,6 +2,7 @@
 
 use glow::HasContext;
 
+use crate::error::EngineError;
 use crate::resources::{Resources, Shader};
 
 use super::super::shaders::{
@@ -45,12 +46,12 @@ pub(super) struct CompositeProgram {
 pub(super) fn create_bright_program(
     gl: &glow::Context,
     resources: &mut Resources,
-) -> Result<BrightProgram, String> {
+) -> Result<BrightProgram, EngineError> {
     let shader =
         resources.create_program(gl, POST_VERTEX_SHADER_SRC, BRIGHT_PASS_FRAGMENT_SHADER_SRC)?;
     let program = resources
         .get_program(shader)
-        .ok_or("bright program vanished right after creation")?;
+        .ok_or_else(|| EngineError::message("bright program vanished right after creation"))?;
     let (u_texture, u_threshold) = unsafe {
         (
             gl.get_uniform_location(program, "u_texture"),
@@ -68,11 +69,11 @@ pub(super) fn create_bright_program(
 pub(super) fn create_blur_program(
     gl: &glow::Context,
     resources: &mut Resources,
-) -> Result<BlurProgram, String> {
+) -> Result<BlurProgram, EngineError> {
     let shader = resources.create_program(gl, POST_VERTEX_SHADER_SRC, BLUR_FRAGMENT_SHADER_SRC)?;
     let program = resources
         .get_program(shader)
-        .ok_or("blur program vanished right after creation")?;
+        .ok_or_else(|| EngineError::message("blur program vanished right after creation"))?;
     let (u_texture, u_texel, u_direction) = unsafe {
         (
             gl.get_uniform_location(program, "u_texture"),
@@ -92,12 +93,12 @@ pub(super) fn create_blur_program(
 pub(super) fn create_composite_program(
     gl: &glow::Context,
     resources: &mut Resources,
-) -> Result<CompositeProgram, String> {
+) -> Result<CompositeProgram, EngineError> {
     let shader =
         resources.create_program(gl, POST_VERTEX_SHADER_SRC, COMPOSITE_FRAGMENT_SHADER_SRC)?;
     let program = resources
         .get_program(shader)
-        .ok_or("composite program vanished right after creation")?;
+        .ok_or_else(|| EngineError::message("composite program vanished right after creation"))?;
     let (
         u_scene,
         u_bloom0,

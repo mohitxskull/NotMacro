@@ -8,7 +8,7 @@
 //! Commands are kept sorted by tick. Within one tick they stay in the order
 //! they were recorded, and that is the order the game must apply them in.
 
-use super::codec::{self, Reader, FORMAT_VERSION};
+use super::codec::{ByteReader, ByteWriter, FORMAT_VERSION};
 use super::PersistenceError;
 
 /// Magic number at the start of every encoded [`Replay`].
@@ -56,45 +56,40 @@ impl Replay {
     ///   hash     u64
     /// ... repeated sum_count times ...
     /// ```
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        codec::put_magic(&mut out, REPLAY_MAGIC);
-        codec::put_u16(&mut out, FORMAT_VERSION);
-        codec::put_u64(&mut out, self.seed);
+        let mut writer = ByteWriter::new(&mut out);
+        writer.magic(REPLAY_MAGIC);
+        writer.u16(FORMAT_VERSION);
+        writer.u64(self.seed);
 
-        codec::put_u32(
-            &mut out,
-            u32::try_from(self.commands.len()).expect("too many replay commands"),
-        );
+        writer.len_u32(self.commands.len())?;
         for (tick, payload) in &self.commands {
-            codec::put_u64(&mut out, *tick);
-            codec::put_bytes(&mut out, payload);
+            writer.u64(*tick);
+            writer.bytes(payload)?;
         }
 
-        codec::put_u32(
-            &mut out,
-            u32::try_from(self.checksums.len()).expect("too many replay checksums"),
-        );
+        writer.len_u32(self.checksums.len())?;
         for (tick, hash) in &self.checksums {
-            codec::put_u64(&mut out, *tick);
-            codec::put_u64(&mut out, *hash);
+            writer.u64(*tick);
+            writer.u64(*hash);
         }
-        out
+        Ok(out)
     }
 
     /// Decodes a replay, rejecting bad magic, unknown versions and truncation.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PersistenceError> {
-        let mut reader = Reader::new(bytes);
-        reader.read_magic(REPLAY_MAGIC)?;
+        let mut reader = ByteReader::new(bytes);
+        reader.magic(REPLAY_MAGIC)?;
 
-        let version = reader.read_u16()?;
+        let version = reader.u16()?;
         if version != FORMAT_VERSION {
             return Err(PersistenceError::UnsupportedVersion(version));
         }
 
-        let seed = reader.read_u64()?;
+        let seed = reader.u64()?;
 
-        let command_count = reader.read_u32()? as usize;
+        let command_count = reader.u32()? as usize;
         // Each command needs at least a tick and a length prefix. Checking
         // before allocating keeps a corrupt count from requesting huge memory.
         if command_count > reader.remaining() / 12 {
@@ -102,19 +97,19 @@ impl Replay {
         }
         let mut commands = Vec::with_capacity(command_count);
         for _ in 0..command_count {
-            let tick = reader.read_u64()?;
-            let payload = reader.read_bytes()?.to_vec();
+            let tick = reader.u64()?;
+            let payload = reader.bytes()?.to_vec();
             commands.push((tick, payload));
         }
 
-        let checksum_count = reader.read_u32()? as usize;
+        let checksum_count = reader.u32()? as usize;
         if checksum_count > reader.remaining() / 16 {
             return Err(PersistenceError::Truncated);
         }
         let mut checksums = Vec::with_capacity(checksum_count);
         for _ in 0..checksum_count {
-            let tick = reader.read_u64()?;
-            let hash = reader.read_u64()?;
+            let tick = reader.u64()?;
+            let hash = reader.u64()?;
             checksums.push((tick, hash));
         }
 

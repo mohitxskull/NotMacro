@@ -72,6 +72,7 @@ pub use texture_array::TextureArray;
 
 use glow::HasContext;
 
+use crate::error::EngineError;
 use crate::resources::{FilterMode, Resources, Shader, Teardown, Texture2D};
 
 use batch::{
@@ -110,11 +111,11 @@ impl Renderer {
     /// GPU objects created here are owned directly by the renderer except the
     /// program and the 1x1 white texture, which are registered in `resources`
     /// so their lifetimes are generational and centrally managed.
-    pub fn new(gl: &glow::Context, resources: &mut Resources) -> Result<Self, String> {
+    pub fn new(gl: &glow::Context, resources: &mut Resources) -> Result<Self, EngineError> {
         let program = resources.create_program(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC)?;
         let gl_program = resources
             .get_program(program)
-            .ok_or("program vanished right after creation")?;
+            .ok_or_else(|| EngineError::message("program vanished right after creation"))?;
         let (u_view_proj, u_texture) = unsafe {
             (
                 gl.get_uniform_location(gl_program, "u_view_proj"),
@@ -126,7 +127,7 @@ impl Renderer {
             resources.create_program(gl, VERTEX_SHADER_SRC, ARRAY_FRAGMENT_SHADER_SRC)?;
         let gl_array_program = resources
             .get_program(array_program)
-            .ok_or("array program vanished right after creation")?;
+            .ok_or_else(|| EngineError::message("array program vanished right after creation"))?;
         let (u_array_view_proj, u_array_texture) = unsafe {
             (
                 gl.get_uniform_location(gl_array_program, "u_view_proj"),

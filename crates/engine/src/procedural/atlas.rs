@@ -2,6 +2,7 @@
 
 use image::RgbaImage;
 
+use crate::error::EngineError;
 use crate::resources::{FilterMode, Resources, Texture2D};
 
 use super::pixels::blit;
@@ -118,7 +119,7 @@ impl AtlasBuilder {
         gl: &glow::Context,
         resources: &mut Resources,
         filter: FilterMode,
-    ) -> Result<Atlas, String> {
+    ) -> Result<Atlas, EngineError> {
         let height = self.packer.height().max(1);
         let mut buffer = RgbaImage::new(self.width, height);
         for (image, &(x, y, _, _)) in self.images.iter().zip(self.rects.iter()) {

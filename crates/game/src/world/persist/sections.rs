@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use notmacro_engine::persistence::{PersistenceError, SectionedSave, Snapshot};
+use notmacro_engine::persistence::{
+    ByteReader, ByteWriter, PersistenceError, SectionedSave, Snapshot,
+};
 use notmacro_engine::sim::Simulation;
 
 use super::super::map::{MAP_H, MAP_W};
@@ -13,7 +15,6 @@ use super::super::{
     AiManager, CommandInbox, Game, GameOutcome, PlayerCommand, ProductionOrder, Resources,
     UnitKind, AI_TEAM, TEAM_COUNT,
 };
-use super::codec::{put_bytes, put_i32, put_u32, put_u64, put_u8, u32_len, Reader};
 use super::entities::{decode_entities, rebuild_entities};
 use super::{FORMAT_MAGIC, FORMAT_VERSION};
 
@@ -32,65 +33,20 @@ const KEY_COMMANDS: u32 = 0x09;
 
 impl Snapshot for Game {
     fn snapshot(&self, out: &mut Vec<u8>) {
-        let mut save = SectionedSave::new(self.sim.seed, self.sim.tick);
-
-        let mut format = Vec::new();
-        format.extend_from_slice(&FORMAT_MAGIC);
-        format.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-        save.insert(KEY_FORMAT, format);
-
-        let mut sim = Vec::new();
-        self.sim.snapshot(&mut sim);
-        save.insert(KEY_SIM, sim);
-
-        let mut tiles = Vec::new();
-        put_u32(&mut tiles, u32_len(self.world.tiles.len()));
-        tiles.extend_from_slice(&self.world.tiles);
-        save.insert(KEY_TILES, tiles);
-
-        save.insert(KEY_ENTITIES, self.encode_entities());
-        save.insert(KEY_RESOURCES, self.encode_resources());
-        save.insert(KEY_QUEUES, self.encode_queues());
-
-        let mut outcome = Vec::new();
-        put_u8(&mut outcome, self.outcome.code());
-        save.insert(KEY_OUTCOME, outcome);
-
-        let mut ai = Vec::new();
-        self.ai.snapshot_state(&mut ai);
-        save.insert(KEY_AI, ai);
-
-        let mut fog = Vec::new();
-        put_u32(&mut fog, u32_len(self.world.explored.len()));
-        for explored in &self.world.explored {
-            put_u8(&mut fog, u8::from(*explored));
+        // `Snapshot` is infallible by contract. Encoding can only fail if a
+        // section exceeds the format's 32-bit length field, which cannot happen
+        // for an in-memory world; in that impossible case write nothing so the
+        // resulting container is rejected cleanly on restore.
+        if let Ok(bytes) = self.encode_snapshot() {
+            out.extend_from_slice(&bytes);
         }
-        save.insert(KEY_FOG, fog);
-
-        let mut commands = Vec::new();
-        put_u32(&mut commands, u32_len(self.input.log.len()));
-        for (tick, command) in &self.input.log {
-            put_u64(&mut commands, *tick);
-            put_bytes(&mut commands, &command.to_bytes());
-        }
-        put_u64(&mut commands, self.input.inbox.delay());
-        put_u64(&mut commands, self.input.inbox.next_sequence());
-        put_u32(&mut commands, u32_len(self.input.inbox.len()));
-        for (tick, sequence, command) in self.input.inbox.scheduled_entries() {
-            put_u64(&mut commands, tick);
-            put_u64(&mut commands, sequence);
-            put_bytes(&mut commands, &command.to_bytes());
-        }
-        save.insert(KEY_COMMANDS, commands);
-
-        out.extend_from_slice(&save.to_bytes());
     }
 
     fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
         let save = SectionedSave::from_bytes(bytes)?;
 
         // --- FORMAT ---------------------------------------------------------
-        let mut format = Reader::new(required(&save, KEY_FORMAT)?);
+        let mut format = ByteReader::new(required(&save, KEY_FORMAT)?);
         format.magic(FORMAT_MAGIC)?;
         let version = format.u16()?;
         if version != FORMAT_VERSION {
@@ -103,7 +59,7 @@ impl Snapshot for Game {
         sim.restore(required(&save, KEY_SIM)?)?;
 
         // --- TILES ----------------------------------------------------------
-        let mut tiles_reader = Reader::new(required(&save, KEY_TILES)?);
+        let mut tiles_reader = ByteReader::new(required(&save, KEY_TILES)?);
         let tile_len = tiles_reader.u32()? as usize;
         let tiles = tiles_reader.take(tile_len)?.to_vec();
         tiles_reader.finish()?;
@@ -118,12 +74,12 @@ impl Snapshot for Game {
         // --- RESOURCES / QUEUES / OUTCOME -----------------------------------
         let resources = decode_resources(required(&save, KEY_RESOURCES)?)?;
         let queues = decode_queues(required(&save, KEY_QUEUES)?)?;
-        let mut outcome_reader = Reader::new(required(&save, KEY_OUTCOME)?);
+        let mut outcome_reader = ByteReader::new(required(&save, KEY_OUTCOME)?);
         let outcome = match outcome_reader.u8()? {
             0 => GameOutcome::Ongoing,
             1 => GameOutcome::PlayerWon,
             2 => GameOutcome::PlayerLost,
-            _ => return Err(PersistenceError::Truncated),
+            tag => return Err(PersistenceError::InvalidTag { tag }),
         };
         outcome_reader.finish()?;
 
@@ -132,7 +88,7 @@ impl Snapshot for Game {
         ai.restore_state(required(&save, KEY_AI)?)?;
 
         // --- FOG ------------------------------------------------------------
-        let mut fog_reader = Reader::new(required(&save, KEY_FOG)?);
+        let mut fog_reader = ByteReader::new(required(&save, KEY_FOG)?);
         let fog_len = fog_reader.u32()? as usize;
         if fog_len != (MAP_W * MAP_H) as usize {
             return Err(PersistenceError::Truncated);
@@ -144,7 +100,7 @@ impl Snapshot for Game {
         fog_reader.finish()?;
 
         // --- COMMANDS -------------------------------------------------------
-        let mut commands = Reader::new(required(&save, KEY_COMMANDS)?);
+        let mut commands = ByteReader::new(required(&save, KEY_COMMANDS)?);
         let log_count = commands.u32()? as usize;
         if log_count > commands.remaining() / 12 {
             return Err(PersistenceError::Truncated);
@@ -208,37 +164,104 @@ impl Snapshot for Game {
 }
 
 impl Game {
+    /// Encodes the whole world into a sectioned container.
+    fn encode_snapshot(&self) -> Result<Vec<u8>, PersistenceError> {
+        let mut save = SectionedSave::new(self.sim.seed, self.sim.tick);
+
+        let mut format = Vec::new();
+        {
+            let mut writer = ByteWriter::new(&mut format);
+            writer.magic(FORMAT_MAGIC);
+            writer.u16(FORMAT_VERSION);
+        }
+        save.insert(KEY_FORMAT, format);
+
+        let mut sim = Vec::new();
+        self.sim.snapshot(&mut sim);
+        save.insert(KEY_SIM, sim);
+
+        let mut tiles = Vec::new();
+        {
+            let mut writer = ByteWriter::new(&mut tiles);
+            writer.len_u32(self.world.tiles.len())?;
+            writer.raw(&self.world.tiles);
+        }
+        save.insert(KEY_TILES, tiles);
+
+        save.insert(KEY_ENTITIES, self.encode_entities()?);
+        save.insert(KEY_RESOURCES, self.encode_resources());
+        save.insert(KEY_QUEUES, self.encode_queues()?);
+
+        let mut outcome = Vec::new();
+        ByteWriter::new(&mut outcome).u8(self.outcome.code());
+        save.insert(KEY_OUTCOME, outcome);
+
+        let mut ai = Vec::new();
+        self.ai.snapshot_state(&mut ai);
+        save.insert(KEY_AI, ai);
+
+        let mut fog = Vec::new();
+        {
+            let mut writer = ByteWriter::new(&mut fog);
+            writer.len_u32(self.world.explored.len())?;
+            for explored in &self.world.explored {
+                writer.u8(u8::from(*explored));
+            }
+        }
+        save.insert(KEY_FOG, fog);
+
+        let mut commands = Vec::new();
+        {
+            let mut writer = ByteWriter::new(&mut commands);
+            writer.len_u32(self.input.log.len())?;
+            for (tick, command) in &self.input.log {
+                writer.u64(*tick);
+                writer.bytes(&command.to_bytes())?;
+            }
+            writer.u64(self.input.inbox.delay());
+            writer.u64(self.input.inbox.next_sequence());
+            writer.len_u32(self.input.inbox.len())?;
+            for (tick, sequence, command) in self.input.inbox.scheduled_entries() {
+                writer.u64(tick);
+                writer.u64(sequence);
+                writer.bytes(&command.to_bytes())?;
+            }
+        }
+        save.insert(KEY_COMMANDS, commands);
+
+        save.to_bytes()
+    }
+
     fn encode_resources(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        put_u32(&mut out, TEAM_COUNT as u32);
+        let mut writer = ByteWriter::new(&mut out);
+        writer.u32(TEAM_COUNT as u32);
         for pool in &self.economy.resources {
-            put_i32(&mut out, pool.minerals);
+            writer.i32(pool.minerals);
         }
         out
     }
 
-    fn encode_queues(&self) -> Vec<u8> {
+    fn encode_queues(&self) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        put_u32(&mut out, TEAM_COUNT as u32);
+        let mut writer = ByteWriter::new(&mut out);
+        writer.u32(TEAM_COUNT as u32);
         for queue in &self.economy.queues {
-            put_u32(&mut out, u32_len(queue.len()));
+            writer.len_u32(queue.len())?;
             for order in queue {
-                put_u8(
-                    &mut out,
-                    match order.kind {
-                        UnitKind::Infantry => 0,
-                        UnitKind::Tank => 1,
-                    },
-                );
-                put_u32(&mut out, order.remaining);
+                writer.u8(match order.kind {
+                    UnitKind::Infantry => 0,
+                    UnitKind::Tank => 1,
+                });
+                writer.u32(order.remaining);
             }
         }
-        out
+        Ok(out)
     }
 }
 
 fn decode_resources(bytes: &[u8]) -> Result<[Resources; TEAM_COUNT], PersistenceError> {
-    let mut reader = Reader::new(bytes);
+    let mut reader = ByteReader::new(bytes);
     if reader.u32()? as usize != TEAM_COUNT {
         return Err(PersistenceError::Truncated);
     }
@@ -253,7 +276,7 @@ fn decode_resources(bytes: &[u8]) -> Result<[Resources; TEAM_COUNT], Persistence
 fn decode_queues(
     bytes: &[u8],
 ) -> Result<[VecDeque<ProductionOrder>; TEAM_COUNT], PersistenceError> {
-    let mut reader = Reader::new(bytes);
+    let mut reader = ByteReader::new(bytes);
     if reader.u32()? as usize != TEAM_COUNT {
         return Err(PersistenceError::Truncated);
     }
@@ -269,7 +292,7 @@ fn decode_queues(
             let kind = match reader.u8()? {
                 0 => UnitKind::Infantry,
                 1 => UnitKind::Tank,
-                _ => return Err(PersistenceError::Truncated),
+                tag => return Err(PersistenceError::InvalidTag { tag }),
             };
             queue.push_back(ProductionOrder {
                 kind,

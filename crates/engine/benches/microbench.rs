@@ -82,10 +82,10 @@ fn main() {
         save.insert(key, vec![key as u8; 256]);
     }
     bench("persist.sectioned_encode", 2_000, || {
-        black_box(save.to_bytes().len());
+        black_box(save.to_bytes().expect("encode").len());
     });
 
-    let encoded = save.to_bytes();
+    let encoded = save.to_bytes().expect("encode");
     bench("persist.sectioned_decode", 2_000, || {
         let decoded = SectionedSave::from_bytes(&encoded).expect("valid save");
         black_box(decoded.len());

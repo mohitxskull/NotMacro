@@ -13,7 +13,7 @@ fn sample() -> SectionedSave {
 #[test]
 fn round_trip() {
     let save = sample();
-    let bytes = save.to_bytes();
+    let bytes = save.to_bytes().expect("encode");
     assert_eq!(&bytes[..4], &SECTIONED_MAGIC);
     let decoded = SectionedSave::from_bytes(&bytes).expect("valid sectioned save");
     assert_eq!(decoded, save);
@@ -33,7 +33,7 @@ fn explicit_schema_round_trips_through_the_reader() {
     );
     assert_ne!(schema, Schema::CURRENT);
 
-    let bytes = save.to_bytes_with_schema(schema);
+    let bytes = save.to_bytes_with_schema(schema).expect("encode");
     let mut reader = SectionedReader::new(&bytes).expect("compatible schema header");
     assert_eq!(reader.schema(), schema);
     assert_eq!(reader.seed(), save.seed);
@@ -48,7 +48,7 @@ fn explicit_schema_round_trips_through_the_reader() {
     assert_eq!(decoded, save);
 
     // `to_bytes` stays pinned to the current tag.
-    let current_bytes = save.to_bytes();
+    let current_bytes = save.to_bytes().expect("encode");
     let current = SectionedReader::new(&current_bytes).expect("current schema header");
     assert_eq!(current.schema(), Schema::CURRENT);
 }
@@ -56,7 +56,8 @@ fn explicit_schema_round_trips_through_the_reader() {
 #[test]
 fn empty_save_round_trip() {
     let save = SectionedSave::new(7, 9);
-    let decoded = SectionedSave::from_bytes(&save.to_bytes()).expect("valid empty save");
+    let decoded =
+        SectionedSave::from_bytes(&save.to_bytes().expect("encode")).expect("valid empty save");
     assert_eq!(decoded, save);
     assert!(decoded.is_empty());
 }
@@ -111,7 +112,7 @@ fn section_index_survives_replace_and_remove() {
     assert_eq!(save.len(), 4);
 
     // The index is rebuilt on decode and agrees with the encoded sections.
-    let decoded = SectionedSave::from_bytes(&save.to_bytes()).expect("valid save");
+    let decoded = SectionedSave::from_bytes(&save.to_bytes().expect("encode")).expect("valid save");
     assert_eq!(decoded, save);
     for key in [50u32, 10, 20, 40] {
         assert_eq!(decoded.get(key), save.get(key));
@@ -134,7 +135,7 @@ fn equality_tracks_contents_not_the_cached_index() {
     assert_eq!(a, b);
 
     // Decoding rebuilds the index from scratch; equality is unaffected.
-    let decoded = SectionedSave::from_bytes(&a.to_bytes()).expect("valid save");
+    let decoded = SectionedSave::from_bytes(&a.to_bytes().expect("encode")).expect("valid save");
     assert_eq!(decoded, a);
 
     // A different payload is still observable.
@@ -146,7 +147,7 @@ fn equality_tracks_contents_not_the_cached_index() {
 fn duplicate_keys_decode_last_one_wins() {
     let mut save = SectionedSave::new(1, 2);
     save.insert(7, vec![1]);
-    let mut bytes = save.to_bytes();
+    let mut bytes = save.to_bytes().expect("encode");
     // Append a second section with the same key. The section count is the u32
     // after magic(4) + version(2) + seed(8) + tick(8) + schema(4 + 2).
     let count = u32::from_le_bytes(bytes[28..32].try_into().unwrap());
@@ -165,7 +166,7 @@ fn unknown_keys_are_kept_and_can_be_ignored() {
     let mut save = sample();
     save.insert(999, vec![9, 9]);
 
-    let decoded = SectionedSave::from_bytes(&save.to_bytes()).expect("valid save");
+    let decoded = SectionedSave::from_bytes(&save.to_bytes().expect("encode")).expect("valid save");
     assert_eq!(decoded.get(999), Some(&[9u8, 9][..]));
 
     let mut handled = Vec::new();
@@ -187,7 +188,7 @@ fn unknown_keys_are_kept_and_can_be_ignored() {
 #[test]
 fn corrupt_section_is_skipped_by_restore_known() {
     let save = sample();
-    let decoded = SectionedSave::from_bytes(&save.to_bytes()).expect("valid save");
+    let decoded = SectionedSave::from_bytes(&save.to_bytes().expect("encode")).expect("valid save");
 
     let mut restored = Vec::new();
     let errors = decoded.restore_known(|key, payload| {
@@ -205,7 +206,7 @@ fn corrupt_section_is_skipped_by_restore_known() {
 #[test]
 fn load_tolerant_reports_truncated_section() {
     let save = sample();
-    let mut bytes = save.to_bytes();
+    let mut bytes = save.to_bytes().expect("encode");
     // Cut into the last section's (empty) payload: its length prefix says
     // the section ends past the input.
     let last_len_at = bytes.len() - 4;
@@ -234,7 +235,7 @@ fn load_tolerant_keeps_existing_sections() {
 
     let source = sample();
     target
-        .load_tolerant(&source.to_bytes(), |_, _| {})
+        .load_tolerant(&source.to_bytes().expect("encode"), |_, _| {})
         .expect("valid save");
 
     assert_eq!(target.get(10), Some(&[1u8, 2, 3][..]), "same key replaced");
@@ -245,7 +246,7 @@ fn load_tolerant_keeps_existing_sections() {
 
 #[test]
 fn rejects_bad_magic() {
-    let mut bytes = sample().to_bytes();
+    let mut bytes = sample().to_bytes().expect("encode");
     bytes[0] = b'X';
     assert!(matches!(
         SectionedSave::from_bytes(&bytes),
@@ -255,7 +256,7 @@ fn rejects_bad_magic() {
 
 #[test]
 fn rejects_bad_version() {
-    let mut bytes = sample().to_bytes();
+    let mut bytes = sample().to_bytes().expect("encode");
     bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
     assert_eq!(
         SectionedSave::from_bytes(&bytes),
@@ -265,7 +266,7 @@ fn rejects_bad_version() {
 
 #[test]
 fn rejects_bad_schema() {
-    let mut bytes = sample().to_bytes();
+    let mut bytes = sample().to_bytes().expect("encode");
     // magic(4) + version(2) + seed(8) + tick(8) = 22 -> schema id, then version.
     bytes[26..28].copy_from_slice(&99u16.to_le_bytes());
     assert_eq!(
@@ -273,7 +274,7 @@ fn rejects_bad_schema() {
         Err(PersistenceError::UnsupportedSchema { id: 1, version: 99 })
     );
 
-    let mut bytes = sample().to_bytes();
+    let mut bytes = sample().to_bytes().expect("encode");
     bytes[22..26].copy_from_slice(&1234u32.to_le_bytes());
     assert_eq!(
         SectionedSave::from_bytes(&bytes),
@@ -286,7 +287,7 @@ fn rejects_bad_schema() {
 
 #[test]
 fn rejects_truncated_bytes() {
-    let bytes = sample().to_bytes();
+    let bytes = sample().to_bytes().expect("encode");
     for len in 0..bytes.len() {
         assert!(
             SectionedSave::from_bytes(&bytes[..len]).is_err(),
@@ -297,7 +298,7 @@ fn rejects_truncated_bytes() {
 
 #[test]
 fn rejects_trailing_bytes() {
-    let mut bytes = sample().to_bytes();
+    let mut bytes = sample().to_bytes().expect("encode");
     bytes.push(0);
     assert_eq!(
         SectionedSave::from_bytes(&bytes),
@@ -364,12 +365,15 @@ fn mutate_bytes(base: &[u8], rng: &mut u64) -> Vec<u8> {
 
 #[test]
 fn mutated_sectioned_bytes_never_panic_and_decoded_values_reencode() {
-    let base = sample().to_bytes();
+    let base = sample().to_bytes().expect("encode");
     let mut rng = 0x2468_ACE0_1357_9BDF;
     for _ in 0..1000 {
         let bytes = mutate_bytes(&base, &mut rng);
         if let Ok(value) = SectionedSave::from_bytes(&bytes) {
-            assert_eq!(SectionedSave::from_bytes(&value.to_bytes()), Ok(value));
+            assert_eq!(
+                SectionedSave::from_bytes(&value.to_bytes().expect("encode")),
+                Ok(value)
+            );
         }
     }
 }

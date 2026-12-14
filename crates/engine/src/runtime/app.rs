@@ -1,6 +1,5 @@
 //! The event-loop driver: redraws, frame callbacks and teardown.
 
-use std::error::Error;
 use std::time::Instant;
 
 use glow::HasContext;
@@ -11,11 +10,12 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 
 use super::Engine;
+use crate::error::EngineError;
 
 impl Engine {
     /// Owns the winit event loop and invokes `f(&mut engine)` once per frame
     /// (after clearing, before swapping buffers).
-    pub fn run<F: FnMut(&mut Engine)>(self, mut f: F) -> Result<(), Box<dyn Error>> {
+    pub fn run<F: FnMut(&mut Engine)>(self, mut f: F) -> Result<(), EngineError> {
         self.run_with(|_engine| (), move |engine, _state| f(engine))
     }
 
@@ -26,7 +26,7 @@ impl Engine {
     /// been made current, so it is the correct place to create GPU resources
     /// (renderer, procedural atlas, ...). `frame` is called every frame with the
     /// same state value.
-    pub fn run_with<S, G, F>(self, setup: G, frame: F) -> Result<(), Box<dyn Error>>
+    pub fn run_with<S, G, F>(self, setup: G, frame: F) -> Result<(), EngineError>
     where
         G: FnOnce(&mut Engine) -> S,
         F: FnMut(&mut Engine, &mut S),
@@ -46,7 +46,7 @@ impl Engine {
         setup: G,
         frame: F,
         teardown: T,
-    ) -> Result<(), Box<dyn Error>>
+    ) -> Result<(), EngineError>
     where
         G: FnOnce(&mut Engine) -> S,
         F: FnMut(&mut Engine, &mut S),
@@ -55,7 +55,7 @@ impl Engine {
         let event_loop = self
             .event_loop
             .take()
-            .ok_or("the event loop has already been consumed")?;
+            .ok_or_else(|| EngineError::message("the event loop has already been consumed"))?;
         let mut app = App {
             engine: self,
             setup: Some(setup),

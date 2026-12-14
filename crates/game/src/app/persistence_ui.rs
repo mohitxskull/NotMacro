@@ -25,7 +25,14 @@ pub(super) fn handle_hotkeys(state: &mut AppState, input: &FrameInput) {
 /// Writes a save file for the current game (`F5`).
 fn save_game(state: &AppState) {
     let save = SaveFile::from_snapshot(state.game.sim().seed, state.game.sim().tick, &state.game);
-    if let Err(error) = std::fs::write(SAVE_PATH, save.to_bytes()) {
+    let bytes = match save.to_bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("could not encode {SAVE_PATH}: {error}");
+            return;
+        }
+    };
+    if let Err(error) = std::fs::write(SAVE_PATH, bytes) {
         eprintln!("could not write {SAVE_PATH}: {error}");
     }
 }
@@ -48,7 +55,7 @@ fn load_game(state: &mut AppState) {
     };
     // Restore straight into an empty world: a full `Game::new` would build the
     // map, armies, path graph and fog only to overwrite all of it.
-    let game = match Game::from_snapshot(save.seed, &save.payload) {
+    let game = match Game::from_snapshot(save.seed(), save.payload()) {
         Ok(game) => game,
         Err(error) => {
             eprintln!("could not restore {SAVE_PATH}: {error}");
@@ -92,7 +99,14 @@ fn export_replay(state: &AppState) {
     let Some(replay) = replay else {
         return;
     };
-    if let Err(error) = std::fs::write(REPLAY_PATH, replay.to_bytes()) {
+    let bytes = match replay.to_bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("could not encode {REPLAY_PATH}: {error}");
+            return;
+        }
+    };
+    if let Err(error) = std::fs::write(REPLAY_PATH, bytes) {
         eprintln!("could not write {REPLAY_PATH}: {error}");
     }
 }

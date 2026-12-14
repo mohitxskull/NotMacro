@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::persistence::codec;
+use crate::persistence::codec::ByteWriter;
 use crate::persistence::PersistenceError;
 
 use super::reader::SectionedReader;
@@ -106,7 +106,7 @@ impl SectionedSave {
     /// `Schema::CURRENT`; use that method when writing data for a different
     /// (but compatible) schema so the reader sees the tag the payloads
     /// actually follow.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, PersistenceError> {
         self.to_bytes_with_schema(Schema::CURRENT)
     }
 
@@ -133,23 +133,21 @@ impl SectionedSave {
     ///   payload      [u8; len]
     /// ... repeated section_count times ...
     /// ```
-    pub fn to_bytes_with_schema(&self, schema: Schema) -> Vec<u8> {
+    pub fn to_bytes_with_schema(&self, schema: Schema) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        codec::put_magic(&mut out, SECTIONED_MAGIC);
-        codec::put_u16(&mut out, SECTIONED_VERSION);
-        codec::put_u64(&mut out, self.seed);
-        codec::put_u64(&mut out, self.tick);
-        codec::put_u32(&mut out, schema.id);
-        codec::put_u16(&mut out, schema.version);
-        codec::put_u32(
-            &mut out,
-            u32::try_from(self.sections.len()).expect("too many save sections"),
-        );
+        let mut writer = ByteWriter::new(&mut out);
+        writer.magic(SECTIONED_MAGIC);
+        writer.u16(SECTIONED_VERSION);
+        writer.u64(self.seed);
+        writer.u64(self.tick);
+        writer.u32(schema.id);
+        writer.u16(schema.version);
+        writer.len_u32(self.sections.len())?;
         for section in &self.sections {
-            codec::put_u32(&mut out, section.key);
-            codec::put_bytes(&mut out, &section.payload);
+            writer.u32(section.key);
+            writer.bytes(&section.payload)?;
         }
-        out
+        Ok(out)
     }
 
     /// Decodes a save, rejecting bad magic, unknown versions, incompatible

@@ -45,7 +45,6 @@
 //! the `hecs` allocator (despawn/respawn LIFO) until the generation bits
 //! matched, which depended on allocator internals.
 
-mod codec;
 mod entities;
 mod sections;
 
