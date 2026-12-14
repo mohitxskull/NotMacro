@@ -37,6 +37,7 @@
 
 mod batch;
 mod camera;
+mod lighting;
 mod post;
 mod shader;
 mod texture_array;
@@ -46,7 +47,16 @@ mod tests;
 
 pub use batch::{ArrayBinding, ArraySlice, Batch, DrawCommand};
 pub use camera::{Camera2D, MAX_LOD};
-pub use post::{PostEffect, PostProcess, POST_FRAGMENT_SHADER_SRC, POST_VERTEX_SHADER_SRC};
+pub use lighting::{
+    attenuation, clamp_ambient, light_contribution, sample_lights, LightMap, PointLight,
+    APPLY_FRAGMENT_SHADER_SRC, APPLY_VERTEX_SHADER_SRC, LIGHT_FRAGMENT_SHADER_SRC,
+    LIGHT_VERTEX_SHADER_SRC, MAX_LIGHT,
+};
+pub use post::{
+    bright_pass, grade_color, luminance, tone_map, vignette_factor, PostEffect, PostProcess,
+    PostSettings, BLOOM_LEVELS, BLUR_FRAGMENT_SHADER_SRC, BRIGHT_PASS_FRAGMENT_SHADER_SRC,
+    COMPOSITE_FRAGMENT_SHADER_SRC, POST_VERTEX_SHADER_SRC,
+};
 pub use shader::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
 // GPU-only handle with no game consumer yet; see the module docs for why it is
 // hidden rather than advertised as public API.

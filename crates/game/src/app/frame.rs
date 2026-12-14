@@ -119,10 +119,23 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     //     elapsed tick), never the wall clock, so replays look identical.
     state.presentation.sync(state.game.sim().tick);
 
+    // 5c. Presentation events are drained once and shared by particles and
+    //     audio below. Particles are cosmetic: they use the frame delta and a
+    //     presentation RNG, never the simulation clock or RNG.
+    let events = state.game.drain_events();
+    let build_events = state.game.drain_build_events();
+    if state.particles_enabled {
+        render::spawn_event_particles(&mut state.particles, &events);
+        render::spawn_build_particles(&mut state.particles, &build_events);
+    }
+    state.particles.update(dtf);
+
     // 6. Camera pan / zoom (world interaction is disabled off-screen).
     if state.screen.is_playing() {
-        input::update_camera(state, &input, wheel, dtf);
+        input::update_camera(state, &input, wheel, dtf, Vec2::new(w, h));
     } else {
+        // Keep the smoothing target with the camera so resuming does not jump.
+        state.camera_target = state.camera.position;
         state.renderer.set_camera(state.camera);
     }
 
@@ -144,8 +157,20 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
             push_command(state, PlayerCommand::Stop);
         }
     }
+    if input::just_pressed(&input, &state.prev_keys, KeyCode::F2) {
+        state.particles_enabled = !state.particles_enabled;
+        if !state.particles_enabled {
+            state.particles.clear();
+        }
+    }
     if input::just_pressed(&input, &state.prev_keys, KeyCode::F3) {
         state.debug_overlay = !state.debug_overlay;
+    }
+    if input::just_pressed(&input, &state.prev_keys, KeyCode::F4) {
+        state.lighting.set_enabled(!state.lighting.is_enabled());
+    }
+    if input::just_pressed(&input, &state.prev_keys, KeyCode::KeyI) {
+        state.camera.integer_scaling = !state.camera.integer_scaling;
     }
     if matches!(state.screen, Screen::GameOver(_))
         && input::just_pressed(&input, &state.prev_keys, KeyCode::KeyR)
@@ -171,8 +196,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
             w,
             h,
         );
-        render::draw_buildings(&state.game, &mut state.renderer, &state.camera);
-        render::draw_units(
+        render::draw_entities(
             &state.game,
             &mut state.renderer,
             &state.assets,
@@ -180,12 +204,63 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
             &state.presentation,
         );
         render::draw_projectiles(&state.game, &mut state.renderer);
+        if state.particles_enabled {
+            render::draw_particles(&state.particles, &mut state.renderer);
+        }
         if let Some(start) = state.drag_start {
             render::draw_selection_box(&mut state.renderer, start, cursor_world);
         }
     }
 
-    // 10. Screen UI.
+    // 10. Resolve the world through the light map and the post chain. The
+    //     off-screen targets track the window size.
+    let gl = &engine.context.gl;
+    let pixel_w = size.width.max(1);
+    let pixel_h = size.height.max(1);
+    if state.post.size() != (pixel_w, pixel_h) {
+        state
+            .post
+            .resize(gl, &mut state.resources, pixel_w, pixel_h);
+    }
+    if state.lighting.size() != (pixel_w, pixel_h) {
+        state
+            .lighting
+            .resize(gl, &mut state.resources, pixel_w, pixel_h);
+    }
+    state.post.begin(gl);
+    // Only the world is in the queue at this point: draw it into the scene
+    // target, then multiply in the light map before compositing.
+    state.renderer.flush(gl, &state.resources);
+    if state.lighting.is_enabled() {
+        // Demo policy lives in the game crate; the engine only accumulates.
+        let (lights, ambient) = render::demo_lights(&state.game);
+        let view_proj = state.camera.view_projection(w, h);
+        state.lighting.set_ambient(ambient);
+        state.lighting.clear(gl);
+        for light in lights {
+            state
+                .lighting
+                .add_light(gl, &state.resources, &view_proj, light);
+        }
+    }
+    match state.post.texture(&state.resources) {
+        Some(scene) => match state.lighting.apply(gl, &state.resources, scene) {
+            Some(lit) => {
+                state
+                    .post
+                    .end_and_apply_texture(gl, &state.resources, lit, pixel_w, pixel_h)
+            }
+            None => state
+                .post
+                .end_and_apply(gl, &state.resources, pixel_w, pixel_h),
+        },
+        None => state
+            .post
+            .end_and_apply(gl, &state.resources, pixel_w, pixel_h),
+    }
+
+    // 11. Screen UI, drawn over the resolved frame so lighting and the post
+    //     chain never darken or distort text.
     match state.screen {
         Screen::Menu => screens::draw_menu(engine, state, w, h, mouse, clicked),
         Screen::Playing | Screen::Replay => {
@@ -231,30 +306,17 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
             screens::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
         }
     }
-
-    // 11. Resolve the frame through the post-processing pass, then flush
-    //     deferred deletions. The off-screen target tracks the window size.
     let gl = &engine.context.gl;
-    let pixel_w = size.width.max(1);
-    let pixel_h = size.height.max(1);
-    if state.post.size() != (pixel_w, pixel_h) {
-        state
-            .post
-            .resize(gl, &mut state.resources, pixel_w, pixel_h);
-    }
-    state.post.begin(gl);
     state.renderer.flush(gl, &state.resources);
-    state
-        .post
-        .end_and_apply(gl, &state.resources, pixel_w, pixel_h);
     state.resources.flush_deletions(gl);
 
     // 12. Game events -> procedural SFX (positions converted to world pixels).
-    for event in state.game.drain_events() {
+    //     The queues were drained in 5c so particles could use them too.
+    for event in events {
         let (id, x, y) = event_sfx(&event);
         state.audio.play_sfx(id, x * TILE, y * TILE);
     }
-    for event in state.game.drain_build_events() {
+    for event in build_events {
         match event {
             BuildEvent::UnitProduced { x, y, .. } => {
                 state.audio.play_sfx(sfx::BLIP, x * TILE, y * TILE);

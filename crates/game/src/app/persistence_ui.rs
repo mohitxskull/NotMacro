@@ -79,6 +79,7 @@ fn load_game(state: &mut AppState) {
     state.playback = None;
     state.screen = Screen::Playing;
     state.camera = Camera2D::new(CAMERA_START, 1.0);
+    state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
     state.prev_right = false;

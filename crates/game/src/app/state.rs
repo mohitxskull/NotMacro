@@ -4,8 +4,9 @@ use std::time::Instant;
 
 use notmacro_engine::audio::Audio;
 use notmacro_engine::glam::Vec2;
+use notmacro_engine::particles::Particles;
 use notmacro_engine::persistence::{Replay, ReplayPlayer, ReplayRecorder};
-use notmacro_engine::renderer::{Camera2D, PostProcess, Renderer};
+use notmacro_engine::renderer::{Camera2D, LightMap, PostProcess, Renderer};
 use notmacro_engine::resources::Resources;
 use notmacro_engine::Engine;
 use notmacro_game::world::UnitKind;
@@ -27,6 +28,13 @@ pub(super) const CAMERA_START: Vec2 = Vec2::new(128.0 * TILE, 128.0 * TILE);
 pub(super) const SAVE_PATH: &str = "notmacro.sav";
 /// Replay file written by `F6`, in the working directory.
 pub(super) const REPLAY_PATH: &str = "notmacro.replay";
+/// Fixed capacity of the presentation particle pool.
+pub(super) const PARTICLE_CAPACITY: usize = 2048;
+/// Presentation-only seed for particle variance.
+///
+/// Deliberately unrelated to the simulation seed: particles must never draw
+/// from (or perturb) the simulation RNG.
+pub(super) const PARTICLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Everything created on the GL thread inside `run_with`'s setup closure.
 pub(crate) struct AppState {
@@ -36,6 +44,9 @@ pub(crate) struct AppState {
     pub(super) game: Game,
     pub(super) audio: Audio,
     pub(super) camera: Camera2D,
+    /// Smoothing destination of the camera in world pixels: pan moves this and
+    /// the camera eases toward it. Render-only, never part of the simulation.
+    pub(super) camera_target: Vec2,
     pub(super) screen: Screen,
     pub(super) last_frame: Instant,
     pub(super) prev_left: bool,
@@ -47,9 +58,17 @@ pub(crate) struct AppState {
     pub(super) fps_frames: u32,
     /// Full-screen post-processing pass (subtle vignette over the scene).
     pub(super) post: PostProcess,
+    /// Presentation-only 2D light map applied to the world before the post
+    /// composite. Never touches the simulation.
+    pub(super) lighting: LightMap,
     /// Deterministic, tick-driven presentation animation (selection pulse,
     /// movement bob). Never feeds back into the simulation.
     pub(super) presentation: Presentation,
+    /// Pooled, presentation-only particle effects. Never part of the
+    /// simulation or its checksum.
+    pub(super) particles: Particles,
+    /// Whether particle effects are enabled (toggled with `F2`).
+    pub(super) particles_enabled: bool,
     /// Whether the `F3` debug overlay (per-system profile) is shown.
     pub(super) debug_overlay: bool,
     /// Formatted HUD strings, rebuilt only when their inputs change.
@@ -73,10 +92,12 @@ impl AppState {
         let Self {
             renderer,
             post,
+            lighting,
             mut resources,
             ..
         } = self;
         post.destroy(gl, &mut resources);
+        lighting.destroy(gl, &mut resources);
         let renderer_teardown = renderer.destroy(gl, &mut resources);
         let resources_teardown = resources.destroy_all(gl);
         // Keep both `#[must_use]` tokens alive until the context is gone.
@@ -89,6 +110,7 @@ pub(super) fn restart(state: &mut AppState) {
     state.game = Game::new(SEED);
     state.screen = Screen::Playing;
     state.camera = Camera2D::new(CAMERA_START, 1.0);
+    state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
     state.prev_right = false;
@@ -125,6 +147,7 @@ pub(super) fn start_replay(state: &mut AppState) {
     state.playback = Some(ReplayPlayer::new(replay));
     state.screen = Screen::Replay;
     state.camera = Camera2D::new(CAMERA_START, 1.0);
+    state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
     state.prev_right = false;

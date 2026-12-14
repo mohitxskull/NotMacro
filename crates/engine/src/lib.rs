@@ -3,6 +3,7 @@ pub mod audio;
 pub mod context;
 pub mod ecs;
 pub mod jobs;
+pub mod particles;
 pub mod persistence;
 pub mod procedural;
 pub mod profiler;

@@ -32,6 +32,11 @@ impl Default for Camera2D {
 }
 
 impl Camera2D {
+    /// Smallest zoom the camera accepts, in pixels per world unit.
+    pub const MIN_ZOOM: f32 = 0.25;
+    /// Largest zoom the camera accepts, in pixels per world unit.
+    pub const MAX_ZOOM: f32 = 4.0;
+
     /// Create a camera centred at `position`.
     pub fn new(position: Vec2, zoom: f32) -> Self {
         Self {
@@ -135,5 +140,150 @@ impl Camera2D {
             screen_width * 0.5 + (cos * dx - sin * dy) * z,
             screen_height * 0.5 + (sin * dx + cos * dy) * z,
         )
+    }
+
+    /// Zoom by `factor` about a screen-space cursor, keeping the world point
+    /// under the cursor fixed.
+    ///
+    /// `factor > 1` zooms in and `factor < 1` zooms out. The resulting zoom is
+    /// clamped to [`Camera2D::MIN_ZOOM`]..=[`Camera2D::MAX_ZOOM`]; non-finite or
+    /// non-positive factors are ignored. `cursor_screen` and `screen_size` are
+    /// in pixels, Y-down, with the origin at the top-left.
+    pub fn zoom_at(&mut self, factor: f32, cursor_screen: Vec2, screen_size: Vec2) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let before = self.screen_to_world(
+            cursor_screen.x,
+            cursor_screen.y,
+            screen_size.x,
+            screen_size.y,
+        );
+        let old_zoom = self.effective_zoom();
+        self.zoom = (self.zoom * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        let new_zoom = self.effective_zoom();
+        if new_zoom == old_zoom {
+            return;
+        }
+        // `screen_to_world` is `centre + R(offset) / zoom`, so moving the
+        // centre back by the old world offset scaled to the new zoom keeps the
+        // point under the cursor fixed.
+        let offset = cursor_screen - screen_size * 0.5;
+        let (sin, cos) = self.rotation.sin_cos();
+        let rotated = Vec2::new(
+            cos * offset.x + sin * offset.y,
+            -sin * offset.x + cos * offset.y,
+        );
+        self.position = before - rotated / new_zoom;
+    }
+
+    /// Ease the camera toward `target` with exponential smoothing.
+    ///
+    /// Each step covers `1 - exp(-rate * dt)` of the remaining distance, so the
+    /// motion is frame-rate independent, strictly monotonic toward the target
+    /// and never overshoots. Non-positive or non-finite `dt`/`rate` leave the
+    /// camera unchanged.
+    pub fn smooth_toward(&mut self, target: Vec2, dt: f32, rate: f32) {
+        if dt <= 0.0 || rate <= 0.0 || !dt.is_finite() || !rate.is_finite() {
+            return;
+        }
+        if !target.is_finite() {
+            return;
+        }
+        let alpha = 1.0 - (-rate * dt).exp();
+        self.position += (target - self.position) * alpha;
+    }
+
+    /// Clamp the camera centre into the world rectangle `[min, max]`.
+    pub fn clamp_position(&mut self, min: Vec2, max: Vec2) {
+        self.position = self.position.clamp(min, max);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_close(actual: Vec2, expected: Vec2) {
+        assert!(
+            (actual - expected).length() < 1.0e-3,
+            "{actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn zoom_at_keeps_the_world_point_under_the_cursor() {
+        let screen = Vec2::new(1280.0, 720.0);
+        let cursor = Vec2::new(300.0, 500.0);
+        let mut camera = Camera2D::new(Vec2::new(400.0, 250.0), 1.5);
+        camera.rotation = 0.4;
+
+        let before = camera.screen_to_world(cursor.x, cursor.y, screen.x, screen.y);
+        camera.zoom_at(1.7, cursor, screen);
+        assert_close(
+            camera.screen_to_world(cursor.x, cursor.y, screen.x, screen.y),
+            before,
+        );
+
+        camera.zoom_at(1.0 / 1.7, cursor, screen);
+        assert_close(
+            camera.screen_to_world(cursor.x, cursor.y, screen.x, screen.y),
+            before,
+        );
+    }
+
+    #[test]
+    fn zoom_at_clamps_to_the_zoom_range() {
+        let screen = Vec2::new(800.0, 600.0);
+        let cursor = Vec2::new(200.0, 150.0);
+        let mut camera = Camera2D::new(Vec2::ZERO, 1.0);
+
+        camera.zoom_at(100.0, cursor, screen);
+        assert_eq!(camera.zoom, Camera2D::MAX_ZOOM);
+
+        camera.zoom_at(1.0e-6, cursor, screen);
+        assert_eq!(camera.zoom, Camera2D::MIN_ZOOM);
+    }
+
+    #[test]
+    fn zoom_at_ignores_invalid_factors() {
+        let screen = Vec2::new(800.0, 600.0);
+        let mut camera = Camera2D::new(Vec2::ZERO, 1.0);
+        camera.zoom_at(0.0, Vec2::ZERO, screen);
+        camera.zoom_at(-2.0, Vec2::ZERO, screen);
+        camera.zoom_at(f32::NAN, Vec2::ZERO, screen);
+        assert_eq!(camera.zoom, 1.0);
+        assert_eq!(camera.position, Vec2::ZERO);
+    }
+
+    #[test]
+    fn smooth_toward_converges_monotonically_without_overshoot() {
+        let mut camera = Camera2D::new(Vec2::new(0.0, 100.0), 1.0);
+        let target = Vec2::new(100.0, -100.0);
+        let mut previous = camera.position;
+        for _ in 0..240 {
+            camera.smooth_toward(target, 1.0 / 60.0, 8.0);
+            assert!(camera.position.x >= previous.x && camera.position.x <= target.x);
+            assert!(camera.position.y <= previous.y && camera.position.y >= target.y);
+            previous = camera.position;
+        }
+        assert!((camera.position - target).length() < 0.01);
+    }
+
+    #[test]
+    fn smooth_toward_needs_positive_time_and_rate() {
+        let start = Vec2::new(5.0, 5.0);
+        let mut camera = Camera2D::new(start, 1.0);
+        camera.smooth_toward(Vec2::new(50.0, 50.0), 0.0, 8.0);
+        assert_eq!(camera.position, start);
+        camera.smooth_toward(Vec2::new(50.0, 50.0), 1.0 / 60.0, 0.0);
+        assert_eq!(camera.position, start);
+    }
+
+    #[test]
+    fn clamp_position_stays_inside_the_bounds() {
+        let mut camera = Camera2D::new(Vec2::new(-50.0, 500.0), 1.0);
+        camera.clamp_position(Vec2::ZERO, Vec2::new(100.0, 100.0));
+        assert_eq!(camera.position, Vec2::new(0.0, 100.0));
     }
 }

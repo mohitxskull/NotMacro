@@ -8,7 +8,7 @@ use notmacro_engine::ecs::EntityHandle as Entity;
 use notmacro_engine::ecs::{Health, Position};
 
 use super::buildings::{Building, BuildingKind};
-use super::{Game, Projectile, Selected, Team, UnitKind};
+use super::{Game, Projectile, Selected, StableId, Team, UnitKind};
 
 /// Render-facing appearance of one unit. The `f32` fields are interpolation
 /// hints only; they must never be fed back into simulation math.
@@ -21,6 +21,8 @@ pub struct SpriteView {
     /// Health fraction in `0.0..=1.0`.
     pub health: f32,
     pub selected: bool,
+    /// Stable entity id, used only as a deterministic draw tie-break.
+    pub id: u64,
 }
 
 /// Render-facing appearance of one building.
@@ -32,6 +34,8 @@ pub struct BuildingView {
     pub team: u8,
     /// Health fraction in `0.0..=1.0`.
     pub health: f32,
+    /// Stable entity id, used only as a deterministic draw tie-break.
+    pub id: u64,
 }
 
 /// Render-facing appearance of one in-flight projectile.
@@ -77,9 +81,17 @@ impl ViewCache {
         self.sprites.clear();
         let mut sprites: Vec<(u64, SpriteView)> = game
             .ecs
-            .query::<(Entity, &Position, &Team, &UnitKind, &Health, &Selected)>()
+            .query::<(
+                Entity,
+                &StableId,
+                &Position,
+                &Team,
+                &UnitKind,
+                &Health,
+                &Selected,
+            )>()
             .iter()
-            .map(|(entity, pos, team, kind, health, selected)| {
+            .map(|(entity, stable, pos, team, kind, health, selected)| {
                 (
                     entity.to_bits().get(),
                     SpriteView {
@@ -89,6 +101,7 @@ impl ViewCache {
                         team: team.0,
                         health: health_fraction(health),
                         selected: selected.0,
+                        id: stable.get(),
                     },
                 )
             })
@@ -100,9 +113,9 @@ impl ViewCache {
         self.buildings.clear();
         let mut buildings: Vec<(u64, BuildingView)> = game
             .ecs
-            .query::<(Entity, &Position, &Team, &Building, &Health)>()
+            .query::<(Entity, &StableId, &Position, &Team, &Building, &Health)>()
             .iter()
-            .map(|(entity, pos, team, building, health)| {
+            .map(|(entity, stable, pos, team, building, health)| {
                 (
                     entity.to_bits().get(),
                     BuildingView {
@@ -111,6 +124,7 @@ impl ViewCache {
                         kind: building.kind,
                         team: team.0,
                         health: health_fraction(health),
+                        id: stable.get(),
                     },
                 )
             })
@@ -205,9 +219,17 @@ mod tests {
 
         let mut expected_sprites: Vec<(u64, SpriteView)> = game
             .ecs
-            .query::<(Entity, &Position, &Team, &UnitKind, &Health, &Selected)>()
+            .query::<(
+                Entity,
+                &StableId,
+                &Position,
+                &Team,
+                &UnitKind,
+                &Health,
+                &Selected,
+            )>()
             .iter()
-            .map(|(entity, pos, team, kind, health, selected)| {
+            .map(|(entity, stable, pos, team, kind, health, selected)| {
                 (
                     entity.to_bits().get(),
                     SpriteView {
@@ -217,6 +239,7 @@ mod tests {
                         team: team.0,
                         health: health_fraction(health),
                         selected: selected.0,
+                        id: stable.get(),
                     },
                 )
             })
@@ -232,9 +255,9 @@ mod tests {
 
         let mut expected_buildings: Vec<(u64, BuildingView)> = game
             .ecs
-            .query::<(Entity, &Position, &Team, &Building, &Health)>()
+            .query::<(Entity, &StableId, &Position, &Team, &Building, &Health)>()
             .iter()
-            .map(|(entity, pos, team, building, health)| {
+            .map(|(entity, stable, pos, team, building, health)| {
                 (
                     entity.to_bits().get(),
                     BuildingView {
@@ -243,6 +266,7 @@ mod tests {
                         kind: building.kind,
                         team: team.0,
                         health: health_fraction(health),
+                        id: stable.get(),
                     },
                 )
             })

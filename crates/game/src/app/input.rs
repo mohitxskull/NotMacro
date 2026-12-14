@@ -102,18 +102,47 @@ pub(super) fn world_to_tile(p: Vec2) -> (i32, i32) {
     ((p.x / TILE).floor() as i32, (p.y / TILE).floor() as i32)
 }
 
+/// How quickly the camera catches up with its target, in `1/second`.
+const CAMERA_SMOOTH_RATE: f32 = 12.0;
+
+/// World-space extent of the map in pixels.
+fn map_max() -> Vec2 {
+    Vec2::new(MAP_W as f32 * TILE, MAP_H as f32 * TILE)
+}
+
+/// Clamps a world-space point to the map rectangle.
+fn clamp_to_map(position: Vec2) -> Vec2 {
+    position.clamp(Vec2::ZERO, map_max())
+}
+
 /// Pans and zooms the camera from this frame's input, clamps it to the map and
 /// hands it to the renderer.
-pub(super) fn update_camera(state: &mut AppState, input: &FrameInput, wheel: f32, dtf: f32) {
-    if input.pan != Vec2::ZERO {
-        state.camera.position += input.pan.normalize() * 600.0 * dtf / state.camera.zoom;
-    }
+///
+/// Pan moves a smoothing target; the camera eases toward it. Zoom is anchored
+/// at the mouse cursor, so the world point under the pointer stays put.
+pub(super) fn update_camera(
+    state: &mut AppState,
+    input: &FrameInput,
+    wheel: f32,
+    dtf: f32,
+    screen: Vec2,
+) {
     let zoom_dir = input.zoom_dir + wheel;
     if zoom_dir != 0.0 {
-        state.camera.zoom = (state.camera.zoom * (1.0 + zoom_dir * 0.1)).clamp(0.25, 4.0);
+        let cursor = Vec2::new(input.mouse_x, input.mouse_y);
+        state.camera.zoom_at(1.0 + zoom_dir * 0.1, cursor, screen);
+        // Zoom re-anchors the camera around the cursor; keep the smoothing
+        // target with it so the camera does not drift away from the pointer.
+        state.camera_target = state.camera.position;
     }
-    state.camera.position.x = state.camera.position.x.clamp(0.0, MAP_W as f32 * TILE);
-    state.camera.position.y = state.camera.position.y.clamp(0.0, MAP_H as f32 * TILE);
+    if input.pan != Vec2::ZERO {
+        state.camera_target += input.pan.normalize() * 600.0 * dtf / state.camera.zoom;
+    }
+    state.camera_target = clamp_to_map(state.camera_target);
+    state
+        .camera
+        .smooth_toward(state.camera_target, dtf, CAMERA_SMOOTH_RATE);
+    state.camera.clamp_position(Vec2::ZERO, map_max());
     state.renderer.set_camera(state.camera);
 }
 
@@ -168,5 +197,14 @@ mod tests {
         let previous = keys;
         assert!(previous.contains(KeyCode::KeyW));
         assert!(keys.contains(KeyCode::KeyW));
+    }
+
+    #[test]
+    fn map_clamp_keeps_the_camera_on_the_map() {
+        assert_eq!(clamp_to_map(Vec2::new(-1.0, -1.0)), Vec2::ZERO);
+        let max = map_max();
+        assert_eq!(clamp_to_map(max + Vec2::splat(10.0)), max);
+        let inside = Vec2::new(123.0, 456.0);
+        assert_eq!(clamp_to_map(inside), inside);
     }
 }
