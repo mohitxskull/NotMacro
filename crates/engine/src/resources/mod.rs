@@ -26,6 +26,12 @@ mod arena;
 mod handles;
 mod program;
 
-pub use arena::{FilterMode, RenderTargetObject, Resources, Teardown};
+pub use arena::{FilterMode, Resources};
 pub use handles::{RenderTarget, Shader, Texture2D};
+
+// Low-level GPU plumbing: public for engine internals and tools, but not part
+// of the game contract.
+#[doc(hidden)]
+pub use arena::{RenderTargetObject, Teardown};
+#[doc(hidden)]
 pub use program::create_program;

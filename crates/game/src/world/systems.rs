@@ -3,7 +3,7 @@
 //! The ordered system list lives in [`schedule`](super::schedule); this module
 //! only applies queued player commands first and then runs that schedule.
 
-use notmacro_engine::ecs::Velocity;
+use notmacro_engine::prelude::Velocity;
 
 use super::commands::{BUILD_BARRACKS, BUILD_HQ};
 use super::{

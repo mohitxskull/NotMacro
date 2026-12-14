@@ -1,9 +1,9 @@
 //! Engine-generic 2D particle system (presentation only).
 //!
 //! This module knows only about pooled particles, emitter ranges and a render
-//! path that submits them through [`crate::renderer::Renderer`]. It has no game
-//! concepts: no units, damage or explosions. A game maps its own events onto
-//! [`Emitter`]s (see the demo policy in the game crate).
+//! path that submits them through [`crate::renderer::Renderer`]. It has no
+//! game-specific concepts (entities, damage, explosions). A game maps its own
+//! events onto [`Emitter`]s (see the demo policy in the game crate).
 //!
 //! # Determinism
 //!

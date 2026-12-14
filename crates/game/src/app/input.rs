@@ -1,8 +1,6 @@
 //! Keyboard and mouse input: camera pan/zoom plus selection and move orders.
 
-use notmacro_engine::glam::Vec2;
-use notmacro_engine::Engine;
-use notmacro_engine::KeyCode;
+use notmacro_engine::prelude::{Engine, KeyCode, Vec2};
 use notmacro_game::world::{PlayerCommand, MAP_H, MAP_W};
 
 use super::{AppState, TILE};

@@ -122,11 +122,11 @@ pub mod system {
     pub const UNSPECIFIED: u32 = 0;
     /// Terrain / world generation.
     pub const MAPGEN: u32 = 1;
-    /// Unit spawning and unit-level decisions.
-    pub const UNITS: u32 = 2;
-    /// Opponent / faction AI.
+    /// Entity spawning and entity-level decisions.
+    pub const ENTITIES: u32 = 2;
+    /// Agent / decision AI.
     pub const AI: u32 = 3;
-    /// Combat resolution.
+    /// Conflict resolution.
     pub const COMBAT: u32 = 4;
     /// Production and economy.
     pub const ECONOMY: u32 = 5;
@@ -171,19 +171,19 @@ mod tests {
 
     #[test]
     fn same_key_same_sequence() {
-        let mut a = stream(42, system::UNITS, 7, 100);
-        let mut b = stream(42, system::UNITS, 7, 100);
+        let mut a = stream(42, system::ENTITIES, 7, 100);
+        let mut b = stream(42, system::ENTITIES, 7, 100);
         assert_eq!(take(&mut a, 32), take(&mut b, 32));
     }
 
     #[test]
     fn different_keys_diverge() {
-        let base = take(&mut stream(42, system::UNITS, 7, 100), 8);
+        let base = take(&mut stream(42, system::ENTITIES, 7, 100), 8);
 
-        assert_ne!(base, take(&mut stream(43, system::UNITS, 7, 100), 8));
+        assert_ne!(base, take(&mut stream(43, system::ENTITIES, 7, 100), 8));
         assert_ne!(base, take(&mut stream(42, system::AI, 7, 100), 8));
-        assert_ne!(base, take(&mut stream(42, system::UNITS, 8, 100), 8));
-        assert_ne!(base, take(&mut stream(42, system::UNITS, 7, 101), 8));
+        assert_ne!(base, take(&mut stream(42, system::ENTITIES, 8, 100), 8));
+        assert_ne!(base, take(&mut stream(42, system::ENTITIES, 7, 101), 8));
     }
 
     #[test]

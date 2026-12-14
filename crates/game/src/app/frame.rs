@@ -2,10 +2,7 @@
 
 use std::time::Instant;
 
-use notmacro_engine::audio::sfx;
-use notmacro_engine::glam::Vec2;
-use notmacro_engine::Engine;
-use notmacro_engine::KeyCode;
+use notmacro_engine::prelude::{sfx, Engine, KeyCode, Vec2};
 use notmacro_game::world::UnitKind;
 use notmacro_game::world::{BuildEvent, GameEvent, GameOutcome, PlayerCommand};
 

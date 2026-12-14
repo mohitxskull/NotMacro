@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use notmacro_engine::ecs::{Ecs, Position};
+use notmacro_engine::prelude::{Ecs, Position};
 
 use super::buildings::{self, BuildingKind};
 use super::economy::{Resources, TEAM_COUNT};

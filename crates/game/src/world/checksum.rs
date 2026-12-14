@@ -1,8 +1,6 @@
 //! Deterministic state checksum.
 
-use notmacro_engine::ecs::{Health, Position};
-use notmacro_engine::jobs::par_map_deterministic;
-use notmacro_engine::sim::StateHash;
+use notmacro_engine::prelude::{par_map_deterministic, Health, Position, StateHash};
 
 use super::production;
 use super::{

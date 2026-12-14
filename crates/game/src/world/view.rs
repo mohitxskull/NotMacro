@@ -4,8 +4,7 @@
 //! cached per simulation tick: drawing many times between ticks reuses the
 //! sorted vectors instead of re-querying and re-sorting the ECS every frame.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Health, Position};
+use notmacro_engine::prelude::{EntityHandle as Entity, Health, Position};
 
 use super::buildings::{Building, BuildingKind};
 use super::{Game, Projectile, Selected, StableId, Team, UnitKind};

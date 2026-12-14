@@ -34,10 +34,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
-use notmacro_engine::ecs::Ecs;
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::profiler::Profiler;
-use notmacro_engine::sim::Simulation;
+use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Profiler, Simulation};
 
 pub use ai::{AiManager, AiPlan, AiState, AiSub, AI_TEAM};
 pub use buildings::{Building, BuildingKind};

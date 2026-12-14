@@ -6,8 +6,7 @@
 //! clock and no frame-rate dependence. Replaying the same tick sequence always
 //! selects the same frames.
 
-use notmacro_engine::anim::{AnimationClip, Animator};
-use notmacro_engine::procedural::UvRect;
+use notmacro_engine::prelude::{AnimationClip, Animator, UvRect};
 
 /// Frames in the selection-pulse clip.
 const PULSE_FRAMES: usize = 8;

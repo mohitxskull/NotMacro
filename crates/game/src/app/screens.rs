@@ -1,7 +1,6 @@
 //! Full-screen menu, pause and match-result overlays.
 
-use notmacro_engine::glam::Vec2;
-use notmacro_engine::Engine;
+use notmacro_engine::prelude::{Engine, Vec2};
 use notmacro_game::world::GameOutcome;
 
 use super::screen::Screen;

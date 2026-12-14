@@ -2,12 +2,10 @@
 
 use std::time::Instant;
 
-use notmacro_engine::audio::Audio;
-use notmacro_engine::particles::Particles;
-use notmacro_engine::persistence::ReplayRecorder;
-use notmacro_engine::renderer::{Camera2D, LightMap, PostProcess, PostSettings, Renderer};
-use notmacro_engine::resources::Resources;
-use notmacro_engine::Engine;
+use notmacro_engine::prelude::{
+    Audio, Camera2D, Engine, LightMap, Particles, PostProcess, PostSettings, Renderer,
+    ReplayRecorder, Resources,
+};
 use notmacro_game::world::Game;
 
 use super::assets;

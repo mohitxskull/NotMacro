@@ -4,8 +4,7 @@
 //! [`Position`], [`Team`] and [`Health`] components, so combat and rendering
 //! treat it like any other damageable entity.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Ecs, Health, Position};
+use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Health, Position};
 
 use super::map::MAP_H;
 use super::units::PLAYER_TEAM;

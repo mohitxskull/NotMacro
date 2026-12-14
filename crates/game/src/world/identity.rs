@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use notmacro_engine::ecs::EntityHandle as Entity;
+use notmacro_engine::prelude::EntityHandle as Entity;
 
 use super::Game;
 

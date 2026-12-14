@@ -1,7 +1,6 @@
 //! Bitmap-font overlays: the in-game HUD and the debug stats panel.
 
-use notmacro_engine::profiler::Sample;
-use notmacro_engine::renderer::{Camera2D, Renderer};
+use notmacro_engine::prelude::{Camera2D, Renderer, Sample};
 use notmacro_game::world::UnitKind;
 use notmacro_game::world::{Game, PLAYER_TEAM};
 

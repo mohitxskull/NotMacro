@@ -22,8 +22,8 @@ impl Position {
 
 /// Movement for one tick, in tiles per tick.
 ///
-/// For units this is the actual integer step taken last tick. Projectiles and
-/// other fixed-point movers may interpret it as 1/16 tile units per tick.
+/// This is the integer step taken last tick. Fixed-point movers may interpret
+/// it as 1/16 tile per tick instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Velocity {
     pub dx: i32,

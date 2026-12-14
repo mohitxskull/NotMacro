@@ -1,7 +1,7 @@
 //! Generic batched 2D renderer built on OpenGL 3.3 Core via `glow`.
 //!
 //! This module knows only about quads, sprites, UV rectangles, colours,
-//! layers and instancing. It has no concepts of units, health, combat or any
+//! layers and instancing. It has no concepts of game objects, health or any
 //! particular game genre.
 //!
 //! # Design
@@ -45,8 +45,14 @@ mod texture_array;
 #[cfg(test)]
 mod tests;
 
-pub use batch::{ArrayBinding, ArraySlice, Batch, DrawCommand};
-pub use camera::{Camera2D, MAX_LOD};
+// Low-level batch plumbing stays public for engine internals and tests; games
+// build draw lists through `DrawCommand`.
+pub use batch::DrawCommand;
+#[doc(hidden)]
+pub use batch::{ArrayBinding, ArraySlice, Batch};
+pub use camera::Camera2D;
+#[doc(hidden)]
+pub use camera::MAX_LOD;
 pub use lighting::{
     attenuation, clamp_ambient, light_contribution, sample_lights, LightMap, PointLight,
     APPLY_FRAGMENT_SHADER_SRC, APPLY_VERTEX_SHADER_SRC, LIGHT_FRAGMENT_SHADER_SRC,
@@ -57,6 +63,7 @@ pub use post::{
     PostSettings, BLOOM_LEVELS, BLUR_FRAGMENT_SHADER_SRC, BRIGHT_PASS_FRAGMENT_SHADER_SRC,
     COMPOSITE_FRAGMENT_SHADER_SRC, POST_VERTEX_SHADER_SRC,
 };
+#[doc(hidden)]
 pub use shader::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
 // GPU-only handle with no game consumer yet; see the module docs for why it is
 // hidden rather than advertised as public API.

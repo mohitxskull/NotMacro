@@ -2,13 +2,10 @@
 
 use std::time::Instant;
 
-use notmacro_engine::audio::Audio;
-use notmacro_engine::glam::Vec2;
-use notmacro_engine::particles::Particles;
-use notmacro_engine::persistence::{Replay, ReplayPlayer, ReplayRecorder};
-use notmacro_engine::renderer::{Camera2D, LightMap, PostProcess, Renderer};
-use notmacro_engine::resources::Resources;
-use notmacro_engine::Engine;
+use notmacro_engine::prelude::{
+    Audio, Camera2D, Engine, LightMap, Particles, PostProcess, Renderer, Replay, ReplayPlayer,
+    ReplayRecorder, Resources, Vec2,
+};
 use notmacro_game::world::UnitKind;
 use notmacro_game::world::{Game, PlayerCommand};
 

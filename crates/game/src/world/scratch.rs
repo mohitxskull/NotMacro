@@ -13,8 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Health, Position, Velocity};
+use notmacro_engine::prelude::{EntityHandle as Entity, Health, Position, Velocity};
 
 use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};

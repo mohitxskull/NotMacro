@@ -1,7 +1,6 @@
 //! Selection state and rectangle selection.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::Position;
+use notmacro_engine::prelude::{EntityHandle as Entity, Position};
 
 use super::events::GameEvent;
 use super::units::PLAYER_TEAM;

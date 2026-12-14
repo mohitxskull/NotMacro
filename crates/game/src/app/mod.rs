@@ -16,7 +16,7 @@ mod ui;
 
 pub(crate) use state::{AppState, TILE};
 
-use notmacro_engine::Engine;
+use notmacro_engine::prelude::Engine;
 
 /// Builds the engine and runs the NotMacro RTS frame loop until the window
 /// closes.

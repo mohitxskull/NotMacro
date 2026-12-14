@@ -1,7 +1,6 @@
 //! Unit spawning and roster helpers.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Ecs, Health, Position, Velocity};
+use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Health, Position, Velocity};
 
 use super::identity::{take_stable_id, track_entity};
 use super::map::{MAP_H, MAP_W};

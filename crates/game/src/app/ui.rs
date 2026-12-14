@@ -6,8 +6,7 @@
 //! the world pans and zooms underneath it. The conversion assumes the camera has
 //! no rotation, which holds because the app never rotates it.
 
-use notmacro_engine::glam::Vec2;
-use notmacro_engine::renderer::{Camera2D, DrawCommand, Renderer};
+use notmacro_engine::prelude::{Camera2D, DrawCommand, Renderer, Vec2};
 
 use super::assets::Assets;
 use super::render::LAYER_UI;

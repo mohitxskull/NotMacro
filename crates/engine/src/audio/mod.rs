@@ -40,7 +40,7 @@
 //! # Example integration
 //!
 //! ```ignore
-//! use notmacro_engine::audio::{Audio, sfx};
+//! use notmacro_engine::audio::Audio;
 //!
 //! let mut audio = Audio::new();
 //! engine.run(|engine| {
@@ -48,12 +48,7 @@
 //!     audio.set_listener(cx, cy);
 //!     for event in game.drain_events() {
 //!         // The game layer decides which sound kind each event maps to.
-//!         let kind = match event {
-//!             GameEvent::Shoot { kind, .. } => kind,
-//!             GameEvent::Explosion { .. }   => sfx::BURST,
-//!             GameEvent::Select { .. }      => sfx::BLIP,
-//!             GameEvent::UnitDied { .. }    => sfx::FALLING,
-//!         };
+//!         let kind = event.sound_kind();
 //!         let (x, y) = event.position();
 //!         audio.play_sfx(kind, x, y);
 //!     }

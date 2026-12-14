@@ -1,8 +1,6 @@
 //! Save/load/replay-export hotkeys and their file I/O.
 
-use notmacro_engine::persistence::{ReplayRecorder, SaveFile};
-use notmacro_engine::renderer::Camera2D;
-use notmacro_engine::KeyCode;
+use notmacro_engine::prelude::{Camera2D, KeyCode, ReplayRecorder, SaveFile};
 use notmacro_game::world::Game;
 
 use super::input::{self, FrameInput};
