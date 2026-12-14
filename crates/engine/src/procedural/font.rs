@@ -5,8 +5,10 @@ use image::RgbaImage;
 use super::pixels::put;
 use super::{Atlas, AtlasBuilder, UvRect};
 
-pub const GLYPH_W: u32 = 6; // 5 glyph columns + 1 padding
-pub const GLYPH_H: u32 = 8; // 7 glyph rows + 1 padding
+/// Width of one baked glyph cell in pixels (5 columns plus 1 padding).
+pub const GLYPH_W: u32 = 6;
+/// Height of one baked glyph cell in pixels (7 rows plus 1 padding).
+pub const GLYPH_H: u32 = 8;
 
 /// Uppercase letters, digits and a small punctuation set.
 pub const FONT: &[(char, [&str; 7])] = &[

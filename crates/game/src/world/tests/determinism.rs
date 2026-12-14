@@ -1,5 +1,5 @@
 use super::super::*;
-use notmacro_engine::persistence::ReplayRecorder;
+use notmacro_engine::prelude::ReplayRecorder;
 
 #[test]
 fn same_seed_produces_identical_checksum() {
@@ -31,7 +31,7 @@ fn manual_tick_and_advance_drive_the_same_clock() {
     for _ in 0..5 {
         manual.tick();
         assert_eq!(
-            driven.advance(notmacro_engine::sim::FixedClock::DT),
+            driven.advance(notmacro_engine::prelude::FixedClock::DT),
             1,
             "one frame delta must run exactly one tick"
         );

@@ -106,7 +106,7 @@ where
         } else {
             event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
         }
-        self.engine.context.window.request_redraw();
+        self.engine.context.window().request_redraw();
     }
 
     fn window_event(
@@ -120,7 +120,7 @@ where
 
             WindowEvent::Resized(size) => {
                 self.engine.resize_surface(size.width, size.height);
-                self.engine.context.window.request_redraw();
+                self.engine.context.window().request_redraw();
             }
 
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -130,29 +130,29 @@ where
                 // it exactly like `Resized`.
                 let old_scale = self.engine.scale_factor;
                 self.engine.scale_factor = scale_factor;
-                let size = self.engine.context.window.inner_size();
+                let size = self.engine.context.window().inner_size();
                 let new_size = size
                     .to_logical::<f64>(old_scale)
                     .to_physical::<u32>(scale_factor);
                 self.engine.resize_surface(new_size.width, new_size.height);
-                self.engine.context.window.request_redraw();
+                self.engine.context.window().request_redraw();
             }
 
             WindowEvent::Focused(focused) => {
-                let input = &mut self.engine.context.input;
+                let input = self.engine.context.input_mut();
                 input.focused = focused;
                 if !focused {
                     // No release events arrive while unfocused; drop held state
                     // so keys/buttons cannot get stuck.
                     input.clear_held();
                 }
-                self.engine.context.window.request_redraw();
+                self.engine.context.window().request_redraw();
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
-                    let input = &mut self.engine.context.input;
+                    let input = self.engine.context.input_mut();
                     if pressed {
                         input.keys.insert(code);
                     } else {
@@ -165,13 +165,13 @@ where
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                self.engine.context.input.mouse_x = position.x as f32;
-                self.engine.context.input.mouse_y = position.y as f32;
+                self.engine.context.input_mut().mouse_x = position.x as f32;
+                self.engine.context.input_mut().mouse_y = position.y as f32;
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                let input = &mut self.engine.context.input;
+                let input = self.engine.context.input_mut();
                 match button {
                     MouseButton::Left => input.mouse_left = pressed,
                     MouseButton::Right => input.mouse_right = pressed,
@@ -191,7 +191,7 @@ where
                 // Make the GL context current and clear to a fixed color.
                 let _ = self.engine.gl_context.make_current(&self.engine.surface);
                 {
-                    let gl = &self.engine.context.gl;
+                    let gl = self.engine.context.gl();
                     unsafe {
                         gl.clear_color(0.08, 0.09, 0.12, 1.0);
                         gl.clear(glow::COLOR_BUFFER_BIT);
@@ -226,7 +226,7 @@ where
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.engine.uncapped {
             event_loop.set_control_flow(ControlFlow::Poll);
-            self.engine.context.window.request_redraw();
+            self.engine.context.window().request_redraw();
             return;
         }
 
@@ -236,7 +236,7 @@ where
         let now = Instant::now();
         if now >= self.next_frame {
             self.next_frame = now + self.engine.frame_interval;
-            self.engine.context.window.request_redraw();
+            self.engine.context.window().request_redraw();
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }

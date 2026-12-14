@@ -11,29 +11,29 @@ fn starting_buildings_exist_for_both_teams() {
 fn economy_accrues_hq_income_on_period_boundaries() {
     let mut game = Game::new(42);
     let start = economy::STARTING_MINERALS;
-    assert_eq!(game.resources(PLAYER_TEAM).minerals, start);
+    assert_eq!(game.resources(PLAYER_TEAM).minerals(), start);
 
     for _ in 0..29 {
         game.tick();
     }
-    assert_eq!(game.resources(PLAYER_TEAM).minerals, start);
+    assert_eq!(game.resources(PLAYER_TEAM).minerals(), start);
 
     game.tick(); // tick 30: one HQ pays out
-    assert_eq!(game.resources(PLAYER_TEAM).minerals, start + 5);
+    assert_eq!(game.resources(PLAYER_TEAM).minerals(), start + 5);
 
     for _ in 0..30 {
         game.tick(); // tick 60: second payout
     }
-    assert_eq!(game.resources(PLAYER_TEAM).minerals, start + 10);
+    assert_eq!(game.resources(PLAYER_TEAM).minerals(), start + 10);
 }
 
 #[test]
 fn production_queue_costs_and_completes() {
     let mut game = Game::new(5);
-    let before = game.resources(PLAYER_TEAM).minerals;
+    let before = game.resources(PLAYER_TEAM).minerals();
     assert!(game.queue_unit(PLAYER_TEAM, UnitKind::Infantry));
     assert_eq!(
-        game.resources(PLAYER_TEAM).minerals,
+        game.resources(PLAYER_TEAM).minerals(),
         before - production::INFANTRY_COST
     );
     assert_eq!(game.queue_len(PLAYER_TEAM), 1);
@@ -57,13 +57,13 @@ fn queue_rejects_unaffordable_orders() {
     assert!(game.queue_unit(PLAYER_TEAM, UnitKind::Tank));
     assert!(game.queue_unit(PLAYER_TEAM, UnitKind::Tank));
     assert_eq!(
-        game.resources(PLAYER_TEAM).minerals,
+        game.resources(PLAYER_TEAM).minerals(),
         economy::STARTING_MINERALS - 2 * production::TANK_COST
     );
     // Only 20 minerals left: a third tank is unaffordable, infantry is not.
     assert!(!game.queue_unit(PLAYER_TEAM, UnitKind::Tank));
     assert!(game.queue_unit(PLAYER_TEAM, UnitKind::Infantry));
-    assert_eq!(game.resources(PLAYER_TEAM).minerals, 0);
+    assert_eq!(game.resources(PLAYER_TEAM).minerals(), 0);
     assert_eq!(game.queue_len(PLAYER_TEAM), 3);
 }
 

@@ -63,11 +63,18 @@ pub(crate) struct ViewCache {
     sprites: Vec<SpriteView>,
     buildings: Vec<BuildingView>,
     projectiles: Vec<ProjectileView>,
-    /// Number of rebuilds, for tests.
-    pub(crate) rebuilds: u64,
+    /// Number of rebuilds, tracked only for tests.
+    #[cfg(test)]
+    rebuilds: u64,
 }
 
 impl ViewCache {
+    /// Number of times the cached lists were rebuilt (test instrumentation).
+    #[cfg(test)]
+    pub(crate) fn rebuilds(&self) -> u64 {
+        self.rebuilds
+    }
+
     /// Rebuilds every list if the simulation tick changed.
     fn ensure(&mut self, game: &Game) {
         let tick = game.sim.tick;
@@ -75,7 +82,10 @@ impl ViewCache {
             return;
         }
         self.tick = Some(tick);
-        self.rebuilds += 1;
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
 
         self.sprites.clear();
         let mut sprites: Vec<(u64, SpriteView)> = game
@@ -120,7 +130,7 @@ impl ViewCache {
                     BuildingView {
                         x: pos.x as f32,
                         y: pos.y as f32,
-                        kind: building.kind,
+                        kind: building.kind(),
                         team: team.0,
                         health: health_fraction(health),
                         id: stable.get(),
@@ -197,16 +207,16 @@ mod tests {
     fn view_lists_are_cached_per_tick() {
         let mut game = Game::new(5);
         collect_sprites(&game);
-        assert_eq!(game.view_cache.borrow().rebuilds, 1);
+        assert_eq!(game.view_cache.borrow().rebuilds(), 1);
         collect_sprites(&game);
         assert_eq!(
-            game.view_cache.borrow().rebuilds,
+            game.view_cache.borrow().rebuilds(),
             1,
             "same tick must reuse the cached lists"
         );
         game.tick();
         collect_sprites(&game);
-        assert_eq!(game.view_cache.borrow().rebuilds, 2);
+        assert_eq!(game.view_cache.borrow().rebuilds(), 2);
     }
 
     #[test]
@@ -262,7 +272,7 @@ mod tests {
                     BuildingView {
                         x: pos.x as f32,
                         y: pos.y as f32,
-                        kind: building.kind,
+                        kind: building.kind(),
                         team: team.0,
                         health: health_fraction(health),
                         id: stable.get(),

@@ -56,7 +56,7 @@ pub(super) fn just_pressed(input: &FrameInput, previous: &KeySet, key: KeyCode) 
 }
 
 pub(super) fn read_input(engine: &Engine) -> FrameInput {
-    let input = &engine.context.input;
+    let input = &engine.context.input();
     let keys = &input.keys;
     let mut held = KeySet::default();
     for &key in keys {
@@ -131,10 +131,10 @@ pub(super) fn update_camera(
         state.camera.zoom_at(1.0 + zoom_dir * 0.1, cursor, screen);
         // Zoom re-anchors the camera around the cursor; keep the smoothing
         // target with it so the camera does not drift away from the pointer.
-        state.camera_target = state.camera.position;
+        state.camera_target = state.camera.position();
     }
     if input.pan != Vec2::ZERO {
-        state.camera_target += input.pan.normalize() * 600.0 * dtf / state.camera.zoom;
+        state.camera_target += input.pan.normalize() * 600.0 * dtf / state.camera.zoom();
     }
     state.camera_target = clamp_to_map(state.camera_target);
     state

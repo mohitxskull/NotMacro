@@ -46,6 +46,10 @@ impl Schema {
     }
 
     /// Whether two tags match exactly (same id and same version).
+    ///
+    /// Only the tests need exact equality; compatibility is the real contract
+    /// (see [`Schema::is_compatible`]).
+    #[cfg(test)]
     pub fn is_exact(&self, other: Schema) -> bool {
         self.id == other.id && self.version == other.version
     }

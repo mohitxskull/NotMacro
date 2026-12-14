@@ -41,14 +41,14 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     }
 
     // 2. Viewport.
-    let size = engine.context.window.inner_size();
+    let size = engine.context.window().inner_size();
     let w = size.width as f32;
     let h = size.height as f32;
     state.renderer.set_viewport(w, h);
 
     // 3. Input snapshot.
     let input: FrameInput = input::read_input(engine);
-    let focused = engine.context.input.focused;
+    let focused = engine.context.input().focused;
     let wheel = std::mem::take(&mut engine.scroll);
     let clicked = input.left && !state.prev_left;
     let mouse = Vec2::new(input.mouse_x, input.mouse_y);
@@ -132,7 +132,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         input::update_camera(state, &input, wheel, dtf, Vec2::new(w, h));
     } else {
         // Keep the smoothing target with the camera so resuming does not jump.
-        state.camera_target = state.camera.position;
+        state.camera_target = state.camera.position();
         state.renderer.set_camera(state.camera);
     }
 
@@ -167,7 +167,8 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         state.lighting.set_enabled(!state.lighting.is_enabled());
     }
     if input::just_pressed(&input, &state.prev_keys, KeyCode::KeyI) {
-        state.camera.integer_scaling = !state.camera.integer_scaling;
+        let integer_scaling = !state.camera.integer_scaling();
+        state.camera.set_integer_scaling(integer_scaling);
     }
     if matches!(state.screen, Screen::GameOver(_))
         && input::just_pressed(&input, &state.prev_keys, KeyCode::KeyR)
@@ -181,7 +182,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     // 8. Audio listener follows the camera.
     state
         .audio
-        .set_listener(state.camera.position.x, state.camera.position.y);
+        .set_listener(state.camera.position().x, state.camera.position().y);
 
     // 9. World draw commands (hidden behind the title screen).
     if state.screen.shows_world() {
@@ -211,7 +212,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
 
     // 10. Resolve the world through the light map and the post chain. The
     //     off-screen targets track the window size.
-    let gl = &engine.context.gl;
+    let gl = engine.context.gl();
     let pixel_w = size.width.max(1);
     let pixel_h = size.height.max(1);
     if state.post.size() != (pixel_w, pixel_h) {
@@ -271,7 +272,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
                 state.game.unit_count(),
                 state.game.sim().tick,
                 state.game.projectile_count(),
-                state.camera.zoom,
+                state.camera.zoom(),
                 &mut state.hud_cache,
             );
             if state.debug_overlay {
@@ -303,7 +304,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
             overlays::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
         }
     }
-    let gl = &engine.context.gl;
+    let gl = engine.context.gl();
     state.renderer.flush(gl, &state.resources);
     state.resources.flush_deletions(gl);
 
@@ -322,9 +323,11 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
                 state.audio.play_sfx(sfx::IMPACT, x * TILE, y * TILE);
             }
             BuildEvent::UnitQueued { .. } => {
-                state
-                    .audio
-                    .play_sfx(sfx::BLIP, state.camera.position.x, state.camera.position.y);
+                state.audio.play_sfx(
+                    sfx::BLIP,
+                    state.camera.position().x,
+                    state.camera.position().y,
+                );
             }
             BuildEvent::InsufficientResources { .. } => {}
         }

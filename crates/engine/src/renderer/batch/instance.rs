@@ -112,9 +112,9 @@ impl DrawCommand {
 ///
 /// Not `Copy`/`Clone`: it owns the move-only [`TextureArray`] handle.
 #[derive(Debug, Eq, PartialEq)]
-pub struct ArraySlice {
-    pub texture: TextureArray,
-    pub layer: u32,
+pub(crate) struct ArraySlice {
+    pub(crate) texture: TextureArray,
+    pub(crate) layer: u32,
 }
 
 pub(crate) struct Instance {

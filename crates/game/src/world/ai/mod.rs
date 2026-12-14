@@ -12,7 +12,7 @@
 //! popped and the parent level *resumes*: the sub advances to its next state,
 //! or bubbles further up to the next sub, or the plan completes and a new plan
 //! is chosen. Decisions are driven only by the tick counter and keyed RNG
-//! streams from [`notmacro_engine::sim::Simulation`]. There is no wall clock, no
+//! streams from [`notmacro_engine::prelude::Simulation`]. There is no wall clock, no
 //! thread and no floating point anywhere in a decision.
 //!
 //! Work is staggered with `Cadence`: the whole stack updates once every

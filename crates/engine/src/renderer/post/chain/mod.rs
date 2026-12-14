@@ -33,7 +33,6 @@ pub struct PostProcess {
     vbo: glow::Buffer,
     effect: PostEffect,
     settings: PostSettings,
-    time: f32,
     width: u32,
     height: u32,
 }
@@ -111,7 +110,6 @@ impl PostProcess {
             vbo,
             effect: PostEffect::None,
             settings: PostSettings::default(),
-            time: 0.0,
             width,
             height,
         })
@@ -194,17 +192,6 @@ impl PostProcess {
     /// The currently selected legacy overlay.
     pub fn effect(&self) -> PostEffect {
         self.effect
-    }
-
-    /// Supply a time value (seconds or ticks, caller's choice). Kept for API
-    /// compatibility; the built-in chain is static.
-    pub fn set_time(&mut self, time: f32) {
-        self.time = time;
-    }
-
-    /// The last value supplied to [`PostProcess::set_time`].
-    pub fn time(&self) -> f32 {
-        self.time
     }
 
     /// Off-screen scene target size in pixels.

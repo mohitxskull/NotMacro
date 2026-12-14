@@ -3,7 +3,7 @@
 //! This module knows only about pooled particles, emitter ranges and a render
 //! path that submits them through [`crate::renderer::Renderer`]. It has no
 //! game-specific concepts (entities, damage, explosions). A game maps its own
-//! events onto [`Emitter`]s (see the demo policy in the game crate).
+//! events onto [`Emitter`]s.
 //!
 //! # Determinism
 //!

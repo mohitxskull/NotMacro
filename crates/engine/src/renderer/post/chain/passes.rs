@@ -62,7 +62,7 @@ impl PostProcess {
                 resources,
                 scene_texture,
                 level,
-                settings.bloom_threshold,
+                settings.bloom_threshold(),
             );
             self.run_blur(gl, resources, bright_texture, level.ping, level, [1.0, 0.0]);
             self.run_blur(gl, resources, ping_texture, level.pong, level, [0.0, 1.0]);
@@ -203,18 +203,18 @@ impl PostProcess {
             gl.uniform_1_i32(self.composite.u_bloom1.as_ref(), 2);
             gl.uniform_1_f32(
                 self.composite.u_bloom_strength.as_ref(),
-                settings.bloom_strength,
+                settings.bloom_strength(),
             );
-            gl.uniform_1_f32(self.composite.u_exposure.as_ref(), settings.exposure);
+            gl.uniform_1_f32(self.composite.u_exposure.as_ref(), settings.exposure());
             gl.uniform_3_f32(
                 self.composite.u_grade.as_ref(),
-                settings.grade[0],
-                settings.grade[1],
-                settings.grade[2],
+                settings.grade()[0],
+                settings.grade()[1],
+                settings.grade()[2],
             );
-            gl.uniform_1_f32(self.composite.u_saturation.as_ref(), settings.saturation);
-            gl.uniform_1_f32(self.composite.u_contrast.as_ref(), settings.contrast);
-            gl.uniform_1_f32(self.composite.u_vignette.as_ref(), settings.vignette);
+            gl.uniform_1_f32(self.composite.u_saturation.as_ref(), settings.saturation());
+            gl.uniform_1_f32(self.composite.u_contrast.as_ref(), settings.contrast());
+            gl.uniform_1_f32(self.composite.u_vignette.as_ref(), settings.vignette());
             gl.uniform_2_f32(
                 self.composite.u_screen.as_ref(),
                 screen.0 as f32,

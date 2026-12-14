@@ -49,7 +49,7 @@ pub(super) fn fill(
     rect: Rect,
     color: [f32; 4],
 ) {
-    let zoom = camera.zoom.max(1e-4);
+    let zoom = camera.zoom().max(1e-4);
     let center = camera.screen_to_world(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, w, h);
     renderer.submit(DrawCommand::Rect {
         x: center.x,
@@ -81,7 +81,7 @@ pub(super) fn text(
     color: [f32; 4],
 ) {
     let atlas = assets.atlas_handle();
-    let zoom = camera.zoom.max(1e-4);
+    let zoom = camera.zoom().max(1e-4);
     let advance = 6.0 * scale; // glyph cell width in screen pixels
     let glyph_h = 8.0 * scale;
     let mut cursor = x;

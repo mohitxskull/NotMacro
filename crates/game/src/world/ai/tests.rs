@@ -3,7 +3,7 @@ use super::metrics::{select_plan, AiMetrics};
 use super::plan::{AiPlan, AiState, AiSub};
 use super::AI_TEAM;
 use crate::world::Game;
-use notmacro_engine::sim::{Cadence, StateHash};
+use notmacro_engine::prelude::{Cadence, StateHash};
 
 #[test]
 fn plan_scores_prioritise_defence_and_expansion() {

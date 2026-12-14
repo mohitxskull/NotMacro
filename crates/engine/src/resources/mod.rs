@@ -29,9 +29,8 @@ mod program;
 pub use arena::{FilterMode, Resources};
 pub use handles::{RenderTarget, Shader, Texture2D};
 
-// Low-level GPU plumbing: public for engine internals and tools, but not part
-// of the game contract.
-#[doc(hidden)]
-pub use arena::{RenderTargetObject, Teardown};
-#[doc(hidden)]
-pub use program::create_program;
+// Teardown is part of the public contract because `Resources::destroy_all`
+// and `Renderer::destroy` return it (it is `#[must_use]`), but the rest of the
+// GPU plumbing stays crate-internal.
+pub use arena::Teardown;
+pub(crate) use program::create_program;

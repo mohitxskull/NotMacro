@@ -8,6 +8,24 @@
 //!
 //! Everything here is integer based and platform independent: no wall clock,
 //! no thread-local state, no globals.
+//!
+//! # Relationship to the simulation RNG
+//!
+//! The engine has two deterministic random facilities with different roles:
+//!
+//! - The **authoritative simulation RNG** is the seeded ChaCha20 generator
+//!   owned by [`crate::sim::Simulation`], with its serialisable state in
+//!   [`crate::sim::RngState`]. Gameplay draws go through
+//!   `Simulation::next_u32`/`random_range`, and the draw counter is part of the
+//!   state checksum.
+//! - The **derived keyed streams** in this module ([`stream`], [`Rng64`]) are a
+//!   pure function of a key rather than mutable shared state. They are used
+//!   where order independence matters (parallel map, AI tie-breaks, cosmetic
+//!   variance) and never advance the simulation RNG.
+//!
+//! Both are deterministic for the same seed, but only the simulation RNG is
+//! authoritative: a keyed stream is reproducible from its key alone and is
+//! never part of the saved simulation state.
 
 /// Golden-ratio increment used by SplitMix64.
 const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;

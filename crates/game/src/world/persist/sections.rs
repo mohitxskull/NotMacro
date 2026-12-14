@@ -3,10 +3,8 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use notmacro_engine::persistence::{
-    ByteReader, ByteWriter, PersistenceError, SectionedSave, Snapshot,
-};
-use notmacro_engine::sim::Simulation;
+use notmacro_engine::prelude::Simulation;
+use notmacro_engine::prelude::{ByteReader, ByteWriter, PersistenceError, SectionedSave, Snapshot};
 
 use super::super::map::{MAP_H, MAP_W};
 use super::super::scratch::Scratch;
@@ -237,7 +235,7 @@ impl Game {
         let mut writer = ByteWriter::new(&mut out);
         writer.u32(TEAM_COUNT as u32);
         for pool in &self.economy.resources {
-            writer.i32(pool.minerals);
+            writer.i32(pool.minerals());
         }
         out
     }
@@ -267,7 +265,7 @@ fn decode_resources(bytes: &[u8]) -> Result<[Resources; TEAM_COUNT], Persistence
     }
     let mut resources = [Resources::default(); TEAM_COUNT];
     for pool in &mut resources {
-        pool.minerals = reader.i32()?;
+        pool.set(reader.i32()?);
     }
     reader.finish()?;
     Ok(resources)

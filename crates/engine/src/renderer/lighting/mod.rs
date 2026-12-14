@@ -47,10 +47,6 @@ use self::passes::{ApplyProgram, LightProgram};
 pub use falloff::{
     attenuation, clamp_ambient, light_contribution, sample_lights, PointLight, MAX_LIGHT,
 };
-pub use shaders::{
-    APPLY_FRAGMENT_SHADER_SRC, APPLY_VERTEX_SHADER_SRC, LIGHT_FRAGMENT_SHADER_SRC,
-    LIGHT_VERTEX_SHADER_SRC,
-};
 
 /// Owns the light target, the lit output target, the two programs and the
 /// shared quad used by both passes.

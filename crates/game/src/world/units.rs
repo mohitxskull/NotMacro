@@ -24,8 +24,8 @@ pub(super) fn unit_health(kind: UnitKind) -> i32 {
 
 /// Spawns a fully equipped unit entity and returns its handle.
 ///
-/// Replaces the old engine-side `Ecs::spawn_unit`: the component bundle is
-/// RTS-specific, so the helper lives here now that the engine ECS is generic.
+/// The component bundle is RTS-specific, so the helper lives in the game
+/// rather than in the generic engine ECS.
 pub(super) fn spawn_unit_entity(
     ecs: &mut Ecs,
     position: Position,

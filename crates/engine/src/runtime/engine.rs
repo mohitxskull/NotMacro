@@ -35,6 +35,10 @@ fn to_i32(value: u32) -> i32 {
 }
 
 impl Engine {
+    /// Creates the event loop, window, GL context and surface.
+    ///
+    /// The window is sized 1280x720 and vsync is requested when the platform
+    /// supports swap control.
     pub fn new() -> Result<Self, EngineError> {
         let event_loop = EventLoop::new()?;
 
@@ -156,7 +160,7 @@ impl Engine {
         self.surface.resize(&self.gl_context, w, h);
         unsafe {
             self.context
-                .gl
+                .gl()
                 .viewport(0, 0, to_i32(width), to_i32(height));
         }
     }

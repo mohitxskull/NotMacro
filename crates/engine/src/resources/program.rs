@@ -13,7 +13,7 @@ use crate::error::EngineError;
 /// On failure the driver's info log is returned as the `Err` string.
 ///
 /// [`Resources::create_program`]: super::Resources::create_program
-pub fn create_program(
+pub(crate) fn create_program(
     gl: &glow::Context,
     vertex_src: &str,
     fragment_src: &str,

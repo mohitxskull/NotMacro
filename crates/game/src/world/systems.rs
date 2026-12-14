@@ -85,7 +85,7 @@ impl Game {
                     return;
                 }
                 if let Some(pool) = self.economy.resources.get_mut(PLAYER_TEAM as usize) {
-                    pool.minerals -= cost;
+                    pool.spend(cost);
                 }
                 self.spawn_building(kind, PLAYER_TEAM, x, y);
             }

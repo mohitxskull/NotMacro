@@ -3,15 +3,15 @@
 //! The engine only ships generic primitives ([`AtlasBuilder`], pixel helpers and
 //! the bitmap-font table); everything genre-specific is generated here.
 
-use notmacro_engine::glow::Context;
-use notmacro_engine::procedural::{
+use notmacro_engine::prelude::glow::Context;
+use notmacro_engine::prelude::rand::{RngExt, SeedableRng};
+use notmacro_engine::prelude::rand_chacha::ChaCha8Rng;
+use notmacro_engine::prelude::EngineError;
+use notmacro_engine::prelude::{
     add_font, filled_circle, filled_rect, glyph_table, put, thick_line, AtlasBuilder, GlyphTable,
     RgbaImage, UvRect,
 };
-use notmacro_engine::rand::{RngExt, SeedableRng};
-use notmacro_engine::rand_chacha::ChaCha8Rng;
-use notmacro_engine::resources::{FilterMode, Resources, Texture2D};
-use notmacro_engine::EngineError;
+use notmacro_engine::prelude::{FilterMode, Resources, Texture2D};
 
 /// One atlas plus the UV rectangles the RTS renderer and UI need.
 #[derive(Clone, Debug)]

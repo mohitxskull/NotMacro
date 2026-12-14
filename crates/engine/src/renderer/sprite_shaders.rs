@@ -5,13 +5,13 @@
 //! assets at runtime.
 
 /// GLSL 330 core vertex shader. One unit quad drawn `instance_count` times.
-pub const VERTEX_SHADER_SRC: &str = include_str!("../../shaders/sprite.vert.glsl");
+pub(crate) const VERTEX_SHADER_SRC: &str = include_str!("../../shaders/sprite.vert.glsl");
 
 /// GLSL 330 core fragment shader. Shape 2 is a circle (alpha-masked), every
 /// other shape samples the bound texture (solid shapes use a 1x1 white one).
-pub const FRAGMENT_SHADER_SRC: &str = include_str!("../../shaders/sprite.frag.glsl");
+pub(crate) const FRAGMENT_SHADER_SRC: &str = include_str!("../../shaders/sprite.frag.glsl");
 
 /// GLSL 330 core fragment shader for texture-array sprites. It shares the
 /// vertex stage with [`VERTEX_SHADER_SRC`] and samples `sampler2DArray` at the
 /// per-instance layer carried in `i_meta.w`.
-pub const ARRAY_FRAGMENT_SHADER_SRC: &str = include_str!("../../shaders/array.frag.glsl");
+pub(crate) const ARRAY_FRAGMENT_SHADER_SRC: &str = include_str!("../../shaders/array.frag.glsl");

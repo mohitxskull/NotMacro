@@ -1,6 +1,6 @@
 //! Culled terrain rendering with fog and chunk LOD.
 
-use notmacro_engine::renderer::{Camera2D, DrawCommand, Renderer};
+use notmacro_engine::prelude::{Camera2D, DrawCommand, Renderer};
 use notmacro_game::world::{Game, TileKind, MAP_H, MAP_W};
 
 use super::super::assets::Assets;
@@ -38,14 +38,14 @@ fn dominant_tile(counts: [u32; 3]) -> TileKind {
 
 /// Clamped tile rectangle covered by the camera.
 fn tile_bounds(camera: &Camera2D, w: f32, h: f32) -> (i32, i32, i32, i32) {
-    let zoom = camera.zoom.max(1e-4);
+    let zoom = camera.zoom().max(1e-4);
     let half_w = w * 0.5 / zoom;
     let half_h = h * 0.5 / zoom;
     (
-        (((camera.position.x - half_w) / TILE).floor() as i32).clamp(0, MAP_W - 1),
-        (((camera.position.x + half_w) / TILE).ceil() as i32).clamp(0, MAP_W - 1),
-        (((camera.position.y - half_h) / TILE).floor() as i32).clamp(0, MAP_H - 1),
-        (((camera.position.y + half_h) / TILE).ceil() as i32).clamp(0, MAP_H - 1),
+        (((camera.position().x - half_w) / TILE).floor() as i32).clamp(0, MAP_W - 1),
+        (((camera.position().x + half_w) / TILE).ceil() as i32).clamp(0, MAP_W - 1),
+        (((camera.position().y - half_h) / TILE).floor() as i32).clamp(0, MAP_H - 1),
+        (((camera.position().y + half_h) / TILE).ceil() as i32).clamp(0, MAP_H - 1),
     )
 }
 

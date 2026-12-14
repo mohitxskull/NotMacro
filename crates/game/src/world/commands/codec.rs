@@ -1,6 +1,6 @@
 //! Binary encoding and decoding for [`PlayerCommand`].
 
-use notmacro_engine::persistence::{ByteReader, ByteWriter, PersistenceError};
+use notmacro_engine::prelude::{ByteReader, ByteWriter, PersistenceError};
 
 use super::{PlayerCommand, UnitKind};
 

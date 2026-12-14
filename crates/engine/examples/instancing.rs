@@ -23,9 +23,9 @@
 use std::error::Error;
 use std::time::Instant;
 
+use notmacro_engine::prelude::Engine;
 use notmacro_engine::renderer::{Camera2D, DrawCommand, Renderer};
 use notmacro_engine::resources::Resources;
-use notmacro_engine::Engine;
 
 /// Entity count used when `--entities` is not supplied.
 const DEFAULT_ENTITIES: usize = 10_000;
@@ -53,12 +53,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    let engine = Engine::new()?;
+    let mut engine = Engine::new()?;
+    // This example is a benchmark: pace it high, then remove the pacing cap and
+    // vsync so the renderer, not the display, is the measured limit.
+    engine.set_frame_rate(240.0);
+    engine.set_vsync(false);
+    engine.set_uncapped(true);
     engine.run_with_teardown(
         move |engine| Bench::new(engine, config),
         |engine, bench| bench.frame(engine),
         |engine, bench| {
-            let gl = &engine.context.gl;
+            let gl = engine.context.gl();
             let Bench {
                 renderer,
                 mut resources,
@@ -156,12 +161,12 @@ impl Bench {
     /// Runs inside `run_with`'s setup closure, i.e. on the first frame with
     /// the GL context current, which is where GPU resources must be created.
     fn new(engine: &mut Engine, config: Config) -> Self {
-        let size = engine.context.window.inner_size();
+        let size = engine.context.window().inner_size();
         let width = size.width.max(1) as f32;
         let height = size.height.max(1) as f32;
 
         let mut resources = Resources::new();
-        let renderer = Renderer::new(&engine.context.gl, &mut resources).unwrap_or_else(|error| {
+        let renderer = Renderer::new(engine.context.gl(), &mut resources).unwrap_or_else(|error| {
             eprintln!("bench: failed to create renderer: {error}");
             std::process::exit(1);
         });
@@ -195,7 +200,7 @@ impl Bench {
         self.last_frame = now;
 
         let elapsed = self.start.elapsed().as_secs_f32();
-        let size = engine.context.window.inner_size();
+        let size = engine.context.window().inner_size();
         self.renderer
             .set_viewport(size.width.max(1) as f32, size.height.max(1) as f32);
         self.renderer.set_camera(self.camera);
@@ -215,8 +220,8 @@ impl Bench {
             });
         }
 
-        self.renderer.flush(&engine.context.gl, &self.resources);
-        self.resources.flush_deletions(&engine.context.gl);
+        self.renderer.flush(engine.context.gl(), &self.resources);
+        self.resources.flush_deletions(engine.context.gl());
 
         // Exponential moving average keeps the readout stable while remaining
         // responsive to real changes in frame time.
@@ -252,7 +257,7 @@ impl Bench {
 
         let title =
             format!("NotMacro bench | {fps:.0} fps | {entities} entities | {batches} batches");
-        engine.context.window.set_title(&title);
+        engine.context.window().set_title(&title);
     }
 }
 

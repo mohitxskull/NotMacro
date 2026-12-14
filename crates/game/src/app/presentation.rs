@@ -2,7 +2,7 @@
 //!
 //! Rendering is allowed to be expressive as long as it never feeds back into
 //! the simulation. These animations are driven by the simulation tick through
-//! [`notmacro_engine::anim::Animator`]: one `update` per elapsed tick, no wall
+//! [`notmacro_engine::prelude::Animator`]: one `update` per elapsed tick, no wall
 //! clock and no frame-rate dependence. Replaying the same tick sequence always
 //! selects the same frames.
 
@@ -46,7 +46,7 @@ fn indexed_clip(frames: usize, ticks_per_frame: u32) -> AnimationClip {
 /// advancing every tick. That keeps a long stall (or a big tick jump after
 /// loading) from becoming an O(ticks) loop.
 fn advance(animator: &mut Animator, ticks: u64) {
-    let period = animator.clip.duration_ticks().max(1);
+    let period = animator.clip().duration_ticks().max(1);
     for _ in 0..ticks % period {
         animator.update();
     }

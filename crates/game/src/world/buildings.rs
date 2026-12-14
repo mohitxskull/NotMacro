@@ -47,8 +47,25 @@ impl BuildingKind {
 /// `Position`, `Team` and `Health` live in the shared engine components.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Building {
-    pub kind: BuildingKind,
-    pub team: u8,
+    kind: BuildingKind,
+    team: u8,
+}
+
+impl Building {
+    /// Creates a building component for `kind` owned by `team`.
+    pub const fn new(kind: BuildingKind, team: u8) -> Self {
+        Self { kind, team }
+    }
+
+    /// The building type.
+    pub const fn kind(self) -> BuildingKind {
+        self.kind
+    }
+
+    /// The owning team.
+    pub const fn team(self) -> u8 {
+        self.team
+    }
 }
 
 impl Game {
@@ -65,7 +82,7 @@ impl Game {
             Position::new(x, y),
             Health::new(kind.max_health()),
             Team(team),
-            Building { kind, team },
+            Building::new(kind, team),
             stable,
         ));
         self.register_stable(stable, entity);
@@ -90,7 +107,7 @@ impl Game {
         self.ecs
             .query::<(&Building, &Team)>()
             .iter()
-            .filter(|(building, owner)| building.team == team && owner.0 == team)
+            .filter(|(building, owner)| building.team() == team && owner.0 == team)
             .count()
     }
 
@@ -113,8 +130,8 @@ impl Game {
 pub(crate) fn count_buildings_of_kind(ecs: &Ecs, team: u8, kind: BuildingKind) -> usize {
     ecs.query::<(&Building, &Team)>()
         .iter()
-        .filter(|(building, owner)| building.team == team && owner.0 == team)
-        .filter(|(building, _)| building.kind == kind)
+        .filter(|(building, owner)| building.team() == team && owner.0 == team)
+        .filter(|(building, _)| building.kind() == kind)
         .count()
 }
 
@@ -129,9 +146,9 @@ pub(crate) fn lowest_building(
     let mut found: Option<(StableId, Entity, Position)> = None;
     ecs.for_each_ordered::<(&StableId, &Position, &Building, &Team), _>(
         |entity, (stable, pos, building, owner)| {
-            if building.team == team
+            if building.team() == team
                 && owner.0 == team
-                && building.kind == kind
+                && building.kind() == kind
                 && found.is_none_or(|(best, _, _)| *stable < best)
             {
                 found = Some((*stable, entity, *pos));

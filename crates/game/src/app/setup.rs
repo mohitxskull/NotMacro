@@ -16,8 +16,8 @@ use super::screen::Screen;
 use super::state::{AppState, CAMERA_START, PARTICLE_CAPACITY, PARTICLE_SEED, SEED};
 
 pub(super) fn setup(engine: &mut Engine) -> AppState {
-    let gl = &engine.context.gl;
-    let size = engine.context.window.inner_size();
+    let gl = engine.context.gl();
+    let size = engine.context.window().inner_size();
     let mut resources = Resources::new();
     let renderer = Renderer::new(gl, &mut resources).expect("failed to create the 2D renderer");
     let assets =
@@ -26,10 +26,7 @@ pub(super) fn setup(engine: &mut Engine) -> AppState {
         .expect("failed to create the post-process pass");
     // A subtle vignette: the chain is always exercised, but the corners only
     // darken slightly so gameplay stays readable.
-    post.set_settings(PostSettings {
-        vignette: 0.35,
-        ..PostSettings::default()
-    });
+    post.set_settings(PostSettings::default().with_vignette(0.35));
     let lighting = LightMap::new(gl, &mut resources, size.width, size.height)
         .expect("failed to create the 2D light map");
     let game = Game::new(SEED);

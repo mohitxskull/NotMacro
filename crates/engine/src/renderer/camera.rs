@@ -5,19 +5,19 @@ use glam::{Mat4, Vec2, Vec4};
 /// Highest level-of-detail bucket returned by [`Camera2D::lod`].
 ///
 /// LOD buckets run `0..=MAX_LOD`, from full detail to the coarsest view.
-pub const MAX_LOD: u8 = 2;
+pub(crate) const MAX_LOD: u8 = 2;
 
 /// Orthographic 2D camera with optional integer pixel snapping.
 #[derive(Clone, Copy, Debug)]
 pub struct Camera2D {
     /// World-space point at the centre of the screen (Y-down).
-    pub position: Vec2,
+    position: Vec2,
     /// Pixels per world unit. Larger = zoomed in.
-    pub zoom: f32,
+    zoom: f32,
     /// View rotation in radians (counter-clockwise in world space).
-    pub rotation: f32,
+    rotation: f32,
     /// Round zoom and camera position to whole units for crisp pixel art.
-    pub integer_scaling: bool,
+    integer_scaling: bool,
 }
 
 impl Default for Camera2D {
@@ -44,6 +44,46 @@ impl Camera2D {
             zoom,
             ..Self::default()
         }
+    }
+
+    /// World-space point at the centre of the screen (Y-down).
+    pub fn position(&self) -> Vec2 {
+        self.position
+    }
+
+    /// Moves the camera centre.
+    pub fn set_position(&mut self, position: Vec2) {
+        self.position = position;
+    }
+
+    /// Pixels per world unit.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sets the zoom, clamped to [`Camera2D::MIN_ZOOM`]..=[`Camera2D::MAX_ZOOM`].
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+    }
+
+    /// View rotation in radians.
+    pub fn rotation(&self) -> f32 {
+        self.rotation
+    }
+
+    /// Sets the view rotation in radians.
+    pub fn set_rotation(&mut self, rotation: f32) {
+        self.rotation = rotation;
+    }
+
+    /// Whether zoom and position are snapped to whole pixels.
+    pub fn integer_scaling(&self) -> bool {
+        self.integer_scaling
+    }
+
+    /// Enables or disables integer pixel snapping.
+    pub fn set_integer_scaling(&mut self, enabled: bool) {
+        self.integer_scaling = enabled;
     }
 
     fn effective_zoom(&self) -> f32 {

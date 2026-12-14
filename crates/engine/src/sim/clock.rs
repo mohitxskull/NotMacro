@@ -48,8 +48,7 @@ fn seconds_to_nanos(seconds: f64) -> u64 {
 /// `Simulation` does not know about gameplay. Callers either use
 /// [`Simulation::advance`] to drive a callback once per due tick, or use
 /// [`Simulation::step_due_ticks`] to advance the clock and run their own
-/// systems for the returned number of ticks (this is what `Game::advance`
-/// does).
+/// systems for the returned number of ticks.
 pub struct Simulation {
     /// Number of fixed ticks executed so far. Never resets except via
     /// [`Simulation::reset`].
@@ -86,7 +85,7 @@ impl Simulation {
         }
     }
 
-    /// Deterministicallyinitializes a ChaCha20 generator from a `u64` seed.
+    /// Deterministically initializes a ChaCha20 generator from a `u64` seed.
     ///
     /// This is the *only* sanctioned way to obtain randomness in the engine.
     pub fn seeded_rng(seed: u64) -> ChaCha20Rng {
@@ -123,7 +122,7 @@ impl Simulation {
     ///
     /// No clamping happens here: `advance(1.0, ..)` always means exactly 60
     /// ticks. Frame loops should clamp their delta themselves (see
-    /// [`FixedClock::MAX_FRAME_SECONDS`] and `Game::advance`).
+    /// [`FixedClock::MAX_FRAME_SECONDS`]).
     ///
     /// The delta is converted to nanoseconds **once** (rounding to nearest);
     /// the accumulator itself is integer. The accumulator is not consumed;
@@ -157,9 +156,9 @@ impl Simulation {
     /// Advances exactly one tick for manual stepping, leaving the accumulator
     /// untouched.
     ///
-    /// [`Simulation::consume_tick`] and manual callers (such as the game's
-    /// `Game::tick`) both go through the private `advance_tick`, so the tick
-    /// counter has a single increment site and the two paths cannot diverge.
+    /// [`Simulation::consume_tick`] and manual callers both go through the
+    /// private `advance_tick`, so the tick counter has a single increment site
+    /// and the two paths cannot diverge.
     pub fn force_tick(&mut self) {
         self.advance_tick();
     }

@@ -34,7 +34,4 @@ mod tests;
 
 pub use chain::{PostProcess, BLOOM_LEVELS};
 pub use settings::{PostEffect, PostSettings};
-pub use shaders::{
-    bright_pass, grade_color, luminance, tone_map, vignette_factor, BLUR_FRAGMENT_SHADER_SRC,
-    BRIGHT_PASS_FRAGMENT_SHADER_SRC, COMPOSITE_FRAGMENT_SHADER_SRC, POST_VERTEX_SHADER_SRC,
-};
+pub use shaders::{bright_pass, grade_color, luminance, tone_map, vignette_factor};

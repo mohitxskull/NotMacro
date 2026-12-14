@@ -1,9 +1,9 @@
 //! Situation metrics, plan arbitration and leaf execution.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::Position;
-use notmacro_engine::rng::system;
-use notmacro_engine::sim::Simulation;
+use notmacro_engine::prelude::system;
+use notmacro_engine::prelude::EntityHandle as Entity;
+use notmacro_engine::prelude::Position;
+use notmacro_engine::prelude::Simulation;
 
 use super::hsm::AiWorld;
 use super::plan::{AiPlan, AiState};

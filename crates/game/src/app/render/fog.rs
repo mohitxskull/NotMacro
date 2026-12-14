@@ -1,6 +1,6 @@
 //! Fog-of-war rendering: per-tile state and merged run quads.
 
-use notmacro_engine::renderer::{DrawCommand, Renderer};
+use notmacro_engine::prelude::{DrawCommand, Renderer};
 use notmacro_game::world::Game;
 
 use super::super::TILE;

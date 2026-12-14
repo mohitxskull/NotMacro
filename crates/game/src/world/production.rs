@@ -183,12 +183,12 @@ pub(crate) fn queue_unit_in(
     let cost = unit_cost(kind);
     if !resources
         .get(index)
-        .is_some_and(|pool| pool.minerals >= cost)
+        .is_some_and(|pool| pool.can_afford(cost))
     {
         build_events.push(BuildEvent::InsufficientResources { team });
         return false;
     }
-    resources[index].minerals -= cost;
+    resources[index].spend(cost);
     queues[index].push_back(ProductionOrder {
         kind,
         remaining: build_ticks(kind),

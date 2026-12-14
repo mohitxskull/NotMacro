@@ -27,7 +27,7 @@ fn main() {
         "clip: {} frames, {} ticks per pass, looping = {}",
         clip.frame_count(),
         clip.duration_ticks(),
-        clip.looping,
+        clip.looping(),
     );
 
     let mut animator = Animator::new(clip);

@@ -1,8 +1,7 @@
 //! RTS-specific ECS components.
 //!
-//! These used to live in `notmacro_engine::ecs`, which leaked genre-specific
-//! concepts into the engine. They now belong to the game; the engine ECS keeps
-//! only generic primitives (`Position`, `Velocity`, `Health`).
+//! The engine ECS provides only generic primitives (`Position`, `Velocity`,
+//! `Health`); the genre-specific components in this module belong to the game.
 //!
 //! All components are plain `Copy` integer data: no floats, no wall clock.
 
@@ -45,7 +44,7 @@ pub struct AttackCooldown(pub u32);
 /// Marker/data for a projectile entity.
 ///
 /// Projectile coordinates are stored as fixed-point 1/16 tile units in
-/// `fx`/`fy`; [`notmacro_engine::ecs::Position`] mirrors the rounded tile for
+/// `fx`/`fy`; [`notmacro_engine::prelude::Position`] mirrors the rounded tile for
 /// rendering and queries. `velocity.dx`/`velocity.dy` are also in 1/16 tile
 /// units per tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

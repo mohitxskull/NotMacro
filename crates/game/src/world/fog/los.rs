@@ -1,6 +1,6 @@
 //! Recursive shadowcasting with exact integer slopes.
 
-use notmacro_engine::ecs::Position;
+use notmacro_engine::prelude::Position;
 
 use super::super::map::{in_bounds, tile_index};
 

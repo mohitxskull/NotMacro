@@ -6,16 +6,17 @@
 //! callers that need the same result without a GPU.
 
 /// GLSL 330 core vertex shader: one oversized triangle covering the viewport.
-pub const POST_VERTEX_SHADER_SRC: &str = include_str!("../../../shaders/post.vert.glsl");
+pub(crate) const POST_VERTEX_SHADER_SRC: &str = include_str!("../../../shaders/post.vert.glsl");
 
 /// GLSL 330 core bright-pass fragment shader. Keeps the colour above
 /// `u_threshold` (weighted by the Rec. 709 luminance) for the bloom blur.
-pub const BRIGHT_PASS_FRAGMENT_SHADER_SRC: &str = include_str!("../../../shaders/bright.frag.glsl");
+pub(crate) const BRIGHT_PASS_FRAGMENT_SHADER_SRC: &str =
+    include_str!("../../../shaders/bright.frag.glsl");
 
 /// GLSL 330 core separable Gaussian blur fragment shader. `u_direction` is
 /// `(1, 0)` for the horizontal pass and `(0, 1)` for the vertical one;
 /// `u_texel` is one over the target size in pixels.
-pub const BLUR_FRAGMENT_SHADER_SRC: &str = include_str!("../../../shaders/blur.frag.glsl");
+pub(crate) const BLUR_FRAGMENT_SHADER_SRC: &str = include_str!("../../../shaders/blur.frag.glsl");
 
 /// GLSL 330 core composite fragment shader: bloom add, Reinhard tone mapping
 /// with exposure, gain/saturation/contrast grading and the vignette. The
@@ -23,7 +24,7 @@ pub const BLUR_FRAGMENT_SHADER_SRC: &str = include_str!("../../../shaders/blur.f
 /// optional overlay on the final image.
 ///
 /// [`PostEffect`]: super::PostEffect
-pub const COMPOSITE_FRAGMENT_SHADER_SRC: &str =
+pub(crate) const COMPOSITE_FRAGMENT_SHADER_SRC: &str =
     include_str!("../../../shaders/composite.frag.glsl");
 
 /// Rec. 709 luminance of a linear RGB colour.

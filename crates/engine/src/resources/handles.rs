@@ -11,23 +11,19 @@ new_key_type! {
     pub struct RenderTarget;
 }
 
-impl Texture2D {
-    /// Stable numeric form of this handle, useful as a sort/grouping key.
-    pub fn as_u64(self) -> u64 {
-        self.data().as_ffi()
-    }
+/// Gives each generational handle the same stable numeric form.
+macro_rules! handle_key {
+    ($($handle:ty),* $(,)?) => {
+        $(
+            impl $handle {
+                /// Stable numeric form of this handle, useful as a sort or
+                /// grouping key.
+                pub fn as_u64(self) -> u64 {
+                    self.data().as_ffi()
+                }
+            }
+        )*
+    };
 }
 
-impl Shader {
-    /// Stable numeric form of this handle.
-    pub fn as_u64(self) -> u64 {
-        self.data().as_ffi()
-    }
-}
-
-impl RenderTarget {
-    /// Stable numeric form of this handle.
-    pub fn as_u64(self) -> u64 {
-        self.data().as_ffi()
-    }
-}
+handle_key!(Texture2D, Shader, RenderTarget);

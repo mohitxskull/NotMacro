@@ -2,7 +2,7 @@
 //!
 //! ## Approach: sectioned state snapshot
 //!
-//! The payload is a [`SectionedSave`](notmacro_engine::persistence::SectionedSave)
+//! The payload is a [`SectionedSave`](notmacro_engine::prelude::SectionedSave)
 //! (magic `NMS2`, `Schema::CURRENT` = `{ id: 1, version: 1 }`) carrying one
 //! length-prefixed section per concern. Restoring rebuilds the world directly
 //! from those sections: there is no re-simulation, so restore cost does not
@@ -13,7 +13,7 @@
 //! | key    | name        | contents                                             |
 //! |--------|-------------|------------------------------------------------------|
 //! | `0x00` | `FORMAT`    | `NMG1` magic + `u16` payload version                  |
-//! | `0x01` | `SIM`       | [`Simulation::snapshot`](notmacro_engine::sim::Simulation) (tick, seed, RNG, accumulator) |
+//! | `0x01` | `SIM`       | [`Simulation::snapshot`](notmacro_engine::prelude::Simulation) (tick, seed, RNG, accumulator) |
 //! | `0x02` | `TILES`     | tilemap bytes                                        |
 //! | `0x03` | `ENTITIES`  | `next_stable_id` + every entity: stable id + bundle  |
 //! | `0x04` | `RESOURCES` | per-team mineral stockpiles                          |
@@ -48,7 +48,7 @@
 mod entities;
 mod sections;
 
-use notmacro_engine::persistence::{PersistenceError, Snapshot};
+use notmacro_engine::prelude::{PersistenceError, Snapshot};
 
 use super::Game;
 

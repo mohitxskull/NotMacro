@@ -39,20 +39,13 @@ impl PostEffect {
 /// [`PostProcess::set_settings`]: super::PostProcess::set_settings
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostSettings {
-    /// Linear exposure applied before tone mapping (`0..=8`).
-    pub exposure: f32,
-    /// Luminance above which pixels contribute to bloom (`0..=4`).
-    pub bloom_threshold: f32,
-    /// How strongly the blurred bloom is added back (`0..=4`).
-    pub bloom_strength: f32,
-    /// Colour saturation, `0` is greyscale, `1` is unchanged (`0..=2`).
-    pub saturation: f32,
-    /// Contrast around mid-grey, `1` is unchanged (`0..=2`).
-    pub contrast: f32,
-    /// Vignette amount, `0` is off and `1` fully darkens the corners (`0..=1`).
-    pub vignette: f32,
-    /// Per-channel gain applied before saturation/contrast (`0..=2` each).
-    pub grade: [f32; 3],
+    exposure: f32,
+    bloom_threshold: f32,
+    bloom_strength: f32,
+    saturation: f32,
+    contrast: f32,
+    vignette: f32,
+    grade: [f32; 3],
 }
 
 impl Default for PostSettings {
@@ -79,6 +72,83 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
 }
 
 impl PostSettings {
+    /// Linear exposure applied before tone mapping (`0..=8`).
+    pub fn exposure(&self) -> f32 {
+        self.exposure
+    }
+
+    /// Luminance above which pixels contribute to bloom (`0..=4`).
+    pub fn bloom_threshold(&self) -> f32 {
+        self.bloom_threshold
+    }
+
+    /// How strongly the blurred bloom is added back (`0..=4`).
+    pub fn bloom_strength(&self) -> f32 {
+        self.bloom_strength
+    }
+
+    /// Colour saturation (`0` greyscale, `1` unchanged, `0..=2`).
+    pub fn saturation(&self) -> f32 {
+        self.saturation
+    }
+
+    /// Contrast around mid-grey (`1` unchanged, `0..=2`).
+    pub fn contrast(&self) -> f32 {
+        self.contrast
+    }
+
+    /// Vignette amount (`0` off, `1` fully dark corners, `0..=1`).
+    pub fn vignette(&self) -> f32 {
+        self.vignette
+    }
+
+    /// Per-channel gain applied before saturation/contrast (`0..=2` each).
+    pub fn grade(&self) -> [f32; 3] {
+        self.grade
+    }
+
+    /// Returns a copy with the vignette amount set (clamped by [`Self::sanitized`]).
+    pub fn with_vignette(mut self, vignette: f32) -> Self {
+        self.vignette = vignette;
+        self
+    }
+
+    /// Returns a copy with the exposure set (clamped by [`Self::sanitized`]).
+    pub fn with_exposure(mut self, exposure: f32) -> Self {
+        self.exposure = exposure;
+        self
+    }
+
+    /// Returns a copy with the bloom threshold set.
+    pub fn with_bloom_threshold(mut self, bloom_threshold: f32) -> Self {
+        self.bloom_threshold = bloom_threshold;
+        self
+    }
+
+    /// Returns a copy with the bloom strength set.
+    pub fn with_bloom_strength(mut self, bloom_strength: f32) -> Self {
+        self.bloom_strength = bloom_strength;
+        self
+    }
+
+    /// Returns a copy with the saturation set.
+    pub fn with_saturation(mut self, saturation: f32) -> Self {
+        self.saturation = saturation;
+        self
+    }
+
+    /// Returns a copy with the contrast set.
+    pub fn with_contrast(mut self, contrast: f32) -> Self {
+        self.contrast = contrast;
+        self
+    }
+
+    /// Returns a copy with the per-channel grade set.
+    pub fn with_grade(mut self, grade: [f32; 3]) -> Self {
+        self.grade = grade;
+        self
+    }
+
     /// Return a copy with every field finite and clamped to its valid range.
     pub fn sanitized(self) -> Self {
         let defaults = PostSettings::default();

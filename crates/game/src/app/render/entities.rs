@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use notmacro_engine::renderer::{Camera2D, DrawCommand, Renderer};
+use notmacro_engine::prelude::{Camera2D, DrawCommand, Renderer};
 use notmacro_game::world::{BuildingKind, BuildingView, Game, SpriteView, UnitKind};
 
 use super::super::assets::Assets;

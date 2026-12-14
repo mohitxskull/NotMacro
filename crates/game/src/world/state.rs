@@ -43,7 +43,7 @@ impl Game {
             checksum_workers: checksum::default_workers(),
         };
         for pool in &mut game.economy.resources {
-            pool.minerals = economy::STARTING_MINERALS;
+            pool.set(economy::STARTING_MINERALS);
         }
         game.generate_map();
         game.spawn_armies();
@@ -65,7 +65,7 @@ impl Game {
     /// The buffers are map-sized and zeroed so the value is still a valid
     /// (if empty) world if restore is never called.
     ///
-    /// [`Snapshot::restore`]: notmacro_engine::persistence::Snapshot::restore
+    /// [`Snapshot::restore`]: notmacro_engine::prelude::Snapshot::restore
     pub fn empty(seed: u64) -> Self {
         let len = (MAP_W * MAP_H) as usize;
         Self {
@@ -137,7 +137,7 @@ impl Game {
     ///
     /// This is a host/debug facility: the simulation never reads it, so it has
     /// no effect on determinism or the checksum. Call
-    /// [`Profiler::report`](notmacro_engine::profiler::Profiler::report) to get
+    /// [`Profiler::report`](notmacro_engine::prelude::Profiler::report) to get
     /// a sorted snapshot.
     pub fn profiler(&self) -> &Profiler {
         &self.profiler

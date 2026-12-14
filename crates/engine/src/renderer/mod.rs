@@ -45,30 +45,21 @@ mod texture_array;
 #[cfg(test)]
 mod tests;
 
-// Low-level batch plumbing stays public for engine internals and tests; games
-// build draw lists through `DrawCommand`.
+// Games build draw lists through `DrawCommand`; batch internals stay inside
+// the crate.
 pub use batch::DrawCommand;
-#[doc(hidden)]
-pub use batch::{ArrayBinding, ArraySlice, Batch};
 pub use camera::Camera2D;
-#[doc(hidden)]
-pub use camera::MAX_LOD;
 pub use lighting::{
-    attenuation, clamp_ambient, light_contribution, sample_lights, LightMap, PointLight,
-    APPLY_FRAGMENT_SHADER_SRC, APPLY_VERTEX_SHADER_SRC, LIGHT_FRAGMENT_SHADER_SRC,
-    LIGHT_VERTEX_SHADER_SRC, MAX_LIGHT,
+    attenuation, clamp_ambient, light_contribution, sample_lights, LightMap, PointLight, MAX_LIGHT,
 };
 pub use post::{
     bright_pass, grade_color, luminance, tone_map, vignette_factor, PostEffect, PostProcess,
-    PostSettings, BLOOM_LEVELS, BLUR_FRAGMENT_SHADER_SRC, BRIGHT_PASS_FRAGMENT_SHADER_SRC,
-    COMPOSITE_FRAGMENT_SHADER_SRC, POST_VERTEX_SHADER_SRC,
+    PostSettings, BLOOM_LEVELS,
 };
-#[doc(hidden)]
-pub use sprite_shaders::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
-// GPU-only handle with no game consumer yet; see the module docs for why it is
-// hidden rather than advertised as public API.
-#[doc(hidden)]
+// Public because `DrawCommand::ArraySprite` carries it; see the module docs.
 pub use texture_array::TextureArray;
+
+use sprite_shaders::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
 
 use glow::HasContext;
 
@@ -210,11 +201,6 @@ impl Renderer {
     /// The camera currently used for rendering.
     pub fn camera(&self) -> &Camera2D {
         &self.camera
-    }
-
-    /// Mutable access to the camera (e.g. to pan during a frame).
-    pub fn camera_mut(&mut self) -> &mut Camera2D {
-        &mut self.camera
     }
 
     /// Level-of-detail bucket for the current camera, see [`Camera2D::lod`].

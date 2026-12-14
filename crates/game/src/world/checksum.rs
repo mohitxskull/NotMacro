@@ -62,7 +62,7 @@ impl Game {
     /// [`Game::checksum`] with an explicit worker hint.
     ///
     /// The row transform runs through
-    /// [`par_map_deterministic`](notmacro_engine::jobs::par_map_deterministic),
+    /// [`par_map_deterministic`](notmacro_engine::prelude::par_map_deterministic),
     /// which stores results by input index, so the returned hash is independent
     /// of the worker count (and of scheduling). Exposed for the determinism
     /// test that asserts exactly that.
@@ -190,7 +190,9 @@ impl Game {
             self.ecs
                 .query::<(&StableId, &Position, &Health, &Team, &Building)>()
                 .iter()
-                .map(|(id, p, h, t, b)| (id.get(), p.x, p.y, h.current, h.max, t.0, b.kind.code())),
+                .map(|(id, p, h, t, b)| {
+                    (id.get(), p.x, p.y, h.current, h.max, t.0, b.kind().code())
+                }),
         );
         scratch.buildings.sort_by_key(|row| row.0);
         for &row in &scratch.buildings {
@@ -204,7 +206,7 @@ impl Game {
         }
 
         for team in 0..TEAM_COUNT {
-            hash.add_i32(self.economy.resources[team].minerals);
+            hash.add_i32(self.economy.resources[team].minerals());
             hash.add_u32(self.economy.queues[team].len() as u32);
             for order in &self.economy.queues[team] {
                 hash.add_u8(production::kind_code(order.kind));

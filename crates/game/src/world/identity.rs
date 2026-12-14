@@ -21,9 +21,14 @@ use super::Game;
 /// never reused, so they are stable across despawn/respawn churn and across a
 /// save/restore round trip.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StableId(pub u64);
+pub struct StableId(u64);
 
 impl StableId {
+    /// Wraps a raw integer, e.g. when decoding a save.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
     /// The raw integer value, used by the save codec and the checksum.
     pub const fn get(self) -> u64 {
         self.0
@@ -35,7 +40,7 @@ impl StableId {
 /// Free function so callers that already borrow `Game` fields disjointly (for
 /// example [`Game::spawn_armies`]) can use it without borrowing all of `self`.
 pub(super) fn take_stable_id(next: &mut u64) -> StableId {
-    let id = StableId(*next);
+    let id = StableId::new(*next);
     *next += 1;
     id
 }

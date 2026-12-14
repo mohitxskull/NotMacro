@@ -2,6 +2,7 @@
 
 use image::{Rgba, RgbaImage};
 
+/// Writes one pixel, ignoring coordinates outside the image.
 #[inline]
 pub fn put(img: &mut RgbaImage, x: u32, y: u32, rgba: [u8; 4]) {
     if x < img.width() && y < img.height() {
@@ -9,6 +10,7 @@ pub fn put(img: &mut RgbaImage, x: u32, y: u32, rgba: [u8; 4]) {
     }
 }
 
+/// Copies `src` into `dst` with its top-left corner at `(dx, dy)`.
 pub fn blit(dst: &mut RgbaImage, src: &RgbaImage, dx: u32, dy: u32) {
     for y in 0..src.height() {
         for x in 0..src.width() {
@@ -18,6 +20,7 @@ pub fn blit(dst: &mut RgbaImage, src: &RgbaImage, dx: u32, dy: u32) {
     }
 }
 
+/// Fills a circle of radius `r` centred at `(cx, cy)`.
 pub fn filled_circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, color: [u8; 4]) {
     let r2 = r * r;
     for y in (cy - r)..=(cy + r) {
@@ -31,6 +34,7 @@ pub fn filled_circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, color: [u8; 
     }
 }
 
+/// Fills the inclusive rectangle `(x0, y0)..=(x1, y1)`.
 pub fn filled_rect(img: &mut RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, color: [u8; 4]) {
     for y in y0..=y1 {
         for x in x0..=x1 {
@@ -39,6 +43,7 @@ pub fn filled_rect(img: &mut RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, colo
     }
 }
 
+/// Draws a line from `(x0, y0)` to `(x1, y1)` with the given thickness.
 pub fn thick_line(
     img: &mut RgbaImage,
     x0: i32,

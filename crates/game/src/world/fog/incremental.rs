@@ -1,7 +1,7 @@
 //! Incremental fog maintenance and the full recompute fallback.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Ecs, Position};
+use notmacro_engine::prelude::EntityHandle as Entity;
+use notmacro_engine::prelude::{Ecs, Position};
 
 use super::super::buildings::Building;
 use super::super::scratch::Scratch;

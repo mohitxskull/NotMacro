@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Position, Velocity};
+use notmacro_engine::prelude::EntityHandle as Entity;
+use notmacro_engine::prelude::{Position, Velocity};
 
 use super::flowfield::{FlowField, INF_DIST};
 use super::NEIGHBORS;
@@ -139,7 +139,7 @@ impl Game {
             for index in 0..scratch.move_snapshot.len() {
                 let (entity, stable, pos, order, kind) = scratch.move_snapshot[index];
                 let step_every = step_period(kind);
-                let due = tick.wrapping_add(stable.0).is_multiple_of(step_every);
+                let due = tick.wrapping_add(stable.get()).is_multiple_of(step_every);
                 match order {
                     Order::MoveTo { x, y } => {
                         let target = (x, y);

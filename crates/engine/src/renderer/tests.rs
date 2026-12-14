@@ -4,7 +4,7 @@ use glam::{Vec2, Vec4};
 #[test]
 fn camera_screen_round_trip() {
     let mut cam = Camera2D::new(Vec2::new(123.5, -47.25), 2.5);
-    cam.rotation = 0.7;
+    cam.set_rotation(0.7);
     let (w, h) = (1280.0, 720.0);
     let world = Vec2::new(321.0, 88.0);
     let screen = cam.world_to_screen(world, w, h);

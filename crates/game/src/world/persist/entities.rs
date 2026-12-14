@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Ecs, Health, Position, Velocity};
-use notmacro_engine::persistence::{ByteReader, ByteWriter, PersistenceError};
+use notmacro_engine::prelude::EntityHandle as Entity;
+use notmacro_engine::prelude::{ByteReader, ByteWriter, PersistenceError};
+use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
 
 use super::FORMAT_VERSION;
 use crate::world::{
@@ -86,7 +86,7 @@ impl Game {
                 .query_one_with::<&AttackCooldown, _>(entity, |value| cooldown = Some(value.0));
             let mut building = None;
             self.ecs.query_one_with::<&Building, _>(entity, |value| {
-                building = Some((value.kind.code(), value.team))
+                building = Some((value.kind().code(), value.team()))
             });
             let mut projectile = None;
             self.ecs
@@ -259,10 +259,7 @@ impl SavedEntity {
                     position,
                     health,
                     Team(team),
-                    Building {
-                        kind,
-                        team: building_team,
-                    },
+                    Building::new(kind, building_team),
                     self.stable,
                 )))
             }
@@ -289,7 +286,7 @@ pub(super) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
     }
     let mut entities = Vec::with_capacity(count);
     for _ in 0..count {
-        let stable = StableId(reader.u64()?);
+        let stable = StableId::new(reader.u64()?);
         let mask = reader.u32()?;
         let mut entity = SavedEntity {
             stable,
@@ -327,7 +324,7 @@ pub(super) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
                     y: reader.i32()?,
                 },
                 ORDER_ATTACK => Order::Attack {
-                    entity: StableId(reader.u64()?),
+                    entity: StableId::new(reader.u64()?),
                 },
                 tag => return Err(PersistenceError::InvalidTag { tag }),
             });
@@ -343,7 +340,7 @@ pub(super) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
                 damage: reader.i32()?,
                 team: Team(reader.u8()?),
                 ttl: reader.u32()?,
-                target: StableId(reader.u64()?),
+                target: StableId::new(reader.u64()?),
                 fx: reader.i32()?,
                 fy: reader.i32()?,
             });

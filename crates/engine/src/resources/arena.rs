@@ -27,15 +27,11 @@ impl FilterMode {
 
 /// A framebuffer plus the colour texture it renders into.
 #[derive(Clone, Copy, Debug)]
-pub struct RenderTargetObject {
+pub(crate) struct RenderTargetObject {
     /// The colour attachment, usable as a normal texture handle.
-    pub texture: Texture2D,
+    pub(crate) texture: Texture2D,
     /// The underlying framebuffer object.
-    pub framebuffer: glow::Framebuffer,
-    /// Colour attachment width in pixels.
-    pub width: u32,
-    /// Colour attachment height in pixels.
-    pub height: u32,
+    pub(crate) framebuffer: glow::Framebuffer,
 }
 
 /// Proof that a GPU owner released the handles it was responsible for.
@@ -261,13 +257,11 @@ impl Resources {
         Ok(self.targets.insert(RenderTargetObject {
             texture,
             framebuffer,
-            width,
-            height,
         }))
     }
 
     /// Inspect a render target (texture handle, framebuffer, dimensions).
-    pub fn get_render_target(&self, handle: RenderTarget) -> Option<&RenderTargetObject> {
+    pub(crate) fn get_render_target(&self, handle: RenderTarget) -> Option<&RenderTargetObject> {
         self.targets.get(handle)
     }
 

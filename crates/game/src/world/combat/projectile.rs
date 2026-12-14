@@ -3,8 +3,8 @@
 //! All per-tick working sets live in [`Scratch`](crate::world::scratch::Scratch)
 //! and are cleared/reused instead of reallocated.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Health, Position, Velocity};
+use notmacro_engine::prelude::EntityHandle as Entity;
+use notmacro_engine::prelude::{Health, Position, Velocity};
 
 use super::damage::{attack_cooldown, attack_damage, attack_range, unit_kind_code};
 use crate::world::buildings::Building;

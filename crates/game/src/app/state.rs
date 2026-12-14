@@ -85,7 +85,7 @@ impl AppState {
     /// Everything else (notably the audio stream) is dropped normally when
     /// `self` goes out of scope.
     pub(super) fn shutdown(self, engine: &Engine) {
-        let gl = &engine.context.gl;
+        let gl = engine.context.gl();
         let Self {
             renderer,
             post,

@@ -1,7 +1,7 @@
 //! Snapshot encoding and restore for the AI behaviour stack.
 
-use notmacro_engine::persistence::PersistenceError;
-use notmacro_engine::sim::{Cadence, StateHash};
+use notmacro_engine::prelude::PersistenceError;
+use notmacro_engine::prelude::{Cadence, StateHash};
 
 use super::super::plan::{AiPlan, AiState, AiSub};
 use super::{AiManager, AiStep, AI_DECISION_PERIOD};

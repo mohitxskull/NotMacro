@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Ecs, Position};
-use notmacro_engine::sim::{Cadence, Simulation};
+use notmacro_engine::prelude::EntityHandle as Entity;
+use notmacro_engine::prelude::{Cadence, Simulation};
+use notmacro_engine::prelude::{Ecs, Position};
 
 use super::plan::{AiPlan, AiState, AiSub};
 use super::AI_TEAM;

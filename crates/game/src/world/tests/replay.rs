@@ -1,5 +1,5 @@
 use super::super::*;
-use notmacro_engine::persistence::{PersistenceError, ReplayPlayer, ReplayRecorder, SaveFile};
+use notmacro_engine::prelude::{PersistenceError, ReplayPlayer, ReplayRecorder, SaveFile};
 
 #[test]
 fn replay_based_save_is_rejected_without_mutating() {

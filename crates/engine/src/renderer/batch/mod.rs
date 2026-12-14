@@ -6,8 +6,8 @@ mod sort;
 #[cfg(test)]
 mod tests;
 
-pub use instance::{ArraySlice, DrawCommand};
-pub use sort::{ArrayBinding, Batch};
+pub(crate) use instance::ArraySlice;
+pub use instance::DrawCommand;
 
 pub(super) use instance::{
     configure_instance_attributes, set_instance_pointers, Instance, FLOATS_PER_INSTANCE,
@@ -150,8 +150,8 @@ impl Renderer {
     ///
     /// Commands are bucketed by `layer` (counting sort) and then stably sorted
     /// by texture, so painter's order is correct and equal-texture runs collapse
-    /// into a single instanced draw call. The produced runs are available from
-    /// [`Renderer::last_batches`] after the call.
+    /// into a single instanced draw call. The number of produced runs is
+    /// available from [`Renderer::last_batch_count`] after the call.
     pub fn flush(&mut self, gl: &glow::Context, resources: &Resources) {
         if self.instances.is_empty() {
             self.batcher.clear();
@@ -267,15 +267,6 @@ impl Renderer {
     /// Number of instanced draw calls produced by the last [`Renderer::flush`].
     pub fn last_batch_count(&self) -> usize {
         self.batcher.batches().len()
-    }
-
-    /// The instanced draw calls produced by the last [`Renderer::flush`].
-    ///
-    /// Each [`Batch`] covers a contiguous run of instances that share a layer
-    /// and texture. The list is empty before the first flush and after a flush
-    /// with nothing queued.
-    pub fn last_batches(&self) -> &[Batch] {
-        self.batcher.batches()
     }
 }
 

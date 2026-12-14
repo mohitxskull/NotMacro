@@ -1,5 +1,5 @@
 use super::super::*;
-use notmacro_engine::ecs::Position;
+use notmacro_engine::prelude::Position;
 
 #[test]
 fn checksum_covers_rng_consumption_and_fog_contents() {
@@ -118,7 +118,7 @@ fn checksum_hashes_stable_identity_and_references() {
 
     // A different stable target changes the hash.
     *game.ecs_mut().get_mut::<Order>(unit).unwrap() = Order::Attack {
-        entity: StableId(target.get() + 1),
+        entity: StableId::new(target.get() + 1),
     };
     assert_ne!(
         game.checksum(),
@@ -137,14 +137,14 @@ fn checksum_hashes_stable_identity_and_references() {
             fx: 16,
             fy: 32,
         },
-        StableId(1_000_000),
+        StableId::new(1_000_000),
     ));
     let first = game.checksum();
     *game.ecs_mut().get_mut::<Projectile>(projectile).unwrap() = Projectile {
         damage: 3,
         team: Team(0),
         ttl: 4,
-        target: StableId(target.get() + 1),
+        target: StableId::new(target.get() + 1),
         fx: 16,
         fy: 32,
     };
@@ -156,7 +156,7 @@ fn checksum_hashes_stable_identity_and_references() {
 
     // Changing an entity's own StableId is observable state.
     let before = game.checksum();
-    *game.ecs_mut().get_mut::<StableId>(unit).unwrap() = StableId(999_999);
+    *game.ecs_mut().get_mut::<StableId>(unit).unwrap() = StableId::new(999_999);
     assert_ne!(
         game.checksum(),
         before,

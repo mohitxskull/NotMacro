@@ -179,7 +179,7 @@ pub(super) fn draw_game_hud(
         .production_progress(PLAYER_TEAM)
         .map(|order| (order.kind, order.remaining));
     let (status, production) = cache.hud(
-        resources.minerals,
+        resources.minerals(),
         game.queue_len(PLAYER_TEAM),
         game.building_count(PLAYER_TEAM),
         production,

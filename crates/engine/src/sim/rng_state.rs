@@ -1,5 +1,11 @@
 //! Serialisable RNG state and the draw-counted random methods of
 //! [`Simulation`].
+//!
+//! This is the **authoritative** simulation RNG: a seeded ChaCha20 generator
+//! whose position and draw count are saved and restored exactly. The keyed
+//! SplitMix streams in [`crate::rng`] are a separate, derived facility used for
+//! order-independent draws; they never advance this generator. See the
+//! [`crate::rng`] module docs for the split.
 
 use rand::RngExt;
 

@@ -24,7 +24,7 @@ impl Game {
     /// Advances the fixed clock by `dt_seconds` and runs all systems for each
     /// whole tick that became due. Returns the number of ticks run.
     ///
-    /// The delta is clamped to [`notmacro_engine::sim::FixedClock::MAX_FRAME_SECONDS`] to
+    /// The delta is clamped to [`notmacro_engine::prelude::FixedClock::MAX_FRAME_SECONDS`] to
     /// avoid a huge catch-up burst after a stall. Ticks run one at a time so
     /// every system observes its own tick counter regardless of how the frame
     /// time was batched.
@@ -59,7 +59,7 @@ impl Game {
         F: FnMut(u64) -> Vec<PlayerCommand>,
         G: FnMut(&Self),
     {
-        let dt = dt_seconds.min(notmacro_engine::sim::FixedClock::MAX_FRAME_SECONDS);
+        let dt = dt_seconds.min(notmacro_engine::prelude::FixedClock::MAX_FRAME_SECONDS);
         self.sim.accumulate(dt);
         let mut ran = 0;
         while self.sim.consume_tick() {

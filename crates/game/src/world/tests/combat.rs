@@ -1,5 +1,5 @@
 use super::super::*;
-use notmacro_engine::ecs::Health;
+use notmacro_engine::prelude::Health;
 
 #[test]
 fn combat_produces_events_and_casualties() {
@@ -16,9 +16,9 @@ fn combat_produces_events_and_casualties() {
 fn zero_buildings(game: &mut Game, team: u8, kind: BuildingKind) {
     let targets: Vec<_> = game
         .ecs()
-        .query::<(notmacro_engine::ecs::EntityHandle, &Building)>()
+        .query::<(notmacro_engine::prelude::EntityHandle, &Building)>()
         .iter()
-        .filter(|(_, building)| building.team == team && building.kind == kind)
+        .filter(|(_, building)| building.team() == team && building.kind() == kind)
         .map(|(entity, _)| entity)
         .collect();
     assert!(!targets.is_empty());

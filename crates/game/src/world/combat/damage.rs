@@ -1,7 +1,7 @@
 //! Weapon stats and dead-entity cleanup.
 
-use notmacro_engine::ecs::EntityHandle as Entity;
-use notmacro_engine::ecs::{Health, Position};
+use notmacro_engine::prelude::EntityHandle as Entity;
+use notmacro_engine::prelude::{Health, Position};
 
 use crate::world::buildings::Building;
 use crate::world::events::{BuildEvent, GameEvent};
@@ -76,10 +76,10 @@ impl Game {
             }
             for &(_, pos, building) in &scratch.dead_buildings {
                 build_events.push(BuildEvent::BuildingDestroyed {
-                    team: building.team,
+                    team: building.team(),
                     x: pos.x as f32,
                     y: pos.y as f32,
-                    kind: building.kind.code(),
+                    kind: building.kind().code(),
                 });
             }
         }

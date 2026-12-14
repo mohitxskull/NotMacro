@@ -35,39 +35,36 @@ fn default_settings_are_already_sanitized() {
 
 #[test]
 fn sanitize_clamps_out_of_range_settings() {
-    let settings = PostSettings {
-        exposure: 100.0,
-        bloom_threshold: -1.0,
-        bloom_strength: 9.0,
-        saturation: 5.0,
-        contrast: -2.0,
-        vignette: 2.0,
-        grade: [3.0, -1.0, 1.5],
-    }
-    .sanitized();
-    assert_eq!(settings.exposure, 8.0);
-    assert_eq!(settings.bloom_threshold, 0.0);
-    assert_eq!(settings.bloom_strength, 4.0);
-    assert_eq!(settings.saturation, 2.0);
-    assert_eq!(settings.contrast, 0.0);
-    assert_eq!(settings.vignette, 1.0);
-    assert_eq!(settings.grade, [2.0, 0.0, 1.5]);
+    let settings = PostSettings::default()
+        .with_exposure(100.0)
+        .with_bloom_threshold(-1.0)
+        .with_bloom_strength(9.0)
+        .with_saturation(5.0)
+        .with_contrast(-2.0)
+        .with_vignette(2.0)
+        .with_grade([3.0, -1.0, 1.5])
+        .sanitized();
+    assert_eq!(settings.exposure(), 8.0);
+    assert_eq!(settings.bloom_threshold(), 0.0);
+    assert_eq!(settings.bloom_strength(), 4.0);
+    assert_eq!(settings.saturation(), 2.0);
+    assert_eq!(settings.contrast(), 0.0);
+    assert_eq!(settings.vignette(), 1.0);
+    assert_eq!(settings.grade(), [2.0, 0.0, 1.5]);
 }
 
 #[test]
 fn sanitize_replaces_non_finite_settings() {
-    let settings = PostSettings {
-        exposure: f32::NAN,
-        bloom_threshold: f32::INFINITY,
-        grade: [f32::NEG_INFINITY, f32::NAN, 1.0],
-        ..PostSettings::default()
-    }
-    .sanitized();
-    assert!(settings.exposure.is_finite());
-    assert!(settings.bloom_threshold.is_finite());
-    assert!(settings.grade[0].is_finite());
-    assert!(settings.grade[1].is_finite());
-    assert_eq!(settings.grade[2], 1.0);
+    let settings = PostSettings::default()
+        .with_exposure(f32::NAN)
+        .with_bloom_threshold(f32::INFINITY)
+        .with_grade([f32::NEG_INFINITY, f32::NAN, 1.0])
+        .sanitized();
+    assert!(settings.exposure().is_finite());
+    assert!(settings.bloom_threshold().is_finite());
+    assert!(settings.grade()[0].is_finite());
+    assert!(settings.grade()[1].is_finite());
+    assert_eq!(settings.grade()[2], 1.0);
 }
 
 #[test]

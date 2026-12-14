@@ -8,15 +8,14 @@
 //! This is additive to the single-atlas path: [`crate::renderer::DrawCommand`]
 //! still has its regular 2D variants, and array sprites are a separate variant.
 //!
-//! # Status: hidden, not adopted by the game
+//! # Status: public plumbing, not adopted by the game
 //!
-//! [`TextureArray`] is deliberately `#[doc(hidden)]`: it is a GPU-only handle
-//! whose every method needs a live GL context, so it cannot be exercised by a
-//! headless test, and the game renders terrain from its single procedural atlas
-//! (see `crates/game/src/app/render.rs`) rather than from array layers. The
-//! renderer's `ArraySprite` path already consumes it, so hiding it keeps the
-//! public surface honest instead of advertising an untested API. If terrain
-//! layers ever move to a texture array this module is the place to start.
+//! [`TextureArray`] is a GPU-only handle whose every method needs a live GL
+//! context, so it cannot be exercised by a headless test. It is public because
+//! [`DrawCommand::ArraySprite`](crate::renderer::DrawCommand::ArraySprite)
+//! carries it; the game itself renders terrain from its single procedural
+//! atlas rather than from array layers. If terrain layers ever move to a
+//! texture array this module is the place to start.
 //!
 //! # Ownership
 //!

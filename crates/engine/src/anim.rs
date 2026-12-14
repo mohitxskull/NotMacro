@@ -11,11 +11,11 @@ use crate::procedural::UvRect;
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimationClip {
     /// Frames in playback order.
-    pub frames: Vec<UvRect>,
+    frames: Vec<UvRect>,
     /// Ticks each frame is held. A value of 0 behaves as 1.
-    pub ticks_per_frame: u32,
+    ticks_per_frame: u32,
     /// Whether playback wraps to the first frame after the last.
-    pub looping: bool,
+    looping: bool,
 }
 
 impl AnimationClip {
@@ -26,6 +26,21 @@ impl AnimationClip {
             ticks_per_frame,
             looping,
         }
+    }
+
+    /// Frames in playback order.
+    pub fn frames(&self) -> &[UvRect] {
+        &self.frames
+    }
+
+    /// Ticks each frame is held (0 behaves as 1).
+    pub fn ticks_per_frame(&self) -> u32 {
+        self.ticks_per_frame
+    }
+
+    /// Whether playback wraps after the last frame.
+    pub fn looping(&self) -> bool {
+        self.looping
     }
 
     /// Number of frames in the clip.
@@ -43,11 +58,11 @@ impl AnimationClip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animator {
     /// The clip being played.
-    pub clip: AnimationClip,
+    clip: AnimationClip,
     /// Ticks elapsed since the last reset.
-    pub tick: u64,
+    tick: u64,
     /// When false, [`Animator::update`] does nothing.
-    pub playing: bool,
+    playing: bool,
 }
 
 impl Animator {
@@ -58,6 +73,27 @@ impl Animator {
             tick: 0,
             playing: true,
         }
+    }
+
+    /// The clip being played.
+    pub fn clip(&self) -> &AnimationClip {
+        &self.clip
+    }
+
+    /// Replaces the clip and restarts from tick 0.
+    pub fn set_clip(&mut self, clip: AnimationClip) {
+        self.clip = clip;
+        self.tick = 0;
+    }
+
+    /// Ticks elapsed since the last reset.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// Whether the animator is advancing.
+    pub fn playing(&self) -> bool {
+        self.playing
     }
 
     /// Advance one tick, unless paused or the clip has finished.

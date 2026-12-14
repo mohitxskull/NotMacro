@@ -20,13 +20,38 @@ const INCOME_PER_HQ: i32 = 5;
 /// One team's stockpile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
-    pub minerals: i32,
+    minerals: i32,
 }
 
 impl Resources {
+    /// Creates a stockpile holding `minerals`.
+    pub const fn new(minerals: i32) -> Self {
+        Self { minerals }
+    }
+
+    /// Minerals currently held.
+    pub const fn minerals(self) -> i32 {
+        self.minerals
+    }
+
     /// Whether this stockpile covers `cost`.
     pub fn can_afford(self, cost: i32) -> bool {
         self.minerals >= cost
+    }
+
+    /// Adds income (or any positive adjustment).
+    pub fn add(&mut self, amount: i32) {
+        self.minerals += amount;
+    }
+
+    /// Deducts a cost. Callers check [`Resources::can_afford`] first.
+    pub fn spend(&mut self, cost: i32) {
+        self.minerals -= cost;
+    }
+
+    /// Overwrites the stockpile, e.g. when restoring a save.
+    pub fn set(&mut self, minerals: i32) {
+        self.minerals = minerals;
     }
 }
 
@@ -48,7 +73,7 @@ impl Game {
         for team in 0..TEAM_COUNT {
             let hqs = self.building_count_kind(team as u8, BuildingKind::Hq) as i32;
             if let Some(pool) = self.economy.resources.get_mut(team) {
-                pool.minerals += hqs * INCOME_PER_HQ;
+                pool.add(hqs * INCOME_PER_HQ);
             }
         }
     }

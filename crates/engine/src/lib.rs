@@ -31,17 +31,6 @@ pub mod sim;
 
 mod runtime;
 
-// Facade re-exports: games depend on the engine crate, not on the
-// implementation crates it happens to use internally.
-pub use glam;
-pub use glow;
-pub use rand;
-pub use rand_chacha;
-pub use winit::keyboard::KeyCode;
-
-pub use error::EngineError;
-pub use runtime::Engine;
-
 /// The curated, stable engine API a game should use.
 ///
 /// This is the supported contract: everything here is intended for game code,
@@ -49,19 +38,22 @@ pub use runtime::Engine;
 /// the runtime, renderer, resources, audio, particles, persistence, procedural,
 /// animation, profiling, simulation, ECS, job and RNG types a game needs, plus
 /// the math/RNG crates types cross the boundary through.
+///
+/// This is also the only import root for those types: the crate root does not
+/// re-export them a second time.
 pub mod prelude {
     // Runtime and input.
     pub use crate::context::{Context, InputState};
     pub use crate::error::EngineError;
-    pub use crate::Engine;
-    pub use crate::KeyCode;
+    pub use crate::runtime::Engine;
+    pub use winit::keyboard::KeyCode;
 
     // Third-party types that cross the engine boundary.
-    pub use crate::glam;
-    pub use crate::glam::{Mat4, Vec2, Vec3, Vec4};
-    pub use crate::glow;
-    pub use crate::rand;
-    pub use crate::rand_chacha;
+    pub use glam;
+    pub use glam::{Mat4, Vec2, Vec3, Vec4};
+    pub use glow;
+    pub use rand;
+    pub use rand_chacha;
 
     // Rendering.
     pub use crate::renderer::{
@@ -70,7 +62,7 @@ pub mod prelude {
     };
 
     // GPU resources.
-    pub use crate::resources::{FilterMode, RenderTarget, Resources, Shader, Texture2D};
+    pub use crate::resources::{FilterMode, RenderTarget, Resources, Shader, Teardown, Texture2D};
 
     // Audio.
     pub use crate::audio::{priority, sfx, Audio, AudioBus};
@@ -81,11 +73,14 @@ pub mod prelude {
     // Persistence.
     pub use crate::persistence::{
         ByteReader, ByteWriter, PersistenceError, Replay, ReplayPlayer, ReplayRecorder, SaveFile,
-        Snapshot,
+        Schema, Section, SectionedReader, SectionedSave, Snapshot,
     };
 
     // Procedural content.
-    pub use crate::procedural::{Atlas, AtlasBuilder, GlyphTable, UvRect};
+    pub use crate::procedural::{
+        add_font, blit, filled_circle, filled_rect, glyph_image, glyph_table, put, thick_line,
+        Atlas, AtlasBuilder, GlyphTable, RgbaImage, UvRect, FONT, GLYPH_H, GLYPH_W,
+    };
 
     // Animation.
     pub use crate::anim::{AnimationClip, AnimationSet, Animator};
@@ -104,6 +99,6 @@ pub mod prelude {
         par_for_each_deterministic, par_map_deterministic, JobGraph, JobGraphError,
     };
 
-    // Keyed random streams.
-    pub use crate::rng::{stream, Rng64, SplitMix64};
+    // Keyed random streams and the named system ids.
+    pub use crate::rng::{stream, system, Rng64, SplitMix64};
 }

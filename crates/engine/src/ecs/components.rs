@@ -8,6 +8,7 @@ pub struct Position {
 }
 
 impl Position {
+    /// Creates a tile position.
     pub fn new(x: i32, y: i32) -> Self {
         Self { x, y }
     }
@@ -39,10 +40,12 @@ pub struct Health {
 }
 
 impl Health {
+    /// Creates full health with `max` hit points.
     pub fn new(max: i32) -> Self {
         Self { current: max, max }
     }
 
+    /// Whether the entity has no hit points left.
     pub fn is_dead(self) -> bool {
         self.current <= 0
     }

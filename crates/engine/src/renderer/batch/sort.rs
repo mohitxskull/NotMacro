@@ -23,11 +23,11 @@ use super::instance::{ArraySlice, Instance};
 ///
 /// [`TextureArray`]: crate::renderer::TextureArray
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ArrayBinding {
+pub(crate) struct ArrayBinding {
     /// Raw `GL_TEXTURE_2D_ARRAY` name.
-    pub texture: glow::Texture,
+    pub(crate) texture: glow::Texture,
     /// Layer to sample inside the array.
-    pub layer: u32,
+    pub(crate) layer: u32,
 }
 
 impl ArrayBinding {
@@ -44,17 +44,17 @@ impl ArrayBinding {
 ///
 /// [`Renderer::flush`]: crate::renderer::Renderer::flush
 #[derive(Debug, Eq, PartialEq)]
-pub struct Batch {
+pub(crate) struct Batch {
     /// Layer/Z key shared by every instance in the run.
-    pub layer: i32,
+    pub(crate) layer: i32,
     /// Texture bound for the run. Default for texture-array runs.
-    pub texture: Texture2D,
+    pub(crate) texture: Texture2D,
     /// Index of the first instance in the flush order.
-    pub start: usize,
+    pub(crate) start: usize,
     /// Number of instances in the run.
-    pub count: usize,
+    pub(crate) count: usize,
     /// When set, this run samples a layer of a texture array instead.
-    pub array: Option<ArrayBinding>,
+    pub(crate) array: Option<ArrayBinding>,
 }
 
 /// Reusable layer/texture bucketing state.

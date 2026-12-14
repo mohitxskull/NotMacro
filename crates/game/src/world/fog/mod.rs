@@ -30,7 +30,7 @@ mod los;
 #[cfg(test)]
 mod tests;
 
-use notmacro_engine::ecs::Position;
+use notmacro_engine::prelude::Position;
 
 use super::buildings::Building;
 use super::map::{in_bounds, tile_index, tile_occludes};

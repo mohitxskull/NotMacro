@@ -4,9 +4,9 @@ use winit::keyboard::KeyCode;
 
 /// All per-window state is passed explicitly — no globals or mutable statics.
 pub struct Context {
-    pub window: winit::window::Window,
-    pub gl: glow::Context,
-    pub input: InputState,
+    window: winit::window::Window,
+    gl: glow::Context,
+    input: InputState,
 }
 
 /// Snapshot of the current input state. Updated by `Engine`'s event loop.
@@ -49,11 +49,32 @@ impl InputState {
 }
 
 impl Context {
+    /// Creates a context from an already-created window and GL context.
     pub fn new(window: winit::window::Window, gl: glow::Context) -> Self {
         Self {
             window,
             gl,
             input: InputState::default(),
         }
+    }
+
+    /// The window this context draws to.
+    pub fn window(&self) -> &winit::window::Window {
+        &self.window
+    }
+
+    /// The current GL context.
+    pub fn gl(&self) -> &glow::Context {
+        &self.gl
+    }
+
+    /// The current input snapshot.
+    pub fn input(&self) -> &InputState {
+        &self.input
+    }
+
+    /// Mutable input state, used by the event loop.
+    pub fn input_mut(&mut self) -> &mut InputState {
+        &mut self.input
     }
 }

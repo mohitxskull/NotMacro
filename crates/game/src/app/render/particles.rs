@@ -1,8 +1,8 @@
 //! Demo particle policy: event-driven emitters and their submission.
 
-use notmacro_engine::glam::Vec2;
-use notmacro_engine::particles::{Emitter, ParticleShape, Particles, Range};
-use notmacro_engine::renderer::Renderer;
+use notmacro_engine::prelude::glam::Vec2;
+use notmacro_engine::prelude::Renderer;
+use notmacro_engine::prelude::{Emitter, ParticleShape, Particles, Range};
 use notmacro_game::world::{BuildEvent, GameEvent};
 
 use super::super::TILE;

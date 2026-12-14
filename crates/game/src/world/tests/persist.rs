@@ -1,7 +1,7 @@
 use super::super::*;
 use super::{random_command, xorshift64};
-use notmacro_engine::ecs::{Health, Position, Velocity};
-use notmacro_engine::persistence::{SaveFile, Snapshot};
+use notmacro_engine::prelude::{Health, Position, Velocity};
+use notmacro_engine::prelude::{SaveFile, Snapshot};
 
 #[test]
 fn save_and_load_reproduce_checksum() {
@@ -105,7 +105,7 @@ fn assert_round_trip(game: &Game) {
     // and every component (including embedded references) must match.
     assert_eq!(entity_dump(&loaded), entity_dump(game));
     for (stable, _) in entity_dump(&loaded) {
-        let stable = StableId(stable);
+        let stable = StableId::new(stable);
         let entity = loaded
             .identity
             .index
