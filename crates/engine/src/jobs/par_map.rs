@@ -2,11 +2,24 @@
 
 use std::mem::MaybeUninit;
 
+use super::pool::JobPool;
+
+fn map_sequential<T, R, F>(items: &[T], f: &F) -> Vec<R>
+where
+    F: Fn(usize, &T) -> R,
+{
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| f(index, item))
+        .collect()
+}
+
 /// Maps `f` over `items` in parallel, storing each result at its input index.
 ///
 /// The closure receives the item's index and a shared reference to the item.
-/// Work is split into contiguous chunks (at most `workers` of them, clamped to
-/// the item count) and each chunk is processed by one scoped thread.
+/// A temporary [`JobPool`] with `workers` threads (clamped to the item count)
+/// is created for the call; use [`par_map_in`] to reuse an existing pool.
 ///
 /// # Determinism
 ///
@@ -16,7 +29,7 @@ use std::mem::MaybeUninit;
 ///
 /// # Panics
 ///
-/// Panics if `f` panics (the panic is propagated after the scope joins).
+/// Panics if `f` panics (the panic is propagated after every job finished).
 pub fn par_map_deterministic<T, R, F>(items: &[T], workers: usize, f: F) -> Vec<R>
 where
     T: Sync,
@@ -26,14 +39,30 @@ where
     if items.is_empty() {
         return Vec::new();
     }
-
     let workers = workers.max(1).min(items.len());
     if workers == 1 {
-        return items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| f(i, item))
-            .collect();
+        return map_sequential(items, &f);
+    }
+    let pool = JobPool::new(workers);
+    par_map_in(&pool, items, f)
+}
+
+/// Like [`par_map_deterministic`], but reuses `pool` instead of spawning one.
+///
+/// The pool's worker count decides the chunking (clamped to the item count);
+/// the result is still indexed by input position and independent of it.
+pub fn par_map_in<T, R, F>(pool: &JobPool, items: &[T], f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(usize, &T) -> R + Sync,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let workers = pool.workers().min(items.len());
+    if workers <= 1 {
+        return map_sequential(items, &f);
     }
 
     let chunk_size = items.len().div_ceil(workers);
@@ -44,11 +73,7 @@ where
     let mut out: Vec<MaybeUninit<R>> = Vec::with_capacity(items.len());
     out.resize_with(items.len(), MaybeUninit::uninit);
 
-    // Workers are still spawned per call: `scope` lets them borrow `items`,
-    // `out` and `f` without `'static`, which a persistent pool cannot do safely
-    // without erasing lifetimes. Spawn cost is the remaining overhead; the
-    // per-item allocation/`Option` churn is gone.
-    std::thread::scope(|scope| {
+    pool.scope(|scope| {
         let f_ref = &f;
         for (chunk_index, (chunk_items, chunk_out)) in items
             .chunks(chunk_size)
@@ -66,18 +91,17 @@ where
         }
     });
 
-    // SAFETY: the chunks partition `0..items.len()` exactly once, and every
-    // slot was written before the scope joined. If a worker panicked, the
-    // scope would have propagated that panic instead of reaching this point
-    // (already-written values are then leaked, not dropped twice).
+    // SAFETY: the chunks partition `0..items.len()` exactly once, and the scope
+    // returned only after every slot was written. If a worker panicked, the
+    // scope propagated that panic instead of reaching this point (already
+    // written values are then leaked by `MaybeUninit`, never dropped twice).
     unsafe { out.into_iter().map(|slot| slot.assume_init()).collect() }
 }
 
 /// Applies `f` to every item in parallel, in place.
 ///
-/// Each item is handed to exactly one scoped thread together with its global
-/// index, and the chunks are disjoint mutable slices, so no item is touched
-/// twice.
+/// Each item is handed to exactly one job together with its global index, and
+/// the chunks are disjoint mutable slices, so no item is touched twice.
 ///
 /// # Determinism
 ///
@@ -88,7 +112,7 @@ where
 ///
 /// # Panics
 ///
-/// Panics if `f` panics (the panic is propagated after the scope joins).
+/// Panics if `f` panics (the panic is propagated after every job finished).
 pub fn par_for_each_deterministic<T, F>(items: &mut [T], workers: usize, f: F)
 where
     T: Send,
@@ -97,17 +121,36 @@ where
     if items.is_empty() {
         return;
     }
-
     let workers = workers.max(1).min(items.len());
     if workers == 1 {
-        for (i, item) in items.iter_mut().enumerate() {
-            f(i, item);
+        for (index, item) in items.iter_mut().enumerate() {
+            f(index, item);
+        }
+        return;
+    }
+    let pool = JobPool::new(workers);
+    par_for_each_in(&pool, items, f);
+}
+
+/// Like [`par_for_each_deterministic`], but reuses `pool`.
+pub fn par_for_each_in<T, F>(pool: &JobPool, items: &mut [T], f: F)
+where
+    T: Send,
+    F: Fn(usize, &mut T) + Sync,
+{
+    if items.is_empty() {
+        return;
+    }
+    let workers = pool.workers().min(items.len());
+    if workers <= 1 {
+        for (index, item) in items.iter_mut().enumerate() {
+            f(index, item);
         }
         return;
     }
 
     let chunk_size = items.len().div_ceil(workers);
-    std::thread::scope(|scope| {
+    pool.scope(|scope| {
         let f_ref = &f;
         for (chunk_index, chunk) in items.chunks_mut(chunk_size).enumerate() {
             let base = chunk_index * chunk_size;

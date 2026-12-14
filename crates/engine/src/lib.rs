@@ -115,7 +115,7 @@ pub mod prelude {
 
     // Deterministic parallelism.
     pub use crate::jobs::{
-        par_for_each_deterministic, par_map_deterministic, JobGraph, JobGraphError,
+        par_for_each_deterministic, par_map_deterministic, JobGraph, JobGraphError, JobPool,
     };
 
     // Keyed random streams and the named system ids.

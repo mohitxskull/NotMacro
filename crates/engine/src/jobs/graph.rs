@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use super::par_map::par_map_deterministic;
+use super::par_map::par_map_in;
+use super::pool::JobPool;
 
 /// Error returned when a [`JobGraph`] stage cannot be added.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,10 +128,9 @@ impl<R: Send + 'static> JobGraph<R> {
 
     /// Runs every stage and returns their outputs indexed by stage index.
     ///
-    /// `workers` is passed to [`par_map_deterministic`] within each level (it is
-    /// a hint: the result never depends on it). Levels run in order with a
-    /// barrier between them, so every dependency has completed before its
-    /// dependents start.
+    /// `workers` sizes the [`JobPool`] shared by every level (it is a hint: the
+    /// result never depends on it). Levels run in order with a barrier between
+    /// them, so every dependency has completed before its dependents start.
     pub fn run(&self, workers: usize) -> Vec<R> {
         let count = self.stages.len();
         if count == 0 {
@@ -147,6 +147,14 @@ impl<R: Send + 'static> JobGraph<R> {
         }
         let max_level = levels.iter().copied().max().unwrap_or(0);
 
+        // One pool for the whole graph: worker threads persist across levels
+        // instead of being spawned per level.
+        let pool = if workers > 1 {
+            Some(JobPool::new(workers))
+        } else {
+            None
+        };
+
         let mut outputs: Vec<Option<R>> = (0..count).map(|_| None).collect();
         for level in 0..=max_level {
             let indices: Vec<usize> = (0..count).filter(|&i| levels[i] == level).collect();
@@ -155,9 +163,11 @@ impl<R: Send + 'static> JobGraph<R> {
             }
             // Each stage writes a distinct index, so collecting `(index, value)`
             // and storing by index keeps the result order-independent.
-            let results = par_map_deterministic(&indices, workers, |_, &index| {
-                (index, (self.stages[index].job)())
-            });
+            let run_stage = |index: usize| (index, (self.stages[index].job)());
+            let results: Vec<(usize, R)> = match &pool {
+                Some(pool) => par_map_in(pool, &indices, |_, &index| run_stage(index)),
+                None => indices.iter().map(|&index| run_stage(index)).collect(),
+            };
             for (index, value) in results {
                 outputs[index] = Some(value);
             }

@@ -197,3 +197,114 @@ fn job_graph_levels_run_in_parallel_with_a_barrier() {
     graph.run(2);
     assert_eq!(counter.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn pooled_map_is_identical_across_repeated_runs() {
+    let pool = JobPool::new(4);
+    let items: Vec<u64> = (0..500).collect();
+    let expected: Vec<u64> = items
+        .iter()
+        .enumerate()
+        .map(|(i, x)| i as u64 * 13 + x)
+        .collect();
+    for _ in 0..5 {
+        assert_eq!(
+            par_map_in(&pool, &items, |i, x| i as u64 * 13 + x),
+            expected
+        );
+    }
+}
+
+#[test]
+fn pool_never_runs_more_jobs_at_once_than_workers() {
+    let pool = JobPool::new(3);
+    let active = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    pool.scope(|scope| {
+        for _ in 0..12 {
+            scope.spawn(|| {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::yield_now();
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+    assert!(peak.load(Ordering::SeqCst) <= 3);
+    assert!(peak.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn spawn_into_a_finished_scope_panics() {
+    let pool = JobPool::new(1);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    pool.scope(|scope| {
+        let clone = scope.clone();
+        scope.spawn(move || {
+            sender.send(clone).expect("receiver is alive");
+        });
+    });
+
+    let scope = receiver.recv().expect("the job sent its scope clone");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scope.spawn(|| {})));
+    assert!(result.is_err(), "a finished scope refuses new jobs");
+}
+
+#[test]
+fn par_map_panic_is_reported_after_cleanup() {
+    struct Guard(Arc<AtomicUsize>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let pool = JobPool::new(4);
+    let drops = Arc::new(AtomicUsize::new(0));
+    let items: Vec<usize> = (0..64).collect();
+    let guard = Guard(drops.clone());
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        par_map_in(&pool, &items, move |i, _| {
+            let _keep = &guard;
+            if i == 37 {
+                panic!("worker panic");
+            }
+            i
+        })
+    }));
+
+    assert!(result.is_err(), "the panic reaches the caller");
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        1,
+        "the captured guard was dropped exactly once"
+    );
+    // The pool survived the panic: the scope cleaned up and no lock is
+    // poisoned, so the same pool can run more deterministic work.
+    let after: Vec<usize> = par_map_in(&pool, &[10, 20, 30], |i, x| i + x);
+    assert_eq!(after, vec![10, 21, 32]);
+}
+
+#[test]
+fn job_graph_panic_is_reported_after_level_cleanup() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut graph = JobGraph::<usize>::new();
+    for name in ["left", "right"] {
+        let ran = ran.clone();
+        graph
+            .add_stage(name, &[], move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+                panic!("stage panic");
+            })
+            .unwrap();
+    }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graph.run(2)));
+    assert!(result.is_err(), "the panic reaches the caller");
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        2,
+        "both stages of the level ran before the panic surfaced"
+    );
+}

@@ -27,19 +27,23 @@
 //! depend on scheduling. The helpers here enforce index-addressed storage; the
 //! rest is the caller's responsibility.
 //!
-//! Everything is built on safe [`std::thread::scope`]: no `unsafe`, no globals,
-//! no thread pool and no external crates.
+//! Everything runs on a caller-owned [`JobPool`]: persistent worker threads
+//! with a scoped submission API, no globals and no external crates. The pool's
+//! lifetime-erasure boundary is the single documented `unsafe` block in `pool`.
 //!
 //! # Layout
 //!
+//! - `pool`: [`JobPool`], [`Scope`] and the scoped worker-thread machinery.
 //! - `par_map`: the index-addressed parallel map and in-place helpers.
 //! - `graph`: [`JobGraph`] and its stage dependency resolution.
 
 mod graph;
 mod par_map;
+mod pool;
 
 #[cfg(test)]
 mod tests;
 
 pub use graph::{JobGraph, JobGraphError};
-pub use par_map::{par_for_each_deterministic, par_map_deterministic};
+pub use par_map::{par_for_each_deterministic, par_for_each_in, par_map_deterministic, par_map_in};
+pub use pool::{JobPool, Scope};
