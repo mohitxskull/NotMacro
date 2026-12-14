@@ -1,13 +1,11 @@
 [package]
 name = "notmacro-engine"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "A desktop-only, deterministic, high-entity-count, procedural 2D simulation engine"
-license = "MIT OR Apache-2.0"
-
-[lib]
-name = "notmacro_engine"
-path = "src/lib.rs"
 
 # Dependency-free microbenchmarks (std::time only, custom main).
 [[bench]]
@@ -37,14 +35,12 @@ cpal = "=0.18.2"
 rand = "=0.10.5"
 rand_chacha = "=0.10.0"
 
-# Debug-only PNG saving (never used to load assets in the engine core)
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+# In-memory pixel buffers for procedural content (never used to load assets).
+image = { version = "=0.25.10", default-features = false }
 
 # Utilities
 log = "=0.4.35"
 thiserror = "=2.0.21"
 
-# Dependencies are intentionally staged for later waves; silence Cargo's
-# "unused dependency" lint until those agents wire them in.
 [lints]
 workspace = true

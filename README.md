@@ -50,18 +50,28 @@ A 1280x720 window opens, generates the atlas and map, and starts the match.
 | Input | Action |
 | --- | --- |
 | `W` `A` `S` `D` / arrow keys | Pan the camera |
-| `+` / `-` (or mouse wheel) | Zoom (clamped to 0.25x..4x) |
+| `+` / `-` (or mouse wheel) | Zoom, anchored at the cursor |
 | Left-drag | Select player units inside the rectangle |
 | Right-click | Order selected units to move there |
-| `Esc` | Quit |
+| `Shift` + right-click | Attack-move selected units |
+| `1` / `2` | Queue infantry / tank |
+| `X` | Stop selected units |
+| `Esc` or `P` | Pause / resume (`Esc` also exits a replay) |
+| `F2` | Toggle particles |
+| `F3` | Toggle the debug overlay and profile panel |
+| `F4` | Toggle lighting |
+| `I` | Toggle integer scaling |
+| `F5` / `F9` | Save / load the current game |
+| `F6` | Export the recorded replay |
+| `R` | Replay the finished match (game-over screen) |
 
 The debug overlay (top-left) shows FPS, live entity count, simulation tick,
-projectile count and zoom.
+projectile count and zoom; `F3` adds the per-system profile panel.
 
 ## Tests
 
 ```sh
-cargo test
+cargo test --workspace
 ```
 
 Besides unit tests for the clock, ECS ordering, camera math and procedural
@@ -95,30 +105,36 @@ This is a Cargo workspace with two crates. The dependency direction is
 engine ← game: the engine crate knows nothing about the RTS.
 
 - `crates/engine/` — the generic engine library (no game code).
-  - `src/lib.rs` — `Engine`, winit event loop, GL frame loop and `run_with`.
+  - `src/lib.rs` — the facade: module declarations and the curated `prelude`.
+  - `src/runtime/` — `Engine` (`engine_state`), window/GL context and frame
+    pacing (`engine`), and the winit event loop (`app`).
   - `src/context.rs` — `Context` (window, GL context, input) and `InputState`.
-  - `src/resources.rs` — generational GPU resource arena with deferred deletion.
-  - `src/sim.rs` — fixed-tick clock, seeded RNG, keyed streams and state hashing.
-  - `src/ecs.rs` — deterministic facade over `hecs`.
+  - `src/resources/` — generational GPU resource arena with deferred deletion.
+  - `src/sim/` — fixed-tick clock, seeded RNG state, cadence and state hashing.
+  - `src/ecs/` — deterministic facade over `hecs`.
   - `src/rng.rs` — keyed per-system/per-entity random streams.
   - `src/anim.rs` — tick-driven sprite animation clips, animators and sets.
+  - `src/jobs/` — deterministic job graph and parallel map.
+  - `src/particles/` — particle emitters, particles and the update system.
   - `src/profiler.rs` — opt-in RAII CPU profiler for development.
   - `src/audio/` — procedural synthesizer on `cpal` (`device`, `synth`, `voice`,
-    `effects`, `presets`).
+    `bus`, `presets`, `spatial`, `priority`, `sfx`).
   - `src/procedural/` — in-memory content bakery: atlas packing, sprites, font
     and pixel helpers.
-  - `src/renderer/` — batched instanced 2D renderer: `batch/`, `camera`, `post`,
-    `shader` and `texture_array`.
+  - `src/renderer/` — batched instanced 2D renderer: `batch/`, `camera`,
+    `lighting`, `post/`, `sprite_shaders` and `texture_array`.
   - `src/persistence/` — save files, deterministic replays and sectioned
     containers (`codec`, `replay`, `sectioned/`, `snapshot`).
-  - `examples/` — `instancing`, `animation` and `post_processing`; microbenchmarks live in `benches/`.
+  - `examples/` — `instancing`, `animation` and `post_processing`;
+    microbenchmarks live in `benches/`.
+  - `tests/` — workspace-level guards (file size and layout).
 - `crates/game/` — the first game (RTS) and the binary; depends on `notmacro-engine`.
   - `src/main.rs` / `src/app/` — the playable binary: engine setup, frame loop,
-    screens, HUD, input, rendering and persistence UI.
-  - `src/world/` — RTS rules: map, armies, pathfinding, combat, fog, economy,
-    AI, scheduling and state checksums.
-  - `src/prelude.rs` / `src/lib.rs` — the library surface used by the binary and
-    the headless tests.
+    screens, HUD, input, overlays, rendering (`render/`) and persistence UI.
+  - `src/lib.rs` / `src/world/` — the library surface and the RTS rules: map,
+    armies and buildings, pathfinding, combat, fog, economy, production, AI
+    (`ai/`), scheduling, commands, persistence and state checksums.
+  - `benches/` — dependency-free microbenchmarks.
 
 ## Roadmap
 

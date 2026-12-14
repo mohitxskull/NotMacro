@@ -64,3 +64,77 @@ fn commands_apply_in_order_at_tick_boundaries() {
     game.tick();
     assert_eq!(game.command_log().last().map(|(tick, _)| *tick), Some(2));
 }
+
+#[test]
+fn buffered_application_matches_direct_application() {
+    let commands = [
+        PlayerCommand::Select {
+            x0: 80,
+            y0: 110,
+            x1: 120,
+            y1: 146,
+        },
+        PlayerCommand::Move { x: 128, y: 128 },
+        PlayerCommand::Queue {
+            kind: UnitKind::Infantry,
+        },
+    ];
+
+    let mut direct = Game::new(99);
+    let mut buffered = Game::new(99);
+    buffered.set_command_delay(0);
+
+    for command in commands {
+        direct.push_command(command);
+        buffered.push_local_command(command);
+    }
+
+    direct.tick();
+    buffered.tick();
+
+    assert_eq!(direct.checksum(), buffered.checksum());
+    assert_eq!(direct.command_log(), buffered.command_log());
+}
+
+#[test]
+fn inbox_applies_at_scheduled_tick_for_zero_and_n_delay() {
+    for delay in [0u64, 3] {
+        let mut game = Game::new(5);
+        game.set_command_delay(delay);
+        let scheduled = game.next_command_tick();
+        game.push_local_command(PlayerCommand::Queue {
+            kind: UnitKind::Infantry,
+        });
+
+        // Nothing applies before the scheduled tick.
+        for _ in 0..scheduled.saturating_sub(1) {
+            game.tick();
+        }
+        assert!(game.command_log().is_empty(), "delay {delay} ran early");
+
+        game.tick();
+        let log = game.command_log();
+        assert_eq!(log.len(), 1, "delay {delay}");
+        assert_eq!(
+            log[0].0, scheduled,
+            "delay {delay}: command log tick matches the scheduled tick"
+        );
+    }
+}
+
+#[test]
+fn buffered_commands_apply_after_the_configured_delay() {
+    let mut game = Game::new(5);
+    game.set_command_delay(2);
+    game.push_local_command(PlayerCommand::Queue {
+        kind: UnitKind::Infantry,
+    });
+    assert_eq!(game.next_command_tick(), 2);
+
+    game.tick(); // tick 1: still buffered
+    assert!(game.command_log().is_empty());
+
+    game.tick(); // tick 2: due
+    assert_eq!(game.command_log().len(), 1);
+    assert_eq!(game.command_log()[0].0, 2);
+}

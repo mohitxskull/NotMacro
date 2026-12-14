@@ -1,15 +1,11 @@
 [package]
 name = "notmacro-game"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-name = "notmacro_game"
-path = "src/lib.rs"
-
-[[bin]]
-name = "notmacro-game"
-path = "src/main.rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
 
 # Dependency-free microbenchmarks (std::time only, custom main).
 [[bench]]

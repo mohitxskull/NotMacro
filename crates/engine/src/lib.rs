@@ -13,6 +13,13 @@
 //! surface) rather than reaching into implementation modules. Modules remain
 //! public for engine-internal composition and for tools, but [`prelude`] is the
 //! supported contract.
+//!
+//! # Test layout
+//!
+//! Unit tests live inline in the file that owns the code they test. Tests that
+//! drive a whole module tree through its public surface (a full `Game`, a
+//! renderer chain, a save container) live in that module's `tests.rs` or
+//! `tests/` directory. A test belongs to exactly one of the two, never both.
 
 pub mod anim;
 pub mod audio;

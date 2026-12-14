@@ -163,3 +163,21 @@ fn checksum_hashes_stable_identity_and_references() {
         "a StableId change must change the checksum"
     );
 }
+
+#[test]
+fn checksum_is_identical_for_every_worker_count() {
+    // T2: `par_map_deterministic` stores rows by input index, so a
+    // scheduler with any number of workers must produce the same hash.
+    let mut game = Game::new(5);
+    for _ in 0..30 {
+        game.tick();
+    }
+    let reference = game.checksum_with_workers(1);
+    for workers in 1..=8 {
+        assert_eq!(
+            game.checksum_with_workers(workers),
+            reference,
+            "checksum diverged with {workers} workers"
+        );
+    }
+}

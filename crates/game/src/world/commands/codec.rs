@@ -2,7 +2,8 @@
 
 use notmacro_engine::prelude::{ByteReader, ByteWriter, PersistenceError};
 
-use super::{PlayerCommand, UnitKind};
+use super::PlayerCommand;
+use crate::world::UnitKind;
 
 const TAG_SELECT: u8 = 0;
 const TAG_MOVE: u8 = 1;

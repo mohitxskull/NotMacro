@@ -2,11 +2,18 @@
 //!
 //! `clippy::too_many_lines` only bounds a single function, so it cannot stop a
 //! module from growing into an unmaintainable pile of many small functions.
-//! This integration test walks the engine and game sources and fails if any
-//! `.rs` file exceeds [`MAX_LINES`].
+//! This integration test walks every Rust source tree of every workspace member
+//! (`src`, `tests`, `examples`, `benches`) and fails if any `.rs` file exceeds
+//! [`MAX_LINES`].
 //!
 //! There are no exemptions by default. If generated data ever needs one, add
 //! the file to [`ALLOWLIST`] with a comment explaining why it cannot be split.
+//!
+//! # Test layout
+//!
+//! Unit tests live inline in the file that owns the code they test; tests that
+//! drive a whole module tree through its public surface live in that module's
+//! `tests.rs` or `tests/` directory. A test belongs to exactly one of the two.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,8 +24,8 @@ const MAX_LINES: usize = 400;
 /// Files exempt from the limit. Empty on purpose: nothing should be exempt.
 const ALLOWLIST: &[&str] = &[];
 
-/// Source trees covered by the check, relative to the workspace root.
-const SOURCE_DIRS: &[&str] = &["crates/engine/src", "crates/game/src"];
+/// Rust source trees checked for every workspace member, relative to its root.
+const SOURCE_DIRS: &[&str] = &["src", "tests", "examples", "benches"];
 
 /// Locates the workspace root from this crate's manifest directory.
 ///
@@ -32,8 +39,25 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Recursively collects every `.rs` file below `dir`.
+/// Every workspace member directory (`crates/*`).
+fn member_dirs(root: &Path) -> Vec<PathBuf> {
+    let crates = root.join("crates");
+    let entries =
+        fs::read_dir(&crates).unwrap_or_else(|e| panic!("cannot read {}: {e}", crates.display()));
+    let mut members: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    members.sort();
+    members
+}
+
+/// Recursively collects every `.rs` file below `dir`, if it exists.
 fn collect_rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    if !dir.exists() {
+        return;
+    }
     let entries =
         fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
     for entry in entries {
@@ -58,9 +82,14 @@ fn line_count(path: &Path) -> usize {
 #[test]
 fn source_files_stay_within_the_line_budget() {
     let root = workspace_root();
+    let members = member_dirs(&root);
+    assert!(!members.is_empty(), "found no workspace members");
+
     let mut files = Vec::new();
-    for dir in SOURCE_DIRS {
-        collect_rust_sources(&root.join(dir), &mut files);
+    for member in &members {
+        for dir in SOURCE_DIRS {
+            collect_rust_sources(&member.join(dir), &mut files);
+        }
     }
     assert!(
         !files.is_empty(),

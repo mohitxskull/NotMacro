@@ -1,9 +1,8 @@
 use super::los::collect_visible_tiles;
-use super::*;
 use crate::world::buildings::Building;
-use crate::world::map::{MAP_H, MAP_W, TILE_FOREST, TILE_GRASS};
-use crate::world::{Team, UnitKind, PLAYER_TEAM};
-use notmacro_engine::prelude::EntityHandle as Entity;
+use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W, TILE_FOREST, TILE_GRASS};
+use crate::world::{Game, Team, UnitKind, PLAYER_TEAM};
+use notmacro_engine::prelude::{EntityHandle as Entity, Position};
 
 fn tile_visible_set(eye: Position, radius: i32, walls: &[(i32, i32)]) -> Vec<bool> {
     let mut seen = vec![false; (MAP_W * MAP_H) as usize];
