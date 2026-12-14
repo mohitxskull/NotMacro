@@ -59,8 +59,7 @@ pub(super) fn collect_visible_tiles(
         cast_light(
             eye,
             1,
-            (1, 1),
-            (0, 1),
+            ((1, 1), (0, 1)),
             radius,
             (xx, xy, yx, yy),
             opaque,
@@ -73,16 +72,14 @@ pub(super) fn collect_visible_tiles(
 
 /// Recursive shadowcasting for one octant.
 ///
-/// `row` is the current distance ring, `start`/`end` are the angular bounds
-/// (as slopes) still in shadow, and `(xx, xy, yx, yy)` maps octant-local
-/// coordinates to the map. Cells are visited in a fixed order; a run of opaque
-/// cells narrows the interval and recurses for the rows behind it.
-#[allow(clippy::too_many_arguments)]
+/// `row` is the current distance ring, `bounds` are the angular limits
+/// `(start, end)` (as slopes) still in shadow, and `(xx, xy, yx, yy)` maps
+/// octant-local coordinates to the map. Cells are visited in a fixed order; a
+/// run of opaque cells narrows the interval and recurses for the rows behind it.
 fn cast_light(
     eye: Position,
     row: i32,
-    start: Slope,
-    end: Slope,
+    bounds: (Slope, Slope),
     radius: i32,
     octant: (i32, i32, i32, i32),
     opaque: &impl Fn(i32, i32) -> bool,
@@ -91,6 +88,7 @@ fn cast_light(
     use std::cmp::Ordering;
 
     let (xx, xy, yx, yy) = octant;
+    let (start, end) = bounds;
     if cmp_slope(start, end) != Ordering::Greater {
         return;
     }
@@ -132,7 +130,7 @@ fn cast_light(
 
             if here_opaque && j < radius {
                 blocked = true;
-                cast_light(eye, j + 1, start, left, radius, octant, opaque, out);
+                cast_light(eye, j + 1, (start, left), radius, octant, opaque, out);
                 new_start = right;
             }
         }

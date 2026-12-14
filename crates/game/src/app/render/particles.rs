@@ -1,4 +1,4 @@
-//! Demo particle policy: event-driven emitters and their submission.
+//! Particle policy: event-driven emitters and their submission.
 
 use notmacro_engine::prelude::glam::Vec2;
 use notmacro_engine::prelude::Renderer;
@@ -9,7 +9,7 @@ use super::super::TILE;
 use super::LAYER_PARTICLE;
 
 // ---------------------------------------------------------------------------
-// Demo particle policy
+// Particle policy
 //
 // This is game policy, not engine mechanism. The engine only pools and draws
 // particles; these emitters and the two `spawn_*` functions decide what the

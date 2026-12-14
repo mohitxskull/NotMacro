@@ -1,5 +1,8 @@
 //! The bright-pass, separable blur and composite passes.
 
+// Keeps the deprecated legacy overlay wired up until it is removed.
+#![allow(deprecated)]
+
 use glow::HasContext;
 
 use crate::resources::{RenderTarget, Resources, Texture2D};

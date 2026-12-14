@@ -11,7 +11,7 @@ mod terrain;
 use notmacro_game::world::PLAYER_TEAM;
 
 pub(super) use entities::draw_entities;
-pub(super) use lighting::demo_lights;
+pub(super) use lighting::scene_lights;
 pub(super) use overlays::{draw_projectiles, draw_selection_box};
 pub(super) use particles::{draw_particles, spawn_build_particles, spawn_event_particles};
 pub(super) use terrain::draw_terrain;

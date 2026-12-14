@@ -39,7 +39,7 @@ impl Renderer {
                 uv,
                 layer,
             } => Instance {
-                data: pack(x, y, w, h, uv, color, rotation, 0.0, layer),
+                data: pack([x, y, w, h], uv, color, rotation, 0.0, layer),
                 layer,
                 texture_key: texture.as_u64(),
                 texture,
@@ -54,7 +54,7 @@ impl Renderer {
                 color,
                 layer,
             } => Instance {
-                data: pack(x, y, w, h, [0.0; 4], color, rotation, 1.0, layer),
+                data: pack([x, y, w, h], [0.0; 4], color, rotation, 1.0, layer),
                 layer,
                 texture_key: white_key,
                 texture: self.white_texture,
@@ -68,10 +68,7 @@ impl Renderer {
                 layer,
             } => Instance {
                 data: pack(
-                    x,
-                    y,
-                    radius * 2.0,
-                    radius * 2.0,
+                    [x, y, radius * 2.0, radius * 2.0],
                     [0.0, 0.0, 1.0, 1.0],
                     color,
                     0.0,
@@ -98,10 +95,7 @@ impl Renderer {
                 let rotation = dy.atan2(dx);
                 Instance {
                     data: pack(
-                        (x1 + x2) * 0.5,
-                        (y1 + y2) * 0.5,
-                        length,
-                        thickness,
+                        [(x1 + x2) * 0.5, (y1 + y2) * 0.5, length, thickness],
                         [0.0; 4],
                         color,
                         rotation,
@@ -126,7 +120,7 @@ impl Renderer {
                 uv,
                 layer,
             } => {
-                let mut data = pack(x, y, w, h, uv, color, rotation, 0.0, layer);
+                let mut data = pack([x, y, w, h], uv, color, rotation, 0.0, layer);
                 // `i_meta.w` carries the texture-array layer to the fragment
                 // shader; ordinary sprites leave it at 0.
                 data[15] = layer_index as f32;

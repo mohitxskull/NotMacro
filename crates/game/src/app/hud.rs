@@ -1,6 +1,6 @@
 //! Bitmap-font overlays: the in-game HUD and the debug stats panel.
 
-use notmacro_engine::prelude::{Camera2D, Renderer, Sample};
+use notmacro_engine::prelude::{Camera2D, Renderer, Sample, Vec2};
 use notmacro_game::world::UnitKind;
 use notmacro_game::world::{Game, PLAYER_TEAM};
 
@@ -10,6 +10,16 @@ use super::ui;
 /// Inputs that determine the bottom-left HUD text: minerals, queue length,
 /// building count and optional production `(kind, remaining)`.
 type HudKey = (i32, usize, usize, Option<(UnitKind, u32)>);
+
+/// Live counters shown in the top-left debug overlay.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HudStats {
+    pub(super) fps: f32,
+    pub(super) units: usize,
+    pub(super) tick: u64,
+    pub(super) projectiles: usize,
+    pub(super) zoom: f32,
+}
 
 /// Cached HUD strings, rebuilt only when their inputs change.
 ///
@@ -66,49 +76,43 @@ impl HudCache {
 }
 
 /// Draws the FPS/entity/tick stats, projectile/zoom info and the control help.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_overlay(
     renderer: &mut Renderer,
     assets: &Assets,
     camera: &Camera2D,
-    w: f32,
-    h: f32,
-    fps: f32,
-    units: usize,
-    tick: u64,
-    projectiles: usize,
-    zoom: f32,
+    viewport: Vec2,
+    stats: HudStats,
     cache: &mut HudCache,
 ) {
-    let stats = cache.stats(fps, units, tick);
-    ui::text(
-        renderer, assets, camera, w, h, 8.0, 8.0, 2.0, stats, [1.0; 4],
-    );
-    let info = cache.info(projectiles, zoom);
+    let stats_line = cache.stats(stats.fps, stats.units, stats.tick);
     ui::text(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        8.0,
-        30.0,
-        2.0,
+        viewport,
+        Vec2::new(8.0, 8.0),
+        ui::TextStyle::new(2.0, [1.0; 4]),
+        stats_line,
+    );
+    let info = cache.info(stats.projectiles, stats.zoom);
+    ui::text(
+        renderer,
+        assets,
+        camera,
+        viewport,
+        Vec2::new(8.0, 30.0),
+        ui::TextStyle::new(2.0, [0.8, 0.9, 1.0, 1.0]),
         info,
-        [0.8, 0.9, 1.0, 1.0],
     );
     let help = "WASD PAN  ZOOM -/+ AND WHEEL  LMB SELECT  RMB MOVE  1 INF  2 TANK  ESC PAUSE  F3 DEBUG  F5 SAVE  F9 LOAD  F6 REPLAY";
     ui::text(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        8.0,
-        52.0,
-        1.5,
+        viewport,
+        Vec2::new(8.0, 52.0),
+        ui::TextStyle::new(1.5, [0.75, 0.8, 0.85, 1.0]),
         help,
-        [0.75, 0.8, 0.85, 1.0],
     );
 }
 
@@ -129,18 +133,16 @@ pub(super) fn draw_profile(
     let line_height = 9.0;
     let x = (w - 250.0).max(8.0);
     let mut y = 76.0;
+    let viewport = Vec2::new(w, h);
 
     ui::text(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        x,
-        y,
-        scale,
+        viewport,
+        Vec2::new(x, y),
+        ui::TextStyle::new(scale, [1.0, 0.85, 0.4, 1.0]),
         "PROFILE (ms/call)",
-        [1.0, 0.85, 0.4, 1.0],
     );
     y += line_height;
     for sample in samples {
@@ -151,13 +153,10 @@ pub(super) fn draw_profile(
             renderer,
             assets,
             camera,
-            w,
-            h,
-            x,
-            y,
-            scale,
+            viewport,
+            Vec2::new(x, y),
+            ui::TextStyle::new(scale, [0.8, 0.95, 0.85, 1.0]),
             &line,
-            [0.8, 0.95, 0.85, 1.0],
         );
         y += line_height;
     }
@@ -185,42 +184,34 @@ pub(super) fn draw_game_hud(
         production,
     );
     let hint = "1 INFANTRY  2 TANK  ESC PAUSE";
+    let viewport = Vec2::new(w, h);
 
     ui::text(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        8.0,
-        h - 62.0,
-        2.0,
+        viewport,
+        Vec2::new(8.0, h - 62.0),
+        ui::TextStyle::new(2.0, [1.0, 0.92, 0.6, 1.0]),
         status,
-        [1.0, 0.92, 0.6, 1.0],
     );
     ui::text(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        8.0,
-        h - 40.0,
-        1.7,
+        viewport,
+        Vec2::new(8.0, h - 40.0),
+        ui::TextStyle::new(1.7, [0.7, 0.95, 1.0, 1.0]),
         production,
-        [0.7, 0.95, 1.0, 1.0],
     );
     ui::text(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        8.0,
-        h - 20.0,
-        1.4,
+        viewport,
+        Vec2::new(8.0, h - 20.0),
+        ui::TextStyle::new(1.4, [0.75, 0.8, 0.85, 1.0]),
         hint,
-        [0.75, 0.8, 0.85, 1.0],
     );
 }
 
@@ -239,13 +230,10 @@ pub(super) fn draw_replay_banner(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        x,
-        8.0,
-        scale,
+        Vec2::new(w, h),
+        Vec2::new(x, 8.0),
+        ui::TextStyle::new(scale, [1.0, 0.85, 0.35, 1.0]),
         label,
-        [1.0, 0.85, 0.35, 1.0],
     );
 }
 

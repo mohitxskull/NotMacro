@@ -230,8 +230,8 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     // target, then multiply in the light map before compositing.
     state.renderer.flush(gl, &state.resources);
     if state.lighting.is_enabled() {
-        // Demo policy lives in the game crate; the engine only accumulates.
-        let (lights, ambient) = render::demo_lights(&state.game);
+        // Game policy lives in the game crate; the engine only accumulates.
+        let (lights, ambient) = render::scene_lights(&state.game);
         let view_proj = state.camera.view_projection(w, h);
         state.lighting.set_ambient(ambient);
         state.lighting.clear(gl);
@@ -266,13 +266,14 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
                 &mut state.renderer,
                 &state.assets,
                 &state.camera,
-                w,
-                h,
-                state.fps,
-                state.game.unit_count(),
-                state.game.sim().tick,
-                state.game.projectile_count(),
-                state.camera.zoom(),
+                Vec2::new(w, h),
+                hud::HudStats {
+                    fps: state.fps,
+                    units: state.game.unit_count(),
+                    tick: state.game.sim().tick,
+                    projectiles: state.game.projectile_count(),
+                    zoom: state.camera.zoom(),
+                },
                 &mut state.hud_cache,
             );
             if state.debug_overlay {

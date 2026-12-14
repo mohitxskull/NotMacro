@@ -1,6 +1,7 @@
 //! World-level integration tests, grouped by area.
 
 use super::*;
+use crate::test_support::xorshift64;
 
 mod checksum;
 mod combat;
@@ -10,16 +11,6 @@ mod economy;
 mod persist;
 mod replay;
 mod scratch;
-
-/// Small deterministic xorshift generator (tests must not use a thread RNG).
-fn xorshift64(state: &mut u64) -> u64 {
-    let mut value = *state;
-    value ^= value << 13;
-    value ^= value >> 7;
-    value ^= value << 17;
-    *state = value;
-    value
-}
 
 /// A random but always-valid player command.
 fn random_command(rng: &mut u64) -> PlayerCommand {

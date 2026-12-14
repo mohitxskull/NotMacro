@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use super::shaders::level_size;
 use super::{
     bright_pass, grade_color, luminance, tone_map, vignette_factor, PostEffect, PostSettings,

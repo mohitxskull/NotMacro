@@ -31,6 +31,9 @@ pub mod sim;
 
 mod runtime;
 
+#[cfg(test)]
+mod test_support;
+
 /// The curated, stable engine API a game should use.
 ///
 /// This is the supported contract: everything here is intended for game code,
@@ -57,8 +60,7 @@ pub mod prelude {
 
     // Rendering.
     pub use crate::renderer::{
-        Camera2D, DrawCommand, LightMap, PointLight, PostEffect, PostProcess, PostSettings,
-        Renderer,
+        Camera2D, DrawCommand, LightMap, PointLight, PostProcess, PostSettings, Renderer,
     };
 
     // GPU resources.

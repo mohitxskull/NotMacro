@@ -152,19 +152,20 @@ impl Instance {
     }
 }
 
-// Flat vertex layout: grouping the 9 fields would add noise for no gain.
-#[allow(clippy::too_many_arguments)]
+/// Packs one instance attribute record.
+///
+/// `rect` is `[x, y, w, h]` in world units (centre position), `uv` is
+/// `[u, v, du, dv]`, `shape` selects the quad/circle/line shader path and
+/// `layer` is the Z sort key.
 pub(super) fn pack(
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    rect: [f32; 4],
     uv: [f32; 4],
     color: [f32; 4],
     rotation: f32,
     shape: f32,
     layer: i32,
 ) -> [f32; FLOATS_PER_INSTANCE] {
+    let [x, y, w, h] = rect;
     [
         x,
         y,

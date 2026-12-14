@@ -104,6 +104,7 @@ impl PlayerCommand {
 mod tests {
     use super::super::{BUILD_BARRACKS, BUILD_HQ};
     use super::*;
+    use crate::test_support::{mutate_bytes, xorshift64};
     use crate::world::UnitKind;
 
     #[test]
@@ -135,46 +136,6 @@ mod tests {
         .to_bytes();
         truncated.pop();
         assert!(PlayerCommand::from_bytes(&truncated).is_err());
-    }
-
-    fn xorshift64(state: &mut u64) -> u64 {
-        let mut value = *state;
-        value ^= value << 13;
-        value ^= value >> 7;
-        value ^= value << 17;
-        *state = value;
-        value
-    }
-
-    /// Applies a few random byte mutations to `base`.
-    fn mutate_bytes(base: &[u8], rng: &mut u64) -> Vec<u8> {
-        let mut bytes = base.to_vec();
-        for _ in 0..1 + xorshift64(rng) % 4 {
-            match xorshift64(rng) % 5 {
-                0 if !bytes.is_empty() => {
-                    let at = xorshift64(rng) as usize % bytes.len();
-                    bytes[at] = xorshift64(rng) as u8;
-                }
-                1 if !bytes.is_empty() => {
-                    let at = xorshift64(rng) as usize % bytes.len();
-                    bytes[at] ^= 1 << (xorshift64(rng) % 8);
-                }
-                2 => {
-                    let at = xorshift64(rng) as usize % (bytes.len() + 1);
-                    bytes.insert(at, xorshift64(rng) as u8);
-                }
-                3 if !bytes.is_empty() => {
-                    let at = xorshift64(rng) as usize % bytes.len();
-                    bytes.remove(at);
-                }
-                _ => {
-                    for _ in 0..xorshift64(rng) % 8 {
-                        bytes.push(xorshift64(rng) as u8);
-                    }
-                }
-            }
-        }
-        bytes
     }
 
     #[test]

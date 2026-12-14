@@ -10,7 +10,7 @@ fn combat_produces_events_and_casualties() {
         events += game.drain_events().len();
     }
     assert!(events > 0, "no combat events were generated");
-    assert!(game.unit_count() < 300, "no unit died in the demo");
+    assert!(game.unit_count() < 300, "no unit died in the match");
 }
 
 fn zero_buildings(game: &mut Game, team: u8, kind: BuildingKind) {

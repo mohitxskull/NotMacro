@@ -3,22 +3,22 @@ use notmacro_engine::prelude::ReplayRecorder;
 
 #[test]
 fn same_seed_produces_identical_checksum() {
-    let a = run_headless_demo(0x1234_5678, 180);
-    let b = run_headless_demo(0x1234_5678, 180);
+    let a = run_headless(0x1234_5678, 180);
+    let b = run_headless(0x1234_5678, 180);
     assert_eq!(a, b, "determinism violated: {a} != {b}");
 }
 
 #[test]
 fn same_seed_with_economy_and_ai_is_deterministic() {
-    let a = run_headless_demo(0xDEAD_BEEF, 360);
-    let b = run_headless_demo(0xDEAD_BEEF, 360);
+    let a = run_headless(0xDEAD_BEEF, 360);
+    let b = run_headless(0xDEAD_BEEF, 360);
     assert_eq!(a, b, "determinism violated with new systems: {a} != {b}");
 }
 
 #[test]
 fn different_seeds_produce_different_checksums() {
-    let a = run_headless_demo(1, 60);
-    let b = run_headless_demo(2, 60);
+    let a = run_headless(1, 60);
+    let b = run_headless(2, 60);
     assert_ne!(a, b);
 }
 

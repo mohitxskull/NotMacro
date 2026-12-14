@@ -1,5 +1,8 @@
 //! The multi-pass bloom, blur and composite chain.
 
+// Keeps the deprecated legacy overlay wired up until it is removed.
+#![allow(deprecated)]
+
 use glow::HasContext;
 
 use crate::error::EngineError;

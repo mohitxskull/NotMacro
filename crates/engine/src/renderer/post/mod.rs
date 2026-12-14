@@ -33,5 +33,6 @@ mod shaders;
 mod tests;
 
 pub use chain::{PostProcess, BLOOM_LEVELS};
+#[allow(deprecated)]
 pub use settings::{PostEffect, PostSettings};
 pub use shaders::{bright_pass, grade_color, luminance, tone_map, vignette_factor};

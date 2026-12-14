@@ -1,4 +1,4 @@
-//! Lighting policy for the demo scene.
+//! Lighting policy for the RTS scene.
 
 use notmacro_engine::prelude::PointLight;
 use notmacro_game::world::{BuildingKind, Game};
@@ -6,14 +6,14 @@ use notmacro_game::world::{BuildingKind, Game};
 use super::super::TILE;
 use super::team_color;
 
-/// Demo lighting policy: which lights exist and the ambient level.
+/// Scene lighting policy: which lights exist and the ambient level.
 ///
 /// This is **game policy, not engine mechanism**. The engine only accumulates
 /// the lights it is handed; replace or delete this function to choose your own
 /// (or call `LightMap::set_enabled(false)`). Positions are world pixels
 /// (Y-down), matching [`Camera2D`](notmacro_engine::prelude::Camera2D), and
 /// nothing here touches simulation state.
-pub(crate) fn demo_lights(game: &Game) -> (Vec<PointLight>, [f32; 3]) {
+pub(crate) fn scene_lights(game: &Game) -> (Vec<PointLight>, [f32; 3]) {
     const AMBIENT: [f32; 3] = [0.5, 0.52, 0.62];
     let mut lights = Vec::new();
     game.for_each_building(|b| {

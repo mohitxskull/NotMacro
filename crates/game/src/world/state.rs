@@ -3,11 +3,14 @@
 use super::*;
 
 impl Game {
-    /// Builds a new seeded game procedurally: tilemap, two armies, starting
-    /// buildings, fog and a cached path field toward the map centre.
-    pub fn new(seed: u64) -> Self {
-        let len = (MAP_W * MAP_H) as usize;
-        let mut game = Self {
+    /// Assembles the shared, map-sized scaffolding of a [`Game`].
+    ///
+    /// Both constructors use this: [`Game::new`] then generates the map and
+    /// spawns content, while [`Game::empty`] leaves it ready for a snapshot
+    /// restore. Keeping the struct literal in one place means a new field only
+    /// has to be initialised once.
+    fn assemble(seed: u64, tiles: Vec<u8>, visible: Vec<bool>, explored: Vec<bool>) -> Self {
+        Self {
             sim: Simulation::new(seed),
             ecs: Ecs::new(),
             identity: IdentityState {
@@ -15,9 +18,9 @@ impl Game {
                 index: BTreeMap::new(),
             },
             world: WorldState {
-                tiles: Vec::with_capacity(len),
-                visible: vec![false; len],
-                explored: vec![false; len],
+                tiles,
+                visible,
+                explored,
             },
             path: PathState {
                 flows: BTreeMap::new(),
@@ -40,8 +43,19 @@ impl Game {
             view_cache: RefCell::new(view::ViewCache::default()),
             checksum_scratch: RefCell::new(checksum::ChecksumScratch::default()),
             profiler: Profiler::new(),
-            checksum_workers: checksum::default_workers(),
-        };
+        }
+    }
+
+    /// Builds a new seeded game procedurally: tilemap, two armies, starting
+    /// buildings, fog and a cached path field toward the map centre.
+    pub fn new(seed: u64) -> Self {
+        let len = (MAP_W * MAP_H) as usize;
+        let mut game = Self::assemble(
+            seed,
+            Vec::with_capacity(len),
+            vec![false; len],
+            vec![false; len],
+        );
         for pool in &mut game.economy.resources {
             pool.set(economy::STARTING_MINERALS);
         }
@@ -68,41 +82,12 @@ impl Game {
     /// [`Snapshot::restore`]: notmacro_engine::prelude::Snapshot::restore
     pub fn empty(seed: u64) -> Self {
         let len = (MAP_W * MAP_H) as usize;
-        Self {
-            sim: Simulation::new(seed),
-            ecs: Ecs::new(),
-            identity: IdentityState {
-                next_id: 0,
-                index: BTreeMap::new(),
-            },
-            world: WorldState {
-                tiles: vec![TILE_GRASS; len],
-                visible: vec![false; len],
-                explored: vec![false; len],
-            },
-            path: PathState {
-                flows: BTreeMap::new(),
-                order: Vec::new(),
-                graph: ComponentGraph::empty(),
-            },
-            events: Vec::new(),
-            build_events: Vec::new(),
-            economy: EconomyState {
-                resources: [Resources::default(); TEAM_COUNT],
-                queues: std::array::from_fn(|_| VecDeque::new()),
-            },
-            outcome: GameOutcome::Ongoing,
-            input: InputState {
-                inbox: CommandInbox::new(DEFAULT_COMMAND_DELAY),
-                log: Vec::new(),
-            },
-            ai: AiManager::new(AI_TEAM),
-            scratch: Scratch::new(),
-            view_cache: RefCell::new(view::ViewCache::default()),
-            checksum_scratch: RefCell::new(checksum::ChecksumScratch::default()),
-            profiler: Profiler::new(),
-            checksum_workers: checksum::default_workers(),
-        }
+        Self::assemble(
+            seed,
+            vec![TILE_GRASS; len],
+            vec![false; len],
+            vec![false; len],
+        )
     }
 
     // --- Public state access ---------------------------------------------------

@@ -52,6 +52,7 @@ pub use camera::Camera2D;
 pub use lighting::{
     attenuation, clamp_ambient, light_contribution, sample_lights, LightMap, PointLight, MAX_LIGHT,
 };
+#[allow(deprecated)]
 pub use post::{
     bright_pass, grade_color, luminance, tone_map, vignette_factor, PostEffect, PostProcess,
     PostSettings, BLOOM_LEVELS,

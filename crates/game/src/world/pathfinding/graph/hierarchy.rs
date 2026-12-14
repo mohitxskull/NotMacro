@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use super::query::PathSearch;
+use super::search::PathSearch;
 use super::NONE;
 use crate::world::pathfinding::NEIGHBORS;
 
@@ -74,13 +74,19 @@ impl ComponentGraph {
 
     /// Builds the graph from a passability mask and per-tile enter costs.
     ///
-    /// `passable` and `costs` must both have `width * height` entries. Costs
-    /// are only read for passable tiles; the minimum passable cost is used as
-    /// the heuristic scale.
+    /// # Preconditions
+    ///
+    /// `passable` and `costs` must both have `width * height` entries (for
+    /// non-negative dimensions). This is a caller contract checked with
+    /// `debug_assert!`: a violation is a programming error, not runtime input,
+    /// so release builds stay free of the check while tests catch it.
+    ///
+    /// Costs are only read for passable tiles; the minimum passable cost is
+    /// used as the heuristic scale.
     pub(crate) fn build(width: i32, height: i32, passable: &[bool], costs: &[u32]) -> Self {
         let len = (width.max(0) * height.max(0)) as usize;
-        assert_eq!(passable.len(), len, "passable mask must match dimensions");
-        assert_eq!(costs.len(), len, "cost table must match dimensions");
+        debug_assert_eq!(passable.len(), len, "passable mask must match dimensions");
+        debug_assert_eq!(costs.len(), len, "cost table must match dimensions");
         let min_move_cost = passable
             .iter()
             .zip(costs)

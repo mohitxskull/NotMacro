@@ -28,6 +28,7 @@
 
 mod hierarchy;
 mod query;
+mod search;
 
 #[cfg(test)]
 mod tests;

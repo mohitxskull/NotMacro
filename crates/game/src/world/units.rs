@@ -1,18 +1,33 @@
 //! Unit spawning and roster helpers.
 
-use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Health, Position, Velocity};
+use notmacro_engine::prelude::{
+    Ecs, EntityHandle as Entity, Health, Position, Simulation, Velocity,
+};
 
 use super::identity::{take_stable_id, track_entity};
 use super::map::{MAP_H, MAP_W};
-use super::{AttackCooldown, Game, Order, Selected, StableId, Team, UnitKind};
+use super::{AttackCooldown, Game, IdentityState, Order, Selected, StableId, Team, UnitKind};
 
 /// Player (human) team id.
 pub const PLAYER_TEAM: u8 = 0;
 
+/// Hit points of a fresh infantry unit.
 const INFANTRY_HEALTH: i32 = 60;
+/// Hit points of a fresh tank unit.
 const TANK_HEALTH: i32 = 160;
 const PER_TEAM_INFANTRY: i32 = 75;
 const PER_TEAM_TANKS: i32 = 75;
+
+/// Maximum spawn offset (in tiles) from a team's rally centre, on each axis.
+const SPAWN_SPREAD: i32 = 28;
+/// Rally centre x for the player army.
+const PLAYER_SPAWN_X: i32 = 96;
+/// Rally centre x for the AI army.
+const AI_SPAWN_X: i32 = 160;
+/// Both armies rally around the vertical middle of the map.
+const SPAWN_Y: i32 = MAP_H / 2;
+/// Clamp so a spawned unit is never on the map border.
+const SPAWN_MARGIN: i32 = 1;
 
 /// Maximum hit points for a freshly built unit.
 pub(super) fn unit_health(kind: UnitKind) -> i32 {
@@ -76,39 +91,68 @@ impl Game {
         let Self {
             sim, ecs, identity, ..
         } = self;
+        let mut spawn = SpawnContext { sim, ecs, identity };
 
         for team in [PLAYER_TEAM, 1u8] {
-            let center_x = if team == PLAYER_TEAM { 96 } else { 160 };
-            for _ in 0..PER_TEAM_INFANTRY {
-                let x = (center_x + sim.random_range(-28..=28)).clamp(1, MAP_W - 2);
-                let y = (MAP_H / 2 + sim.random_range(-28..=28)).clamp(1, MAP_H - 2);
-                let stable = take_stable_id(&mut identity.next_id);
-                let entity = spawn_unit_entity(
-                    ecs,
-                    Position::new(x, y),
-                    Velocity::default(),
-                    Health::new(INFANTRY_HEALTH),
-                    Team(team),
-                    UnitKind::Infantry,
-                    stable,
-                );
-                track_entity(&mut identity.index, stable, entity);
-            }
-            for _ in 0..PER_TEAM_TANKS {
-                let x = (center_x + sim.random_range(-28..=28)).clamp(1, MAP_W - 2);
-                let y = (MAP_H / 2 + sim.random_range(-28..=28)).clamp(1, MAP_H - 2);
-                let stable = take_stable_id(&mut identity.next_id);
-                let entity = spawn_unit_entity(
-                    ecs,
-                    Position::new(x, y),
-                    Velocity::default(),
-                    Health::new(TANK_HEALTH),
-                    Team(team),
-                    UnitKind::Tank,
-                    stable,
-                );
-                track_entity(&mut identity.index, stable, entity);
-            }
+            let center_x = if team == PLAYER_TEAM {
+                PLAYER_SPAWN_X
+            } else {
+                AI_SPAWN_X
+            };
+            spawn_team_units(
+                &mut spawn,
+                team,
+                center_x,
+                PER_TEAM_INFANTRY,
+                UnitKind::Infantry,
+                INFANTRY_HEALTH,
+            );
+            spawn_team_units(
+                &mut spawn,
+                team,
+                center_x,
+                PER_TEAM_TANKS,
+                UnitKind::Tank,
+                TANK_HEALTH,
+            );
         }
+    }
+}
+
+/// Mutable borrows shared by the army-spawning helpers.
+struct SpawnContext<'a> {
+    sim: &'a mut Simulation,
+    ecs: &'a mut Ecs,
+    identity: &'a mut IdentityState,
+}
+
+/// Spawns `count` units of one kind around `center_x`, tracking their ids.
+///
+/// The RNG draw order (x then y, per unit) is part of the deterministic
+/// simulation, so callers must keep the same sequence of calls.
+fn spawn_team_units(
+    spawn: &mut SpawnContext<'_>,
+    team: u8,
+    center_x: i32,
+    count: i32,
+    kind: UnitKind,
+    health: i32,
+) {
+    for _ in 0..count {
+        let x = (center_x + spawn.sim.random_range(-SPAWN_SPREAD..=SPAWN_SPREAD))
+            .clamp(SPAWN_MARGIN, MAP_W - 2);
+        let y = (SPAWN_Y + spawn.sim.random_range(-SPAWN_SPREAD..=SPAWN_SPREAD))
+            .clamp(SPAWN_MARGIN, MAP_H - 2);
+        let stable = take_stable_id(&mut spawn.identity.next_id);
+        let entity = spawn_unit_entity(
+            spawn.ecs,
+            Position::new(x, y),
+            Velocity::default(),
+            Health::new(health),
+            Team(team),
+            kind,
+            stable,
+        );
+        track_entity(&mut spawn.identity.index, stable, entity);
     }
 }

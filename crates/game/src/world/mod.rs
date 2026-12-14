@@ -148,15 +148,11 @@ pub struct Game {
     /// Only the host debug overlay reads it; the simulation never observes the
     /// times, so determinism is unaffected.
     profiler: Profiler,
-    /// Worker hint for the parallel row pass in [`Game::checksum`].
-    ///
-    /// Purely a performance knob: the checksum is identical for every value.
-    checksum_workers: usize,
 }
 
 /// Runs `ticks` deterministic simulation ticks from `seed` and returns a hash
 /// of the final state. Identical seeds always produce identical checksums.
-pub fn run_headless_demo(seed: u64, ticks: usize) -> u64 {
+pub fn run_headless(seed: u64, ticks: usize) -> u64 {
     let mut game = Game::new(seed);
     for _ in 0..ticks {
         game.tick();

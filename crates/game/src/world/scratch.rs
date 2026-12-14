@@ -247,28 +247,20 @@ pub(crate) fn collect_nearby_unsorted(
     }
 }
 
-/// Collects the 3x3 neighbourhood of `pos` into `out`, sorted by stable id.
-///
-/// Use this when iteration order is load-bearing; otherwise prefer
-/// [`collect_nearby_unsorted`]. `out` keeps its capacity.
-///
-/// No current hot path needs the order (both other combat callers only pick a
-/// minimum with a total-order tie-break), so this stays available for
-/// order-sensitive queries and tests.
-#[allow(dead_code)]
-pub(crate) fn collect_nearby(
-    pos: Position,
-    grid: &[Vec<SpatialEntry>],
-    out: &mut Vec<SpatialEntry>,
-) {
-    collect_nearby_unsorted(pos, grid, out);
-    out.sort_by_key(|entry| entry.stable);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::world::Game;
+
+    /// Collects the 3x3 neighbourhood of `pos`, sorted by stable id.
+    ///
+    /// No production path needs the order (combat callers only pick a minimum
+    /// with a total-order tie-break), so this lives with the test that checks
+    /// the unsorted collector against a sorted multiset.
+    fn collect_nearby(pos: Position, grid: &[Vec<SpatialEntry>], out: &mut Vec<SpatialEntry>) {
+        collect_nearby_unsorted(pos, grid, out);
+        out.sort_by_key(|entry| entry.stable);
+    }
 
     #[test]
     fn unsorted_nearby_is_the_sorted_set_as_a_multiset() {

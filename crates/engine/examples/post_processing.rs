@@ -1,10 +1,10 @@
 //! Windowed post-processing demo: renders into an off-screen target and
-//! resolves it through [`PostProcess`] with a cycling [`PostEffect`].
+//! resolves it through [`PostProcess`] with cycling [`PostSettings`].
 //!
-//! This exercises the otherwise dormant [`notmacro_engine::renderer::post`]
-//! path end to end: the scene is drawn into a [`notmacro_engine::resources::RenderTarget`]
-//! and a full-screen triangle applies vignette, tint and palette-swap effects
-//! before presenting to the window.
+//! This exercises the [`notmacro_engine::renderer::post`] path end to end: the
+//! scene is drawn into a [`notmacro_engine::resources::RenderTarget`] and a
+//! full-screen triangle applies the bloom/composite chain before presenting to
+//! the window.
 //!
 //! ```text
 //! cargo run --example post_processing -p notmacro-engine
@@ -16,7 +16,7 @@ use std::error::Error;
 use std::time::Instant;
 
 use notmacro_engine::prelude::Engine;
-use notmacro_engine::renderer::{Camera2D, DrawCommand, PostEffect, PostProcess, Renderer};
+use notmacro_engine::renderer::{Camera2D, DrawCommand, PostProcess, PostSettings, Renderer};
 use notmacro_engine::resources::Resources;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -84,17 +84,19 @@ impl Demo {
 
         let elapsed = self.start.elapsed().as_secs_f32();
 
-        // Rotate through the built-in effects every two seconds.
-        let effects = [
-            PostEffect::Vignette { strength: 0.75 },
-            PostEffect::Tint([1.0, 0.65, 0.45, 1.0]),
-            PostEffect::PaletteSwap {
-                from: [0.05, 0.05, 0.15],
-                to: [1.0, 0.85, 0.4],
-            },
+        // Rotate through a few chain configurations every two seconds.
+        let settings = [
+            PostSettings::default().with_vignette(0.75),
+            PostSettings::default()
+                .with_grade([1.0, 0.65, 0.45])
+                .with_bloom_strength(1.2),
+            PostSettings::default()
+                .with_exposure(1.4)
+                .with_saturation(1.3)
+                .with_contrast(1.1),
         ];
         self.post
-            .set_effect(effects[(elapsed / 2.0) as usize % effects.len()]);
+            .set_settings(settings[(elapsed / 2.0) as usize % settings.len()]);
 
         // Draw the scene into the off-screen target...
         self.post.begin(engine.context.gl());

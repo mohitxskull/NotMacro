@@ -1,10 +1,19 @@
 //! Tunable post-processing parameters and the legacy single-effect overlay.
 
+// The legacy overlay is deprecated but still implemented here.
+#![allow(deprecated)]
+
 /// A built-in post-processing effect.
 ///
 /// The multi-pass chain always runs; an effect here is a legacy overlay
 /// applied to the final composite. [`PostEffect::None`] applies no overlay
 /// (the chain's [`PostSettings`] still drive the image).
+///
+/// Prefer configuring [`PostSettings`] and the multi-pass chain; this overlay
+/// is kept only for backwards compatibility and will be removed.
+#[deprecated(
+    note = "configure PostSettings with the multi-pass chain instead; the single-effect overlay will be removed"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum PostEffect {
     /// No legacy overlay; use the [`PostSettings`] chain as-is.

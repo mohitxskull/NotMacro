@@ -3,11 +3,6 @@
 use super::*;
 
 impl Game {
-    /// Starts a tick: runs the command phase and then the systems.
-    fn run_tick(&mut self) {
-        self.tick_systems();
-    }
-
     // --- Frame / tick driving --------------------------------------------------
 
     /// Runs exactly one fixed tick of all gameplay systems.
@@ -18,7 +13,7 @@ impl Game {
     /// frame-driven stepping cannot drift apart.
     pub fn tick(&mut self) {
         self.sim.force_tick();
-        self.run_tick();
+        self.tick_systems();
     }
 
     /// Advances the fixed clock by `dt_seconds` and runs all systems for each
@@ -67,7 +62,7 @@ impl Game {
             for command in commands_for_tick(tick) {
                 self.input.inbox.schedule(tick, command);
             }
-            self.run_tick();
+            self.tick_systems();
             after_tick(self);
             ran += 1;
         }

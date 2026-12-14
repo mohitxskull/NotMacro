@@ -41,7 +41,7 @@ impl Ecs {
 
     /// Whether the world has no entities.
     pub fn is_empty(&self) -> bool {
-        self.world.len() == 0
+        self.world.is_empty()
     }
 
     /// Read-only query over all entities matching `Q`.
@@ -108,40 +108,42 @@ impl Ecs {
         self.world.get::<&'a mut T>(entity)
     }
 
-    /// Despawns the given entities in ascending id order.
+    /// Sorts, deduplicates and despawns `entities`.
     ///
     /// Sorting makes removal stable regardless of archetype layout or of the
-    /// order in which callers discovered the entities. Duplicates are ignored.
-    /// Returns the number actually despawned.
-    pub fn despawn_sorted(&mut self, mut entities: Vec<Entity>) -> usize {
+    /// order in which callers discovered the entities. Returns the handles that
+    /// were actually despawned, in ascending id order.
+    fn despawn_in_order(&mut self, mut entities: Vec<Entity>) -> Vec<Entity> {
         entities.sort_by_key(|e| e.to_bits().get());
         entities.dedup();
-        let mut removed = 0;
+        let mut removed = Vec::with_capacity(entities.len());
         for entity in entities {
             if self.world.despawn(entity).is_ok() {
-                removed += 1;
+                removed.push(entity);
             }
         }
         removed
+    }
+
+    /// Despawns the given entities in ascending id order.
+    ///
+    /// Duplicates are ignored. Returns the number actually despawned.
+    pub fn despawn_sorted(&mut self, entities: Vec<Entity>) -> usize {
+        self.despawn_in_order(entities).len()
     }
 
     /// Despawns every entity whose `Health::current <= 0`, in id order.
     ///
     /// Returns the despawned handles, also sorted by id.
     pub fn remove_dead(&mut self) -> Vec<Entity> {
-        let mut dead: Vec<Entity> = self
+        let dead: Vec<Entity> = self
             .world
             .query::<(Entity, &Health)>()
             .iter()
             .filter(|(_, health)| health.is_dead())
             .map(|(entity, _)| entity)
             .collect();
-        dead.sort_by_key(|e| e.to_bits().get());
-        dead.dedup();
-        for entity in dead.iter().copied() {
-            let _ = self.world.despawn(entity);
-        }
-        dead
+        self.despawn_in_order(dead)
     }
 
     /// Removes everything. Used by tests and by full restarts.

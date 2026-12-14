@@ -6,7 +6,7 @@
 //! the world pans and zooms underneath it. The conversion assumes the camera has
 //! no rotation, which holds because the app never rotates it.
 
-use notmacro_engine::prelude::{Camera2D, DrawCommand, Renderer, Vec2};
+use notmacro_engine::prelude::{Camera2D, DrawCommand, Renderer, Vec2, GLYPH_H, GLYPH_W};
 
 use super::assets::Assets;
 use super::render::LAYER_UI;
@@ -14,6 +14,11 @@ use super::render::LAYER_UI;
 /// Background/border quads sit below the glyphs.
 const LAYER_UI_BG: i32 = LAYER_UI;
 const LAYER_UI_TEXT: i32 = LAYER_UI + 1;
+
+/// Screen-space advance of one glyph cell at scale 1.
+const GLYPH_ADVANCE: f32 = GLYPH_W as f32;
+/// Screen-space height of one glyph cell at scale 1.
+const GLYPH_HEIGHT: f32 = GLYPH_H as f32;
 
 /// An axis-aligned rectangle in screen pixels (origin top-left).
 #[derive(Clone, Copy, Debug)]
@@ -35,9 +40,29 @@ impl Rect {
     }
 }
 
-/// Screen width of `content` at the given glyph scale (6 px advance per char).
+/// Glyph scale and colour for one text run.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TextStyle {
+    pub(super) scale: f32,
+    pub(super) color: [f32; 4],
+}
+
+impl TextStyle {
+    pub(super) fn new(scale: f32, color: [f32; 4]) -> Self {
+        Self { scale, color }
+    }
+}
+
+/// Pointer state for immediate-mode widgets.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pointer {
+    pub(super) pos: Vec2,
+    pub(super) clicked: bool,
+}
+
+/// Screen width of `content` at the given glyph scale.
 pub(super) fn text_width(content: &str, scale: f32) -> f32 {
-    content.chars().count() as f32 * 6.0 * scale
+    content.chars().count() as f32 * GLYPH_ADVANCE * scale
 }
 
 /// Fills a screen-space rectangle with a solid colour.
@@ -67,28 +92,29 @@ pub(super) fn fill(
 /// Each glyph's screen position is converted to world space through the camera,
 /// and its world size is divided by the zoom, so the text keeps a constant
 /// on-screen size while the world pans and zooms underneath it.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn text(
     renderer: &mut Renderer,
     assets: &Assets,
     camera: &Camera2D,
-    w: f32,
-    h: f32,
-    x: f32,
-    y: f32,
-    scale: f32,
+    viewport: Vec2,
+    pos: Vec2,
+    style: TextStyle,
     content: &str,
-    color: [f32; 4],
 ) {
     let atlas = assets.atlas_handle();
     let zoom = camera.zoom().max(1e-4);
-    let advance = 6.0 * scale; // glyph cell width in screen pixels
-    let glyph_h = 8.0 * scale;
-    let mut cursor = x;
+    let advance = GLYPH_ADVANCE * style.scale;
+    let glyph_h = GLYPH_HEIGHT * style.scale;
+    let mut cursor = pos.x;
 
     for ch in content.chars() {
         if let Some(uv) = assets.glyph(ch.to_ascii_uppercase()) {
-            let world = camera.screen_to_world(cursor + advance * 0.5, y + glyph_h * 0.5, w, h);
+            let world = camera.screen_to_world(
+                cursor + advance * 0.5,
+                pos.y + glyph_h * 0.5,
+                viewport.x,
+                viewport.y,
+            );
             renderer.submit(DrawCommand::Sprite {
                 texture: atlas,
                 x: world.x,
@@ -96,7 +122,7 @@ pub(super) fn text(
                 w: advance / zoom,
                 h: glyph_h / zoom,
                 rotation: 0.0,
-                color,
+                color: style.color,
                 uv: uv.as_array(),
                 layer: LAYER_UI_TEXT,
             });
@@ -107,20 +133,17 @@ pub(super) fn text(
 
 /// Immediate-mode button: draws a hover/active rect plus a centred label and
 /// reports whether it was clicked this frame.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn button(
     assets: &Assets,
     renderer: &mut Renderer,
     camera: &Camera2D,
-    w: f32,
-    h: f32,
+    viewport: Vec2,
     label: &str,
     rect: Rect,
-    mouse: Vec2,
-    clicked: bool,
+    pointer: Pointer,
 ) -> bool {
-    let hover = rect.contains(mouse);
-    let active = hover && clicked;
+    let hover = rect.contains(pointer.pos);
+    let active = hover && pointer.clicked;
     let fill_color = if active {
         [0.30, 0.42, 0.58, 0.98]
     } else if hover {
@@ -128,7 +151,7 @@ pub(super) fn button(
     } else {
         [0.12, 0.17, 0.24, 0.96]
     };
-    fill(renderer, camera, w, h, rect, fill_color);
+    fill(renderer, camera, viewport.x, viewport.y, rect, fill_color);
 
     // 2 px border, brighter while hovered.
     let border = if hover {
@@ -143,24 +166,21 @@ pub(super) fn button(
         Rect::new(rect.x, rect.y, t, rect.h),
         Rect::new(rect.x + rect.w - t, rect.y, t, rect.h),
     ] {
-        fill(renderer, camera, w, h, edge, border);
+        fill(renderer, camera, viewport.x, viewport.y, edge, border);
     }
 
-    let scale = 2.0;
-    let tx = rect.x + (rect.w - text_width(label, scale)) * 0.5;
-    let ty = rect.y + (rect.h - 8.0 * scale) * 0.5;
+    let style = TextStyle::new(2.0, [0.95, 0.97, 1.0, 1.0]);
+    let tx = rect.x + (rect.w - text_width(label, style.scale)) * 0.5;
+    let ty = rect.y + (rect.h - GLYPH_HEIGHT * style.scale) * 0.5;
     text(
         renderer,
         assets,
         camera,
-        w,
-        h,
-        tx,
-        ty,
-        scale,
+        viewport,
+        Vec2::new(tx, ty),
+        style,
         label,
-        [0.95, 0.97, 1.0, 1.0],
     );
 
-    hover && clicked
+    hover && pointer.clicked
 }
