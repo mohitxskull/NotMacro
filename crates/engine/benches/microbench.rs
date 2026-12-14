@@ -20,6 +20,7 @@ use notmacro_engine::anim::{AnimationClip, Animator};
 use notmacro_engine::jobs::par_map_deterministic;
 use notmacro_engine::persistence::SectionedSave;
 use notmacro_engine::procedural::UvRect;
+use notmacro_engine::renderer::DrawCommand;
 use notmacro_engine::sim::StateHash;
 
 /// Times `op` for `iterations` runs (after a short warm-up) and prints one line.
@@ -89,5 +90,28 @@ fn main() {
     bench("persist.sectioned_decode", 2_000, || {
         let decoded = SectionedSave::from_bytes(&encoded).expect("valid save");
         black_box(decoded.len());
+    });
+
+    // CPU-side render command building: 100k `Rect`s into reserved capacity.
+    // `Renderer::submit` and `Batcher::rebuild` are crate-private and need a GL
+    // context, so the real batched path (CPU ordering + GPU draws) is measured
+    // by the windowed `instancing` example:
+    //   cargo run --release --example instancing -p notmacro-engine -- --entities 100000
+    // This case isolates the headless command-list cost.
+    let mut commands: Vec<DrawCommand> = Vec::with_capacity(100_000);
+    bench("render.build_100k", 50, || {
+        commands.clear();
+        for index in 0..100_000usize {
+            commands.push(DrawCommand::Rect {
+                x: (index % 256) as f32,
+                y: (index / 256) as f32,
+                w: 8.0,
+                h: 8.0,
+                rotation: 0.0,
+                color: [1.0; 4],
+                layer: (index % 4) as i32,
+            });
+        }
+        black_box(commands.len());
     });
 }

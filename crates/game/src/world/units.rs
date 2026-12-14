@@ -84,6 +84,33 @@ impl Game {
         self.register_stable(stable, entity);
     }
 
+    /// Spawns `count` extra units in a deterministic map-wide grid.
+    ///
+    /// Measurement helper for scale stress, not gameplay. Teams alternate and
+    /// the mix favours infantry but includes tanks, so the added load exercises
+    /// movement, combat, projectiles, cleanup and fog together. Positions walk
+    /// the interior of the map row-major and wrap, so counts below the tile
+    /// count are spread evenly and larger counts stack on dense tiles.
+    ///
+    /// It consumes no simulation randomness, so the seeded RNG stream (and the
+    /// checksum of the pre-existing world) is untouched, and it does not touch
+    /// the economy or production queues.
+    pub fn stress_spawn(&mut self, count: usize) {
+        let span = (MAP_W - 2) as usize;
+        let rows = (MAP_H - 2) as usize;
+        for index in 0..count {
+            let x = 1 + (index % span) as i32;
+            let y = 1 + ((index / span) % rows) as i32;
+            let team = (index % 2) as u8;
+            let kind = if index % 3 == 0 {
+                UnitKind::Tank
+            } else {
+                UnitKind::Infantry
+            };
+            self.spawn_unit_at(team, kind, Position::new(x, y));
+        }
+    }
+
     pub(super) fn spawn_armies(&mut self) {
         // Disjoint-field borrows: counting RNG methods from `sim`, entities
         // from `ecs`. Going through the methods keeps the draw counter (and

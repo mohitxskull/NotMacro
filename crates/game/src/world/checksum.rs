@@ -68,9 +68,9 @@ impl Game {
     /// The row transform runs through
     /// [`par_map_deterministic`](notmacro_engine::prelude::par_map_deterministic),
     /// which stores results by input index, so the returned hash is independent
-    /// of the worker count (and of scheduling). Exposed for the determinism
-    /// test that asserts exactly that.
-    pub(super) fn checksum_with_workers(&self, workers: usize) -> u64 {
+    /// of the worker count (and of scheduling). Exposed so tests and soak runs
+    /// can assert exactly that across worker counts.
+    pub fn checksum_with_workers(&self, workers: usize) -> u64 {
         let mut hash = StateHash::new();
         hash.add_u64(self.sim.tick);
         hash.add_u64(self.sim.seed);
