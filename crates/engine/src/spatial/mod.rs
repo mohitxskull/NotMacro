@@ -41,7 +41,7 @@ mod grid;
 mod index;
 
 pub use grid::{CellRect, Grid, GridError, MAX_CELLS, SUBTILE};
-pub use index::{Handle, SpatialIndex};
+pub use index::{CellValues, Handle, SpatialIndex};
 
 #[cfg(test)]
 mod tests;

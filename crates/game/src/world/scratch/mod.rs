@@ -69,6 +69,15 @@ pub(crate) struct FogCacheEntry {
     pub len: u32,
 }
 
+/// One eye's staged visible-tile list for the batched fog pass.
+///
+/// Tile indices as `u16` (the map fits comfortably); the backing `Vec` is
+/// retained and reused across eyes and ticks.
+#[derive(Default)]
+pub(crate) struct FogDisc {
+    pub tiles: Vec<u16>,
+}
+
 /// Row captured from the ECS before a movement pass.
 pub(crate) type MoveSnapshot = (Entity, StableId, Position, Order, UnitKind);
 /// A pending movement change, applied after every unit has been decided.
@@ -164,6 +173,12 @@ pub(crate) struct Scratch {
     pub fog_cache_tiles: Vec<u16>,
     /// Generation of the cache; bumped whenever occluders are rebuilt.
     pub fog_cache_epoch: u32,
+    /// Reusable per-eye visible lists staged for the batched fog pass.
+    pub fog_discs: Vec<FogDisc>,
+    /// Eyes queued for the batched fog pass: `(position, add)`.
+    pub fog_pending: Vec<(Position, bool)>,
+    /// Eyes of one batch chunk that missed the position cache.
+    pub fog_misses: Vec<(Position, bool)>,
 
     // --- Production spawn placement ---------------------------------------
     /// Dense occupied-tile flags for `free_spawn_near`.
@@ -222,6 +237,9 @@ impl Scratch {
             fog_cache: vec![FogCacheEntry::default(); tiles],
             fog_cache_tiles: Vec::new(),
             fog_cache_epoch: 1,
+            fog_discs: Vec::new(),
+            fog_pending: Vec::new(),
+            fog_misses: Vec::new(),
 
             spawn_occupied: vec![false; tiles],
             spawn_touched: Vec::new(),

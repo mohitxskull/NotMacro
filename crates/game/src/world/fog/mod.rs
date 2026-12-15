@@ -24,6 +24,7 @@
 //! state is discarded and [`Game::rebuild_fog`] recomputes it. That is also the
 //! full-recompute fallback used at construction and after loading a save.
 
+mod cache;
 mod incremental;
 mod los;
 mod visibility;

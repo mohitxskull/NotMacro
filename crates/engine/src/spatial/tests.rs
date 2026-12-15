@@ -273,6 +273,101 @@ fn a_recycled_slot_sorts_at_its_slot_index_not_insertion_time() {
 }
 
 #[test]
+fn compaction_preserves_every_cell_and_its_order() {
+    let mut index = SpatialIndex::new(grid());
+    for step in 0..300 {
+        index.insert((step % 64, (step * 7) % 48), step);
+    }
+    index.finish();
+
+    let cells = index.occupied().to_vec();
+    let before: Vec<Vec<i32>> = cells
+        .iter()
+        .map(|&cell| index.cell(cell as usize).copied().collect())
+        .collect();
+
+    index.compact();
+    assert!(index.is_compacted());
+    let after: Vec<Vec<i32>> = cells
+        .iter()
+        .map(|&cell| index.cell(cell as usize).copied().collect())
+        .collect();
+    let contiguous: Vec<Vec<i32>> = cells
+        .iter()
+        .map(|&cell| index.cell_contiguous(cell as usize).copied().collect())
+        .collect();
+    assert_eq!(
+        before, after,
+        "the default query is unchanged by compaction"
+    );
+    assert_eq!(
+        before, contiguous,
+        "the contiguous query returns the same entries in the same order"
+    );
+}
+
+#[test]
+fn cell_contiguous_without_compaction_falls_back_to_cell_order() {
+    let mut index = SpatialIndex::new(grid());
+    index.insert((0, 0), 'a');
+    index.insert((0, 0), 'b');
+    index.finish();
+    assert!(!index.is_compacted());
+    assert_eq!(
+        index.cell_contiguous(0).copied().collect::<Vec<_>>(),
+        index.cell(0).copied().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn compaction_never_aliases_a_handle_to_another_entry() {
+    let mut index = SpatialIndex::new(grid());
+    let handles: Vec<_> = (0..50)
+        .map(|step| index.insert((step % 8, step % 6), step))
+        .collect();
+    index.finish();
+    index.compact();
+
+    for (step, &handle) in handles.iter().enumerate() {
+        // A handle may still point at its own entry (if the entry happened not
+        // to move), but it must never resolve to a different one.
+        assert!(
+            index.get(handle).is_none() || index.get(handle) == Some(&(step as i32)),
+            "handle {step} was aliased"
+        );
+    }
+}
+
+#[test]
+fn repeated_compaction_reuses_capacity_and_is_deterministic() {
+    fn build(index: &mut SpatialIndex<u32>) {
+        index.clear();
+        for step in 0..200u32 {
+            index.insert((((step * 3) % 64) as i32, ((step * 5) % 48) as i32), step);
+        }
+        index.finish();
+        index.compact();
+    }
+
+    let mut index = SpatialIndex::new(grid());
+    build(&mut index);
+    let capacity = index.capacity();
+    let first: Vec<u32> = index
+        .occupied()
+        .iter()
+        .flat_map(|&cell| index.cell_contiguous(cell as usize).copied())
+        .collect();
+    build(&mut index);
+    assert_eq!(index.capacity(), capacity, "compaction reallocated");
+    let second: Vec<u32> = index
+        .occupied()
+        .iter()
+        .flat_map(|&cell| index.cell_contiguous(cell as usize).copied())
+        .collect();
+    assert_eq!(first, second, "same operations, same compacted order");
+}
+
+#[test]
 fn iteration_is_deterministic_for_the_same_operations() {
     fn run() -> Vec<(i32, i32)> {
         let mut index = SpatialIndex::new(grid());

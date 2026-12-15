@@ -1,12 +1,17 @@
 //! A generation-stamped, reusable bucket index over a [`Grid`].
 
+mod compact;
+
+pub use compact::CellValues;
+
 use super::grid::{CellRect, Grid};
 
 /// Opaque handle to one entry in a [`SpatialIndex`].
 ///
-/// Handles stay valid across [`SpatialIndex::finish`] and unrelated inserts;
-/// they are invalidated only by removing the entry, clearing the index or
-/// dropping the index. A stale handle never addresses a recycled slot.
+/// Handles stay valid across [`SpatialIndex::finish`] and unrelated inserts.
+/// Removing, clearing, dropping or [`SpatialIndex::compact`] may invalidate
+/// them (compaction reorders slots by cell); a stale handle never addresses a
+/// recycled slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handle {
     slot: u32,
@@ -38,11 +43,10 @@ struct Slot<T> {
 /// sequence of index operations.
 ///
 /// Slots are recycled: after a [`SpatialIndex::remove`], the freed slot is
-/// handed to the next [`SpatialIndex::insert`]. A cell's order is therefore
-/// insertion order only until something is removed - a recycled slot sorts at
-/// its old (low) index, ahead of entries inserted after it. This is
-/// deterministic, but callers that need strict insertion order must key on
-/// their own sequence number rather than relying on iteration order.
+/// handed to the next [`SpatialIndex::insert`], so a cell's order is insertion
+/// order only until something is removed - a recycled slot sorts at its old
+/// (low) index. This is deterministic, but callers needing strict insertion
+/// order must key on their own sequence number, not iteration order.
 pub struct SpatialIndex<T> {
     grid: Grid,
     /// Generation of the current grouping; bumped by every [`Self::finish`].
@@ -71,6 +75,10 @@ pub struct SpatialIndex<T> {
     occupied: Vec<u32>,
     /// Whether the grouping must be rebuilt before querying.
     dirty: bool,
+    /// Spare allocation rotated with `slots` by `compact` (no per-rebuild alloc).
+    spare: Vec<Slot<T>>,
+    /// Whether `slots[..live]` is already in cell order (see `compact`).
+    compacted: bool,
 }
 
 impl<T> SpatialIndex<T> {
@@ -92,6 +100,8 @@ impl<T> SpatialIndex<T> {
             order: Vec::new(),
             occupied: Vec::new(),
             dirty: true,
+            spare: Vec::new(),
+            compacted: false,
         }
     }
 
@@ -110,9 +120,16 @@ impl<T> SpatialIndex<T> {
         self.live == 0
     }
 
-    /// Capacity of the handle slot storage (retained across `clear`).
+    /// Capacity of the handle slot storage, retained across `clear`.
+    ///
+    /// Includes compaction's spare allocation, so it is stable across cycles.
     pub fn capacity(&self) -> usize {
-        self.slots.capacity()
+        self.slots.capacity().max(self.spare.capacity())
+    }
+
+    /// Whether [`SpatialIndex::compact`] has run since the last mutation.
+    pub fn is_compacted(&self) -> bool {
+        self.compacted && !self.dirty
     }
 
     /// Drops every entry, keeping all buffers for reuse.
@@ -126,6 +143,7 @@ impl<T> SpatialIndex<T> {
         self.order.clear();
         self.occupied.clear();
         self.dirty = true;
+        self.compacted = false;
     }
 
     /// Inserts `value` at world position `(x, y)` and returns its handle.
@@ -152,6 +170,7 @@ impl<T> SpatialIndex<T> {
         };
         self.live += 1;
         self.dirty = true;
+        self.compacted = false;
         Handle { slot, id }
     }
 
@@ -170,6 +189,7 @@ impl<T> SpatialIndex<T> {
         if slot.cell != cell {
             slot.cell = cell;
             self.dirty = true;
+            self.compacted = false;
         }
         true
     }
@@ -184,6 +204,7 @@ impl<T> SpatialIndex<T> {
         self.free.push(handle.slot);
         self.live -= 1;
         self.dirty = true;
+        self.compacted = false;
         Some(value)
     }
 
@@ -206,6 +227,7 @@ impl<T> SpatialIndex<T> {
             return;
         }
         self.dirty = false;
+        self.compacted = false;
 
         let Self {
             epoch,
@@ -279,14 +301,19 @@ impl<T> SpatialIndex<T> {
     /// determinism notes. Requires a preceding [`SpatialIndex::finish`].
     pub fn cell(&self, cell: usize) -> impl Iterator<Item = &T> {
         debug_assert!(!self.dirty, "call finish() before querying");
-        let (start, len) = if cell < self.stamps.len() && self.stamps[cell] == self.epoch {
-            (self.starts[cell] as usize, self.counts[cell] as usize)
-        } else {
-            (0, 0)
-        };
+        let (start, len) = self.cell_range(cell);
         self.order[start..start + len]
             .iter()
             .filter_map(|&slot| self.slots[slot as usize].value.as_ref())
+    }
+
+    /// The `(start, len)` of `cell` inside `order` (empty when untouched).
+    fn cell_range(&self, cell: usize) -> (usize, usize) {
+        if cell < self.stamps.len() && self.stamps[cell] == self.epoch {
+            (self.starts[cell] as usize, self.counts[cell] as usize)
+        } else {
+            (0, 0)
+        }
     }
 
     /// Cells with at least one live entry, ascending.

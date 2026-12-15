@@ -171,7 +171,7 @@ pub(super) fn nearest_enemy(
             if geometry.cell_distance_sq((pos.x, pos.y), cell_x, cell_y) > bound {
                 return;
             }
-            for entry in grid.cell(cell) {
+            for entry in grid.cell_contiguous(cell) {
                 consider_entry(entry, pos, team, limit, &mut best);
             }
         });

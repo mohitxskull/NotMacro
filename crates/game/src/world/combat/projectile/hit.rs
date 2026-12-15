@@ -83,7 +83,7 @@ pub(super) fn nearest_hit(
     // Own cell first: lower bound zero and the densest chance of a close hit,
     // which then prunes the rest.
     if rect.contains(own_cx, own_cy) {
-        for entry in grid.cell(geometry.cell_offset(own_cx, own_cy)) {
+        for entry in grid.cell_contiguous(geometry.cell_offset(own_cx, own_cy)) {
             consider_entry(entry, projectile, &mut hit);
         }
     }
@@ -97,7 +97,7 @@ pub(super) fn nearest_hit(
             {
                 continue;
             }
-            for entry in grid.cell(geometry.cell_offset(cell_x, cell_y)) {
+            for entry in grid.cell_contiguous(geometry.cell_offset(cell_x, cell_y)) {
                 consider_entry(entry, projectile, &mut hit);
             }
         }

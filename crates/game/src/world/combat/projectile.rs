@@ -23,6 +23,12 @@ const ACQUIRE_SIGHT: i32 = 24;
 /// Projectile speed in 1/16 tile units per tick (4 tiles/tick).
 const PROJECTILE_SPEED_FX: i64 = 64;
 const PROJECTILE_TTL: u32 = 32;
+/// Whether the rebuilt broadphase is compacted into cell order.
+///
+/// Measured at 30k: the combat system drops ~4% but the compaction gather
+/// adds ~0.8 ms to this rebuild, so the whole tick is ~2% slower. Off until
+/// the gather is cheaper or the entity distribution is denser.
+const COMPACT_SPATIAL: bool = false;
 
 impl Game {
     /// Number of live projectiles.
@@ -82,6 +88,11 @@ impl Game {
             scratch.spatial_team_blocks[block_index(pos.x, pos.y) * TEAM_COUNT + team_index] += 1;
         }
         scratch.spatial.finish();
+        // Opt into cell-ordered storage: nothing keeps a handle across this
+        // rebuild, and every consumer queries by cell, so scans become linear.
+        if COMPACT_SPATIAL {
+            scratch.spatial.compact();
+        }
     }
 
     pub(crate) fn combat_system(&mut self) {

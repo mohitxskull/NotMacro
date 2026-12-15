@@ -1,4 +1,6 @@
-use super::los::collect_visible_tiles;
+use super::incremental::FOG_PARALLEL_MIN;
+use super::los::{collect_visible_tiles, occluder};
+use super::VISION;
 use crate::world::buildings::Building;
 use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W, TILE_FOREST, TILE_GRASS};
 use crate::world::{Game, Team, UnitKind, PLAYER_TEAM};
@@ -264,6 +266,72 @@ fn incremental_fog_matches_rebuild_over_many_ticks() {
                 assert_eq!(game.world.explored, explored, "seed {seed} tick {tick}");
             }
         }
+    }
+}
+
+/// Sequential reference: union every player eye's shadowcast disc.
+fn brute_force_visible(game: &Game) -> Vec<bool> {
+    let mut seen = vec![false; (MAP_W * MAP_H) as usize];
+    let mut buildings: Vec<(i32, i32)> = game
+        .ecs
+        .query::<(&Position, &Building)>()
+        .iter()
+        .map(|(pos, _)| (pos.x, pos.y))
+        .collect();
+    buildings.sort_unstable();
+    buildings.dedup();
+    let opaque = occluder(&game.world.tiles, &buildings);
+    let mut out = Vec::new();
+    for (pos, team, _) in game.ecs.query::<(&Position, &Team, &UnitKind)>().iter() {
+        if team.0 != PLAYER_TEAM {
+            continue;
+        }
+        collect_visible_tiles(*pos, VISION, &opaque, &mut out);
+        for &index in &out {
+            seen[index] = true;
+        }
+    }
+    seen
+}
+
+/// Number of player-team vision sources.
+fn player_eyes(game: &Game) -> usize {
+    game.ecs
+        .query::<(&Team, &UnitKind)>()
+        .iter()
+        .filter(|(team, _)| team.0 == PLAYER_TEAM)
+        .count()
+}
+
+#[test]
+fn parallel_batch_matches_sequential_brute_force() {
+    let mut game = Game::new(7);
+    // Enough extra units that the player team crosses the parallel threshold,
+    // so both the rebuild and the per-tick update take the batched path.
+    game.stress_spawn(8_000);
+    assert!(
+        player_eyes(&game) >= FOG_PARALLEL_MIN,
+        "only {} player eyes, the parallel path is not exercised",
+        player_eyes(&game)
+    );
+
+    game.rebuild_fog();
+    assert_eq!(game.world.visible, brute_force_visible(&game), "rebuild");
+
+    // Move the whole army so the incremental diff also produces a large batch.
+    for step in 0..3 {
+        game.select_in_rect(0, 0, MAP_W - 1, MAP_H - 1);
+        game.issue_move(64 + step * 20, 128);
+        game.tick();
+        assert!(
+            player_eyes(&game) >= FOG_PARALLEL_MIN,
+            "army shrank below the parallel threshold at step {step}"
+        );
+        assert_eq!(
+            game.world.visible,
+            brute_force_visible(&game),
+            "tick {step}"
+        );
     }
 }
 
