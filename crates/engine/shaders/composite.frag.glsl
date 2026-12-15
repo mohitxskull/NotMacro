@@ -14,12 +14,6 @@ uniform float u_contrast;
 uniform float u_vignette;
 uniform vec2 u_screen;
 
-uniform int u_effect;
-uniform vec4 u_tint;
-uniform vec3 u_palette_from;
-uniform vec3 u_palette_to;
-uniform float u_strength;
-
 float luminance(vec3 color) {
     return dot(color, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -50,15 +44,7 @@ void main() {
     float v = smoothstep(0.3, 0.75, length(d));
     color = mix(color, color * (1.0 - clamp(u_vignette, 0.0, 1.0)), v);
 
-    // Legacy single-effect overlay (see `PostEffect`).
-    if (u_effect == 1) {
-        color *= u_tint.rgb;
-    } else if (u_effect == 2) {
-        color = mix(color, color * (1.0 - clamp(u_strength, 0.0, 1.0)), v);
-    } else if (u_effect == 3) {
-        float luma = dot(color, vec3(0.299, 0.587, 0.114));
-        color = mix(u_palette_from, u_palette_to, luma);
-    }
-
-    out_color = vec4(color, scene.a);
+    // The composite owns every presented pixel: write opaque alpha instead of
+    // inheriting the scene's coverage, which would clip bloom to sprite alpha.
+    out_color = vec4(color, 1.0);
 }

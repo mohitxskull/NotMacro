@@ -1,0 +1,44 @@
+# cargo-deny configuration: licenses, advisories, bans and sources.
+# Run with `cargo deny check` (CI: the `deny` job).
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# A yanked crate must not be resolved; Cargo.lock is tracked so this is stable.
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Every entry below is permissive. The confidence threshold stops cargo-deny
+# from accepting a guessed license when a package only ships license text.
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "Unlicense",
+  "CC0-1.0",
+]
+# Workspace crates (e.g. the unpublished game) are not distributed dependencies.
+private = { ignore = true }
+
+[bans]
+# Duplicate transitive versions are worth watching, not a build breaker.
+multiple-versions = "warn"
+# `notmacro-game` depends on the engine by path with no version requirement,
+# which cargo-deny reports as a wildcard; that is intentional in this workspace.
+wildcards = "warn"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

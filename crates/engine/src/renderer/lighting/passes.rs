@@ -1,18 +1,22 @@
 //! The light/apply programs and the GPU passes of [`LightMap`].
 
+use std::marker::PhantomData;
+
 use glam::Mat4;
 use glow::HasContext;
 
+use crate::context::GlContext;
 use crate::error::EngineError;
 use crate::renderer::batch::extend_f32_bytes;
-use crate::resources::{Resources, Shader, Texture2D};
+use crate::renderer::gl_state::SavedGlState;
+use crate::resources::{RenderTargetFormat, Resources, Shader, Texture2D};
 
 use super::falloff::{finite_non_negative, PointLight};
 use super::shaders::{
     APPLY_FRAGMENT_SHADER_SRC, APPLY_VERTEX_SHADER_SRC, LIGHT_FRAGMENT_SHADER_SRC,
     LIGHT_VERTEX_SHADER_SRC,
 };
-use super::targets::create_target;
+use super::targets::{create_light_target, create_target};
 use super::LightMap;
 
 pub(super) struct LightProgram {
@@ -84,11 +88,12 @@ impl LightMap {
     /// Create the programs, both targets and the shared quad. Zero dimensions
     /// are clamped to one.
     pub fn new(
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &mut Resources,
         width: u32,
         height: u32,
     ) -> Result<Self, EngineError> {
+        let gl = gl.glow();
         let width = width.max(1);
         let height = height.max(1);
 
@@ -101,7 +106,7 @@ impl LightMap {
             }
         };
 
-        let (target, framebuffer) = match create_target(gl, resources, width, height) {
+        let (target, framebuffer) = match create_light_target(gl, resources, width, height) {
             Ok(target) => target,
             Err(error) => {
                 resources.remove_program(light.shader);
@@ -109,15 +114,16 @@ impl LightMap {
                 return Err(error);
             }
         };
-        let (lit, lit_framebuffer) = match create_target(gl, resources, width, height) {
-            Ok(target) => target,
-            Err(error) => {
-                resources.remove_render_target(target);
-                resources.remove_program(light.shader);
-                resources.remove_program(apply.shader);
-                return Err(error);
-            }
-        };
+        let (lit, lit_framebuffer) =
+            match create_target(gl, resources, width, height, RenderTargetFormat::Rgba8) {
+                Ok(target) => target,
+                Err(error) => {
+                    resources.remove_render_target(target);
+                    resources.remove_program(light.shader);
+                    resources.remove_program(apply.shader);
+                    return Err(error);
+                }
+            };
 
         // Full-screen quad shared by the light and apply passes.
         let vertices: [f32; 12] = [
@@ -154,17 +160,22 @@ impl LightMap {
             height,
             ambient: [0.0; 3],
             enabled: true,
+            saved: None,
+            _gl_thread: PhantomData,
         })
     }
 
     /// Bind the light target, clear it to the configured ambient and switch to
     /// additive blending for the following [`LightMap::add_light`] calls.
     ///
-    /// Does nothing while the light pass is disabled.
-    pub fn clear(&mut self, gl: &glow::Context) {
+    /// The state that existed before this call is captured and restored by
+    /// [`LightMap::apply`]. Does nothing while the light pass is disabled.
+    pub fn clear(&mut self, gl: &GlContext<'_>) {
         if !self.enabled {
             return;
         }
+        let gl = gl.glow();
+        self.save_state(gl);
         let ambient = self.ambient;
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
@@ -183,7 +194,7 @@ impl LightMap {
     /// everything while the light pass is disabled.
     pub fn add_light(
         &mut self,
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &Resources,
         view_proj: &Mat4,
         light: PointLight,
@@ -201,6 +212,8 @@ impl LightMap {
         let Some(program) = resources.get_program(self.light.shader) else {
             return;
         };
+        let gl = gl.glow();
+        self.save_state(gl);
         let matrix = view_proj.to_cols_array();
         let color = [
             finite_non_negative(light.color[0]),
@@ -229,18 +242,38 @@ impl LightMap {
     /// return the lit colour texture.
     ///
     /// Returns `None` if a handle has been released. While the light pass is
-    /// disabled the scene texture is returned unchanged. The default
-    /// framebuffer is left unbound and alpha blending is restored for
-    /// subsequent drawing.
+    /// disabled the scene texture is returned unchanged.
+    ///
+    /// Restores the framebuffer, viewport and blend state captured before the
+    /// first light-pass call of the frame, even on the error path.
     pub fn apply(
         &mut self,
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &Resources,
         scene: Texture2D,
     ) -> Option<Texture2D> {
         if !self.enabled {
             return Some(scene);
         }
+        let gl = gl.glow();
+        // Snapshot is normally taken by `clear`/`add_light`; if neither ran,
+        // capture now so the state this call changes is still put back.
+        let restore = self
+            .saved
+            .take()
+            .unwrap_or_else(|| unsafe { SavedGlState::capture(gl) });
+        let output = self.apply_to_lit(gl, resources, scene);
+        unsafe { restore.restore(gl) };
+        output
+    }
+
+    /// The actual multiply pass. Leaves GL state dirty for [`LightMap::apply`].
+    fn apply_to_lit(
+        &mut self,
+        gl: &glow::Context,
+        resources: &Resources,
+        scene: Texture2D,
+    ) -> Option<Texture2D> {
         let light_texture = resources.get_render_target(self.target)?.texture;
         let scene_texture = resources.get_texture(scene)?;
         let light_texture = resources.get_texture(light_texture)?;
@@ -262,12 +295,17 @@ impl LightMap {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.use_program(None);
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
         }
         resources
             .get_render_target(self.lit)
             .map(|target| target.texture)
+    }
+
+    /// Capture the pre-pass GL state unless it is already captured.
+    fn save_state(&mut self, gl: &glow::Context) {
+        if self.saved.is_none() {
+            self.saved = Some(unsafe { SavedGlState::capture(gl) });
+        }
     }
 
     /// Draw the shared quad.
@@ -288,7 +326,12 @@ impl LightMap {
     /// Programs and targets are removed from `resources`, so their deletion
     /// happens on the next [`Resources::flush_deletions`]. The GL context must
     /// be current.
-    pub fn destroy(self, gl: &glow::Context, resources: &mut Resources) {
+    pub fn destroy(self, gl: &GlContext<'_>, resources: &mut Resources) {
+        let gl = gl.glow();
+        // A light pass that never reached `apply` still holds the saved state.
+        if let Some(saved) = self.saved {
+            unsafe { saved.restore(gl) };
+        }
         unsafe {
             gl.delete_vertex_array(self.vao);
             gl.delete_buffer(self.vbo);

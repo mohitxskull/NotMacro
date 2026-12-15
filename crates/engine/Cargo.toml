@@ -5,42 +5,78 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "A desktop-only, deterministic, high-entity-count, procedural 2D simulation engine"
+description = "A desktop-first, deterministic, high-entity-count, procedural 2D simulation engine"
 
-# Dependency-free microbenchmarks (std::time only, custom main).
+# Criterion microbenchmarks (dev-only; see benches/microbench.rs).
 [[bench]]
 name = "microbench"
 harness = false
 
-# All versions below are the latest STABLE releases on crates.io as of 2026-12-14
-# (verified via the crates.io API; winit 0.31.x is still beta, so 0.30.13 is pinned).
+# The platform, renderer, audio and image stacks are opt-in so a headless
+# simulation build (`--no-default-features`) pulls no windowing, audio or image
+# dependencies.
+[features]
+default = ["window", "render", "audio", "image"]
+# winit/glutin window + GL context (the runtime and input loop).
+window = ["dep:winit", "dep:glutin", "dep:glutin-winit", "dep:raw-window-handle"]
+# Batched 2D renderer and particle rendering (needs `glow`, always built).
+render = []
+# cpal output stream and the procedural synth.
+audio = ["dep:cpal", "dep:log"]
+# In-memory RGBA image buffers for procedural content.
+image = ["dep:image"]
+# Exposes the CPU batcher entry point to the benchmark target. Never enabled by
+# default; see `renderer::bench_rebuild` (doc-hidden).
+bench = []
+
+# Versions are compatible ranges, not exact pins: this crate is a library and
+# its public API names `glow`, `glam`, `winit` and `hecs` types, so consumers
+# must be able to unify them with their own dependency graph.
 [dependencies]
 # Windowing + OpenGL context creation (coherent set: winit 0.30 / glutin 0.32 /
 # glutin-winit 0.5, all on raw-window-handle 0.6).
-winit = "=0.30.13"
-glutin = "=0.32.3"
-glutin-winit = "=0.5.0"
-raw-window-handle = "=0.6.2"
-glow = "=0.18.0"
+winit = { version = "0.30.13", optional = true }
+glutin = { version = "0.32.3", optional = true }
+glutin-winit = { version = "0.5.0", optional = true }
+raw-window-handle = { version = "0.6.2", optional = true }
+glow = "0.18.0"
 
 # Math / data structures / ECS
-glam = "=0.34.3"
-slotmap = "=1.1.1"
-hecs = "=0.11.3"
+glam = "0.34.3"
+slotmap = "1.1.1"
+# 0.11.x rely on const-generic inference that is not stable before 1.89.
+hecs = ">=0.11.3, <0.11.5"
 
 # Audio output
-cpal = "=0.18.2"
+cpal = { version = "0.18.2", optional = true }
 
 # Deterministic RNG
-rand = "=0.10.5"
-rand_chacha = "=0.10.0"
+rand = "0.10.5"
+rand_chacha = "0.10.0"
 
 # In-memory pixel buffers for procedural content (never used to load assets).
-image = { version = "=0.25.10", default-features = false }
+# 0.25.10 raised its MSRV to 1.88; stay on the older 0.25 line.
+image = { version = ">=0.25.5, <0.25.10", default-features = false, optional = true }
 
 # Utilities
-log = "=0.4.35"
-thiserror = "=2.0.21"
+log = { version = "0.4.35", optional = true }
+thiserror = "2.0.21"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Property tests for persistence and simulation invariants.
+proptest = "1.12.0"
+# Benchmarks only: criterion never reaches the library or its consumers. The
+# default features (rayon, plotters) are dropped; `cargo_bench_support` is what
+# makes `cargo bench` drive the criterion harness.
+criterion = { version = "0.8", default-features = false, features = [
+    "cargo_bench_support",
+] }
+
+# Concurrency model checker, only built when testing with `--cfg loom`:
+# `RUSTFLAGS="--cfg loom" cargo test -p notmacro-engine --lib jobs::pool::loom_tests`.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7.3"
+

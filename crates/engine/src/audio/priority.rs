@@ -1,12 +1,10 @@
 //! Importance scale for sounds competing for the fixed voice pool.
 //!
-//! When all [`MAX_VOICES`] voices are busy, a new sound may only steal a voice
+//! When all `MAX_VOICES` voices are busy, a new sound may only steal a voice
 //! whose effective priority is **not higher** than its own. Importance always
 //! dominates distance, so a UI sound is never stolen to make room for a world
 //! sound, however far away the UI sound is. Within one importance level,
 //! proximity to the listener decides (nearer voices are harder to steal).
-//!
-//! [`MAX_VOICES`]: super::voice::MAX_VOICES
 
 /// Background ambience: the easiest sounds to steal.
 pub const AMBIENT: u8 = 0;

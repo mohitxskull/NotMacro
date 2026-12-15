@@ -24,20 +24,21 @@ impl Cadence {
     }
 
     /// The tick offset assigned to `entity`, in `0..period`.
+    ///
+    /// The full 64-bit entity value is used (`entity % period`); nothing is
+    /// truncated to 32 bits, so entities that differ only above bit 31 still
+    /// get different phases.
     pub fn phase(&self, entity: u64) -> u32 {
-        (entity as u32) % self.period.max(1)
+        (entity % u64::from(self.period.max(1))) as u32
     }
 
     /// Whether `entity` is due on `tick`.
     ///
-    /// Deterministic and independent of iteration order. The tick is folded
-    /// modulo `2^32`, so it wraps after ~4 billion ticks; that wrap is itself
-    /// deterministic and identical on every platform.
+    /// Deterministic and independent of iteration order. Both the tick and the
+    /// phase are reduced in `u64`, so there is no `2^32` wrap: the schedule is
+    /// exact for the whole `u64` tick range and identical on every platform.
     pub fn is_due(&self, tick: u64, entity: u64) -> bool {
-        let period = self.period.max(1);
-        (tick as u32)
-            .wrapping_add(self.phase(entity))
-            .wrapping_rem(period)
-            == 0
+        let period = u64::from(self.period.max(1));
+        (tick % period + u64::from(self.phase(entity))).is_multiple_of(period)
     }
 }

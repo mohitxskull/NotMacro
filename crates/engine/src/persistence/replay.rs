@@ -8,11 +8,18 @@
 //! Commands are kept sorted by tick. Within one tick they stay in the order
 //! they were recorded, and that is the order the game must apply them in.
 
-use super::codec::{ByteReader, ByteWriter, FORMAT_VERSION};
+use super::codec::{self, ByteReader, ByteWriter};
 use super::PersistenceError;
 
 /// Magic number at the start of every encoded [`Replay`].
 pub const REPLAY_MAGIC: [u8; 4] = *b"NMRP";
+
+/// Version of the replay container.
+///
+/// Separate from [`SAVE_FORMAT_VERSION`](super::SAVE_FORMAT_VERSION) and
+/// [`SECTIONED_VERSION`](super::SECTIONED_VERSION): bumping one format must not
+/// make the others unreadable.
+pub const REPLAY_FORMAT_VERSION: u16 = 1;
 
 /// A finished, immutable replay.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,38 +62,68 @@ impl Replay {
     ///   tick     u64
     ///   hash     u64
     /// ... repeated sum_count times ...
+    /// checksum   u32      CRC-32 of every preceding byte
     /// ```
     pub fn to_bytes(&self) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        let mut writer = ByteWriter::new(&mut out);
-        writer.magic(REPLAY_MAGIC);
-        writer.u16(FORMAT_VERSION);
-        writer.u64(self.seed);
+        {
+            let mut writer = ByteWriter::new(&mut out);
+            writer.magic(REPLAY_MAGIC);
+            writer.u16(REPLAY_FORMAT_VERSION);
+            writer.u64(self.seed);
 
-        writer.len_u32(self.commands.len())?;
-        for (tick, payload) in &self.commands {
-            writer.u64(*tick);
-            writer.bytes(payload)?;
-        }
+            writer.len_u32(self.commands.len())?;
+            for (tick, payload) in &self.commands {
+                writer.u64(*tick);
+                writer.bytes(payload)?;
+            }
 
-        writer.len_u32(self.checksums.len())?;
-        for (tick, hash) in &self.checksums {
-            writer.u64(*tick);
-            writer.u64(*hash);
+            writer.len_u32(self.checksums.len())?;
+            for (tick, hash) in &self.checksums {
+                writer.u64(*tick);
+                writer.u64(*hash);
+            }
         }
+        codec::append_checksum(&mut out);
         Ok(out)
     }
 
-    /// Decodes a replay, rejecting bad magic, unknown versions and truncation.
+    /// Decodes a replay, rejecting bad magic, unknown versions, a bad checksum,
+    /// truncation and entries that are not in non-decreasing tick order.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PersistenceError> {
-        let mut reader = ByteReader::new(bytes);
+        Self::from_bytes_with(bytes, |version, _body| {
+            Err(PersistenceError::UnsupportedVersion(version))
+        })
+    }
+
+    /// Decodes a replay, migrating an older container through `migrate`.
+    ///
+    /// `migrate` is called with the stored version and the body after the
+    /// version field (checksum already verified) when that version is not
+    /// [`REPLAY_FORMAT_VERSION`]; it must return the body in the current layout.
+    /// Returning [`PersistenceError::UnsupportedVersion`] keeps the strict
+    /// behaviour of [`Replay::from_bytes`].
+    pub fn from_bytes_with(
+        bytes: &[u8],
+        migrate: impl FnOnce(u16, &[u8]) -> Result<Vec<u8>, PersistenceError>,
+    ) -> Result<Self, PersistenceError> {
+        let (body, stored) = codec::split_tail(bytes)?;
+        let mut reader = ByteReader::new(body);
         reader.magic(REPLAY_MAGIC)?;
-
+        codec::verify_checksum(body, stored)?;
         let version = reader.u16()?;
-        if version != FORMAT_VERSION {
-            return Err(PersistenceError::UnsupportedVersion(version));
-        }
+        let rest_len = reader.remaining();
+        let rest = reader.take(rest_len)?;
 
+        let migrated: Vec<u8>;
+        let rest: &[u8] = if version == REPLAY_FORMAT_VERSION {
+            rest
+        } else {
+            migrated = migrate(version, rest)?;
+            &migrated
+        };
+
+        let mut reader = ByteReader::new(rest);
         let seed = reader.u64()?;
 
         let command_count = reader.u32()? as usize;
@@ -96,8 +133,18 @@ impl Replay {
             return Err(PersistenceError::Truncated);
         }
         let mut commands = Vec::with_capacity(command_count);
+        let mut previous: Option<u64> = None;
         for _ in 0..command_count {
             let tick = reader.u64()?;
+            if let Some(previous) = previous {
+                if tick < previous {
+                    return Err(PersistenceError::OutOfOrder {
+                        previous,
+                        found: tick,
+                    });
+                }
+            }
+            previous = Some(tick);
             let payload = reader.bytes()?.to_vec();
             commands.push((tick, payload));
         }
@@ -107,15 +154,23 @@ impl Replay {
             return Err(PersistenceError::Truncated);
         }
         let mut checksums = Vec::with_capacity(checksum_count);
+        previous = None;
         for _ in 0..checksum_count {
             let tick = reader.u64()?;
+            if let Some(previous) = previous {
+                if tick < previous {
+                    return Err(PersistenceError::OutOfOrder {
+                        previous,
+                        found: tick,
+                    });
+                }
+            }
+            previous = Some(tick);
             let hash = reader.u64()?;
             checksums.push((tick, hash));
         }
 
-        if !reader.is_empty() {
-            return Err(PersistenceError::TrailingBytes);
-        }
+        reader.finish()?;
 
         Ok(Self {
             seed,
@@ -225,22 +280,28 @@ impl ReplayPlayer {
         out
     }
 
-    /// Compares `hash` against the checksum recorded for `tick`.
+    /// Compares `hash` against the checksums recorded for `tick`.
     ///
-    /// Returns `None` when the replay has no checksum for that tick, otherwise
-    /// `Some(true)` on a match and `Some(false)` on a mismatch.
+    /// Returns `None` when the replay has no checksum for that tick, `Some(true)`
+    /// when every recorded checksum for the tick matches `hash`, and
+    /// `Some(false)` when at least one differs. Checking all duplicates matters:
+    /// conflicting checksums for one tick mean the replay itself is suspect.
     ///
     /// Checksums are tick-sorted (see [`ReplayRecorder::finish`]), so this is a
-    /// binary search. When several checksums were recorded for the same tick,
-    /// the first one recorded is used, which is the same entry a linear scan
-    /// would have found.
+    /// binary search.
     pub fn verify_checksum(&self, tick: u64, hash: u64) -> Option<bool> {
         let checksums = &self.replay.checksums;
-        let at = checksums.partition_point(|(recorded_tick, _)| *recorded_tick < tick);
-        checksums
-            .get(at)
-            .filter(|(recorded_tick, _)| *recorded_tick == tick)
-            .map(|(_, expected)| *expected == hash)
+        let start = checksums.partition_point(|(recorded_tick, _)| *recorded_tick < tick);
+        let mut found = false;
+        let mut all_match = true;
+        for (recorded_tick, expected) in &checksums[start..] {
+            if *recorded_tick != tick {
+                break;
+            }
+            found = true;
+            all_match &= *expected == hash;
+        }
+        found.then_some(all_match)
     }
 
     /// Whether every recorded command has been consumed.

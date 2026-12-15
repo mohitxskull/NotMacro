@@ -5,15 +5,30 @@
 //! after every submitted job (and every job those jobs spawn) has completed.
 //! Panics are captured per job and re-thrown on the thread that called `scope`
 //! once all jobs have finished.
+//!
+//! Under `--cfg loom` the synchronization primitives come from `loom` instead
+//! of `std`, so the protocol can be model-checked (see `loom_tests.rs`).
+
+#![allow(unexpected_cfgs)]
 
 use std::any::Any;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+#[cfg(not(loom))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(loom))]
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(not(loom))]
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+
+#[cfg(loom)]
+use loom::sync::atomic::{AtomicBool, Ordering};
+#[cfg(loom)]
+use loom::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(loom)]
+use loom::thread::{self, JoinHandle};
 
 /// A boxed job. The queue only ever holds `'static` jobs; [`Scope::spawn`]
 /// erases the scope lifetime after proving the job cannot outlive the scope.
@@ -27,8 +42,8 @@ type PanicPayload = Box<dyn Any + Send + 'static>;
 const CLOSED: usize = usize::MAX;
 
 /// Locks `mutex`, recovering the value if another thread panicked while
-/// holding it. A job panic never poisons these locks (the wrapper catches it),
-/// so this is only a defensive fallback.
+/// holding it. Job panics never poison these locks (the wrapper catches them
+/// and the completion guard recovers), so this is only a defensive fallback.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -37,29 +52,48 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct PoolInner {
     queue: Mutex<VecDeque<Job>>,
+    /// Workers wait here for new jobs.
     ready: Condvar,
+    /// Scope bodies wait here for completions (or newly queued work they may
+    /// have to run themselves). Shared by all scopes because it is also
+    /// signalled when a job is *enqueued*, not only when one finishes.
+    progress: Condvar,
     shutdown: AtomicBool,
+    /// First panic that escaped a job wrapper (an internal invariant breach,
+    /// not a user panic, which the wrapper handles itself).
+    worker_panic: Mutex<Option<PanicPayload>>,
 }
 
 struct ScopeState {
     /// Outstanding jobs plus one reservation for the scope body itself, or
     /// [`CLOSED`] once the scope has returned.
     pending: Mutex<usize>,
-    /// Signalled whenever an outstanding job finishes.
-    finished: Condvar,
     /// First panic payload captured by any job in this scope.
     panic: Mutex<Option<PanicPayload>>,
 }
 
-/// Closes `state` once every job has finished. Returns `true` if it was or is
-/// now closed.
-fn close_if_finished(state: &ScopeState) -> bool {
-    let mut pending = lock(&state.pending);
-    if *pending == 0 {
-        *pending = CLOSED;
-        true
-    } else {
-        false
+/// Releases one reservation when a job ends, even if it unwinds.
+///
+/// Placed inside the job wrapper, so a panic in the wrapper's own bookkeeping
+/// still decrements `pending`; otherwise a dead worker could leave a scope
+/// waiting forever.
+struct JobCompletion {
+    state: Arc<ScopeState>,
+    inner: Arc<PoolInner>,
+}
+
+impl Drop for JobCompletion {
+    fn drop(&mut self) {
+        // Lock order everywhere is queue -> pending (see `scope`), so a waiter
+        // that is about to sleep cannot miss this notification: it holds the
+        // queue lock until `Condvar::wait` releases it atomically.
+        let queue = lock(&self.inner.queue);
+        let mut pending = lock(&self.state.pending);
+        debug_assert!(*pending != CLOSED && *pending > 0);
+        *pending -= 1;
+        drop(pending);
+        self.inner.progress.notify_all();
+        drop(queue);
     }
 }
 
@@ -75,27 +109,55 @@ pub struct JobPool {
 
 impl JobPool {
     /// Creates a pool with `workers` threads (clamped to at least one).
+    ///
+    /// # Panics
+    ///
+    /// Panics if a worker thread cannot be spawned; use [`JobPool::try_new`]
+    /// to handle that case.
     pub fn new(workers: usize) -> Self {
+        Self::try_new(workers).expect("failed to spawn job worker")
+    }
+
+    /// Fallible [`JobPool::new`]: returns the spawn error instead of panicking.
+    ///
+    /// If a worker cannot be spawned, every already-spawned worker is stopped
+    /// and joined before returning, so a failed construction leaks no threads.
+    pub fn try_new(workers: usize) -> std::io::Result<Self> {
         let workers = workers.max(1);
         let inner = Arc::new(PoolInner {
             queue: Mutex::new(VecDeque::new()),
             ready: Condvar::new(),
+            progress: Condvar::new(),
             shutdown: AtomicBool::new(false),
+            worker_panic: Mutex::new(None),
         });
-        let handles = (0..workers)
-            .map(|index| {
-                let inner = Arc::clone(&inner);
-                thread::Builder::new()
-                    .name(format!("notmacro-job-{index}"))
-                    .spawn(move || worker_loop(&inner))
-                    .expect("failed to spawn job worker")
-            })
-            .collect();
-        Self {
+        let mut handles = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let worker_inner = Arc::clone(&inner);
+            let spawned = thread::Builder::new()
+                .name(format!("notmacro-job-{index}"))
+                .spawn(move || worker_loop(&worker_inner));
+            match spawned {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    // Stop the workers we already started and wait for them.
+                    {
+                        let _queue = lock(&inner.queue);
+                        inner.shutdown.store(true, Ordering::SeqCst);
+                    }
+                    inner.ready.notify_all();
+                    for handle in handles {
+                        let _ = handle.join();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(Self {
             inner,
             handles,
             workers,
-        }
+        })
     }
 
     /// Number of worker threads in this pool.
@@ -134,7 +196,6 @@ impl JobPool {
     {
         let state = Arc::new(ScopeState {
             pending: Mutex::new(1),
-            finished: Condvar::new(),
             panic: Mutex::new(None),
         });
         let scope = Scope {
@@ -150,21 +211,27 @@ impl JobPool {
         }
         // Wait until every job and descendant has finished. While waiting we
         // help run queued work, so nested scopes cannot deadlock on a small
-        // pool; the timeout covers a job that is enqueued between our queue
-        // probe and our wait.
+        // pool. The wait uses the queue mutex, and every push/completion
+        // signals it, so there is no lost wakeup and no timeout is needed.
         loop {
-            if close_if_finished(&state) {
-                break;
-            }
-            if try_run_one(&self.inner) {
+            let mut queue = lock(&self.inner.queue);
+            if let Some(job) = queue.pop_front() {
+                drop(queue);
+                run_job(&self.inner, job);
                 continue;
             }
-            let pending = lock(&state.pending);
-            let (guard, _) = state
-                .finished
-                .wait_timeout(pending, Duration::from_millis(1))
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            drop(guard);
+            let mut pending = lock(&state.pending);
+            if *pending == 0 {
+                *pending = CLOSED;
+                break;
+            }
+            drop(pending);
+            drop(
+                self.inner
+                    .progress
+                    .wait(queue)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
         }
 
         let body = match body {
@@ -176,6 +243,12 @@ impl JobPool {
             }
         };
         if let Some(payload) = lock(&state.panic).take() {
+            resume_unwind(payload);
+        }
+        // A wrapper panic is an internal invariant breach. It is reported only
+        // after this scope's work is complete, so it can never truncate a
+        // borrow that other jobs still rely on.
+        if let Some(payload) = lock(&self.inner.worker_panic).take() {
             resume_unwind(payload);
         }
         body
@@ -220,32 +293,31 @@ impl<'scope> Scope<'scope> {
             assert!(*pending != CLOSED, "cannot spawn into a finished scope");
             *pending += 1;
         }
-        let state = Arc::clone(&self.state);
-        let inner = Arc::clone(&self.inner);
+        let wrapper_state = Arc::clone(&self.state);
+        let wrapper_inner = Arc::clone(&self.inner);
         // SAFETY: `Scope` is invariant in `'scope`, and `JobPool::scope`
         // closes the counter (sets it to `CLOSED`) only after `pending` reached
         // zero, refusing any later spawn. Every job increments `pending` before
-        // it is queued and decrements it after it finishes, and a descendant
-        // increments it before its parent decrements, so the counter cannot
-        // reach zero while any job that borrows `'scope` data can still run.
-        // The `scope` guard also waits on the panic path, so borrowed data is
-        // alive for every use even when a job unwinds. The erased lifetime is
-        // never observed by the job itself.
+        // it is queued and a `JobCompletion` guard decrements it after it
+        // finishes (even on unwind), and a descendant increments it before its
+        // parent decrements, so the counter cannot reach zero while any job that
+        // borrows `'scope` data can still run. The `scope` body also waits on the
+        // panic path, so borrowed data is alive for every use even when a job
+        // unwinds. The erased lifetime is never observed by the job itself.
         let job: Job =
             unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'scope>, Job>(Box::new(job)) };
         push(
-            &inner,
+            &self.inner,
             Box::new(move || {
+                let _completion = JobCompletion {
+                    state: Arc::clone(&wrapper_state),
+                    inner: Arc::clone(&wrapper_inner),
+                };
                 if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
-                    let mut slot = lock(&state.panic);
+                    let mut slot = lock(&wrapper_state.panic);
                     if slot.is_none() {
                         *slot = Some(payload);
                     }
-                }
-                let mut pending = lock(&state.pending);
-                *pending -= 1;
-                if *pending == 0 {
-                    state.finished.notify_all();
                 }
             }),
         );
@@ -253,22 +325,28 @@ impl<'scope> Scope<'scope> {
 }
 
 fn push(inner: &PoolInner, job: Job) {
-    lock(&inner.queue).push_back(job);
+    let mut queue = lock(&inner.queue);
+    queue.push_back(job);
     inner.ready.notify_one();
+    // Wake scope bodies: one of them may have to run this job itself when the
+    // pool is small (or every worker is busy waiting in a nested scope).
+    // Signalling under the queue lock keeps the waiter's check-then-wait
+    // atomic with respect to this push.
+    inner.progress.notify_all();
+    drop(queue);
 }
 
-/// Pops and runs one queued job, if any. Used by waiting scopes to make
-/// progress on a small pool.
-fn try_run_one(inner: &PoolInner) -> bool {
-    // Release the queue lock before running the job: the job may enqueue more
-    // work (or take the same lock through a nested scope).
-    let job = lock(&inner.queue).pop_front();
-    match job {
-        Some(job) => {
-            job();
-            true
+/// Runs one job, containing any panic that escaped the job wrapper.
+///
+/// User panics are already caught inside the wrapper; this outer guard covers
+/// the wrapper's own bookkeeping so it can never unwind into the pool (or into
+/// a scope body) and strand reservations.
+fn run_job(inner: &PoolInner, job: Job) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
+        let mut slot = lock(&inner.worker_panic);
+        if slot.is_none() {
+            *slot = Some(payload);
         }
-        None => false,
     }
 }
 
@@ -290,110 +368,11 @@ fn next_job(inner: &PoolInner) -> Option<Job> {
 
 fn worker_loop(inner: &PoolInner) {
     while let Some(job) = next_job(inner) {
-        job();
+        run_job(inner, job);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn worker_count_is_respected() {
-        assert_eq!(JobPool::new(3).workers(), 3);
-        assert_eq!(JobPool::new(0).workers(), 1);
-    }
-
-    #[test]
-    fn scope_accepts_borrowed_locals() {
-        let pool = JobPool::new(4);
-        let data = vec![1usize, 2, 3, 4];
-        let sum = AtomicUsize::new(0);
-        pool.scope(|scope| {
-            for value in &data {
-                scope.spawn(|| {
-                    sum.fetch_add(*value, Ordering::SeqCst);
-                });
-            }
-        });
-        assert_eq!(sum.load(Ordering::SeqCst), 10);
-        assert_eq!(data.len(), 4, "borrowed data is untouched and still alive");
-    }
-
-    #[test]
-    fn scope_supports_nested_spawn() {
-        let pool = JobPool::new(2);
-        let counter = AtomicUsize::new(0);
-        pool.scope(|scope| {
-            let inner = scope.clone();
-            let counter = &counter;
-            scope.spawn(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-                inner.spawn(move || {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                });
-            });
-        });
-        assert_eq!(counter.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn nested_scope_makes_progress_on_one_worker() {
-        let pool = JobPool::new(1);
-        let value = AtomicUsize::new(0);
-        pool.scope(|scope| {
-            scope.spawn(|| {
-                pool.scope(|inner| {
-                    inner.spawn(|| {
-                        value.fetch_add(1, Ordering::SeqCst);
-                    });
-                });
-            });
-        });
-        assert_eq!(value.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn scope_propagates_panic_after_every_job_finished() {
-        let pool = JobPool::new(2);
-        let finished = AtomicUsize::new(0);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            pool.scope(|scope| {
-                for _ in 0..8 {
-                    scope.spawn(|| {
-                        if finished.fetch_add(1, Ordering::SeqCst) == 3 {
-                            panic!("job panic");
-                        }
-                    });
-                }
-            });
-        }));
-        assert!(result.is_err(), "the panic reaches the caller");
-        assert_eq!(
-            finished.load(Ordering::SeqCst),
-            8,
-            "all jobs ran before the panic surfaced"
-        );
-    }
-
-    #[test]
-    fn captured_values_are_dropped_exactly_once() {
-        struct Guard(Arc<AtomicUsize>);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
-        let pool = JobPool::new(2);
-        let drops = Arc::new(AtomicUsize::new(0));
-        let guard = Guard(Arc::clone(&drops));
-        pool.scope(|scope| {
-            scope.spawn(move || {
-                let _keep = &guard;
-            });
-        });
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
-}
+#[cfg(all(test, loom))]
+mod loom_tests;
+#[cfg(all(test, not(loom)))]
+mod tests;

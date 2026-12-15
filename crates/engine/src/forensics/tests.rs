@@ -1,0 +1,108 @@
+//! Forensics coverage with crafted diverging inputs.
+
+use super::*;
+
+#[test]
+fn finds_the_earliest_checksum_mismatch() {
+    let expected = [(0, 0x11), (1, 0x22), (2, 0x33)];
+    let actual = [(0, 0x11), (1, 0x99), (2, 0x33)];
+    let divergence = first_divergence(&expected, &actual).expect("logs differ");
+    assert_eq!(divergence.tick, 1);
+    assert_eq!(divergence.kind, DivergenceKind::ChecksumMismatch);
+    assert_eq!(divergence.expected, Some(0x22));
+    assert_eq!(divergence.actual, Some(0x99));
+}
+
+#[test]
+fn a_dropped_tick_is_a_divergence() {
+    let expected = [(0, 0x11), (1, 0x22), (2, 0x33)];
+    let actual = [(0, 0x11), (2, 0x33)];
+    let divergence = first_divergence(&expected, &actual).expect("logs differ");
+    assert_eq!(divergence.tick, 1);
+    assert_eq!(divergence.kind, DivergenceKind::MissingActual);
+    assert_eq!(divergence.expected, Some(0x22));
+    assert_eq!(divergence.actual, None);
+
+    let extra = first_divergence(&actual, &expected).expect("logs differ");
+    assert_eq!(extra.kind, DivergenceKind::MissingExpected);
+    assert_eq!(extra.actual, Some(0x22));
+}
+
+#[test]
+fn identical_logs_have_no_divergence() {
+    let log = [(0, 0x11), (1, 0x22)];
+    assert_eq!(first_divergence(&log, &log), None);
+    assert_eq!(first_divergence(&[], &[]), None);
+}
+
+#[test]
+fn minimises_to_a_small_witness() {
+    let commands: Vec<u32> = (0..20).collect();
+    let result = minimise(&commands, |candidate| {
+        candidate.contains(&3) && candidate.contains(&17)
+    });
+    assert!(result.reproduced);
+    assert_eq!(result.commands, vec![3, 17]);
+    assert!(result.trials > 0);
+}
+
+#[test]
+fn minimise_keeps_the_input_when_it_does_not_reproduce() {
+    let commands = vec![1, 2, 3];
+    let result = minimise(&commands, |_| false);
+    assert!(!result.reproduced);
+    assert_eq!(result.commands, commands);
+}
+
+#[test]
+fn minimise_returns_empty_when_nothing_is_needed() {
+    let commands = vec![1, 2, 3];
+    let result = minimise(&commands, |_| true);
+    assert!(result.reproduced);
+    assert!(result.commands.is_empty());
+}
+
+#[test]
+fn report_renders_text_and_json() {
+    let expected = [(0, 0x11), (1, 0x22)];
+    let actual = [(0, 0x11), (1, 0x99)];
+    let report = DesyncReport::new(&expected, &actual).with_minimisation(&[10, 20, 30], |_| true);
+
+    let text = report.to_text();
+    assert!(text.contains("tick 1"));
+    assert!(text.contains("0x0000000000000022"));
+    assert!(text.contains("0x0000000000000099"));
+
+    let json = report.to_json();
+    assert!(json.starts_with('{') && json.ends_with('}'));
+    assert!(json.contains("\"tick\":1"));
+    assert!(json.contains("\"kind\":\"checksum_mismatch\""));
+    assert!(json.contains("\"expected\":34"));
+    assert!(json.contains("\"actual\":153"));
+    assert!(json.contains("\"reproduced\":true"));
+    assert!(json.contains("\"remaining_commands\":[]"));
+}
+
+#[test]
+fn json_escapes_command_strings() {
+    let report = DesyncReport::default()
+        .with_minimisation(&["a\"b\nc\\d"], |candidate: &[&str]| !candidate.is_empty());
+    let json = report.to_json();
+    assert!(json.contains("a\\\"b\\nc\\\\d"), "{json}");
+    assert!(!json.contains('\n'), "JSON stays on one line");
+}
+
+#[test]
+fn parses_checksum_logs() {
+    let log = parse_checksum_log("# header\n\n0 0x11\n1 34 # trailing\n2 0xdeadbeef\n")
+        .expect("valid log");
+    assert_eq!(log, vec![(0, 0x11), (1, 34), (2, 0xdeadbeef)]);
+}
+
+#[test]
+fn rejects_malformed_checksum_logs_with_the_line_number() {
+    assert_eq!(parse_checksum_log("0\n").unwrap_err().line, 1);
+    assert_eq!(parse_checksum_log("\n7 nope\n").unwrap_err().line, 2);
+    assert_eq!(parse_checksum_log("1 2 3\n").unwrap_err().line, 1);
+    assert!(parse_checksum_log("x 1\n").is_err());
+}

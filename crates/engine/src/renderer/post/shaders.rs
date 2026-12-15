@@ -4,6 +4,15 @@
 //! build time with [`include_str!`]. The helper functions below reproduce the
 //! shader arithmetic on the CPU so it can be tested headlessly and reused by
 //! callers that need the same result without a GPU.
+//!
+//! # Colour space
+//!
+//! The whole pipeline stores gamma-encoded (sRGB) values: every texture and
+//! render target is plain `RGBA8`, not `SRGB8_ALPHA8`, so no hardware decode or
+//! encode happens. The helpers below therefore operate on the stored values,
+//! exactly like the shaders do. The engine does not yet have a linear-light
+//! stage; adding one means sRGB texture formats (or explicit decode/encode in
+//! the shaders), which is a resource-layer change.
 
 /// GLSL 330 core vertex shader: one oversized triangle covering the viewport.
 pub(crate) const POST_VERTEX_SHADER_SRC: &str = include_str!("../../../shaders/post.vert.glsl");
@@ -19,15 +28,15 @@ pub(crate) const BRIGHT_PASS_FRAGMENT_SHADER_SRC: &str =
 pub(crate) const BLUR_FRAGMENT_SHADER_SRC: &str = include_str!("../../../shaders/blur.frag.glsl");
 
 /// GLSL 330 core composite fragment shader: bloom add, Reinhard tone mapping
-/// with exposure, gain/saturation/contrast grading and the vignette. The
-/// trailing `u_effect` block keeps the legacy [`PostEffect`] API working as an
-/// optional overlay on the final image.
-///
-/// [`PostEffect`]: super::PostEffect
+/// with exposure, gain/saturation/contrast grading and the vignette.
 pub(crate) const COMPOSITE_FRAGMENT_SHADER_SRC: &str =
     include_str!("../../../shaders/composite.frag.glsl");
 
-/// Rec. 709 luminance of a linear RGB colour.
+/// Rec. 709 luminance of a stored RGB colour.
+///
+/// The weights are the linear-light ones, but the inputs are gamma-encoded (see
+/// the module's colour-space note), so this is a perceptual approximation, not
+/// a photometric luminance.
 pub fn luminance(rgb: [f32; 3]) -> f32 {
     rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722
 }

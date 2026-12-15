@@ -26,6 +26,12 @@ pub struct Schema {
     pub version: u16,
 }
 
+impl Default for Schema {
+    fn default() -> Self {
+        Self::CURRENT
+    }
+}
+
 impl Schema {
     /// The schema written by this build of the sectioned container.
     pub const CURRENT: Schema = Schema { id: 1, version: 1 };

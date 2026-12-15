@@ -32,11 +32,19 @@ impl Ecs {
     pub fn spawn<B: Bundle>(&mut self, bundle: B) -> Entity {
         let entity = self.world.spawn(bundle);
         self.bump_structural();
+        // Static type info is allocation-free (unlike `bundle.type_info()`),
+        // which matters in the steady-state no-allocation path.
+        B::with_static_type_info(|infos| {
+            for info in infos {
+                self.note_added_type(info.id(), entity);
+            }
+        });
         entity
     }
 
     /// Despawns `entity`. Returns `false` if it did not exist.
     pub fn despawn(&mut self, entity: Entity) -> bool {
+        self.note_despawned(entity);
         let removed = self.world.despawn(entity).is_ok();
         if removed {
             self.bump_structural();
@@ -68,6 +76,11 @@ impl Ecs {
     }
 
     /// Mutable query over all entities matching `Q`.
+    ///
+    /// This path does **not** feed change detection: a type-erased
+    /// `hecs::Query` does not reveal which component types it writes. Use
+    /// [`Ecs::for_each_mut`] when the mutations must be observed by
+    /// [`Ecs::changes`].
     pub fn query_mut<Q: Query>(&mut self) -> QueryMut<'_, Q> {
         self.world.query_mut::<Q>()
     }
@@ -79,10 +92,14 @@ impl Ecs {
     /// game serialise one entity at a time without collecting borrowed query
     /// items into a vector:
     ///
-    /// ```ignore
+    /// ```
+    /// # use notmacro_engine::ecs::{Ecs, Health, Position};
+    /// # let mut ecs = Ecs::new();
+    /// # let _ = ecs.spawn((Position::new(4, 5), Health::new(7)));
     /// for id in ecs.entity_ids_ordered() {
     ///     ecs.query_one_with::<(&Position, &Health), _>(id, |(p, h)| {
     ///         // append entity id, p and h to the snapshot
+    ///         let _ = (p.x, p.y, h.current, h.max);
     ///     });
     /// }
     /// ```
@@ -112,27 +129,19 @@ impl Ecs {
         self.world.get::<&'a T>(entity)
     }
 
-    /// Mutably accesses one component from one entity.
-    ///
-    /// Returns a hecs `RefMut<T>` guard; dereference it to mutate the value.
-    /// The `&mut self` receiver guarantees exclusive access to the world.
-    pub fn get_mut<'a, T: hecs::Component>(
-        &'a mut self,
-        entity: Entity,
-    ) -> Result<hecs::RefMut<'a, T>, ComponentError> {
-        self.world.get::<&'a mut T>(entity)
-    }
-
     /// Sorts, deduplicates and despawns `entities`.
     ///
     /// Sorting makes removal stable regardless of archetype layout or of the
     /// order in which callers discovered the entities. Returns the handles that
     /// were actually despawned, in ascending id order.
     fn despawn_in_order(&mut self, mut entities: Vec<Entity>) -> Vec<Entity> {
-        entities.sort_by_key(|e| e.to_bits().get());
+        // `to_bits` alone is generation-major (hecs packs the generation in the
+        // high 32 bits); key on the id first so this is really ascending id.
+        entities.sort_by_key(|e| (e.id(), e.to_bits().get()));
         entities.dedup();
         let mut removed = Vec::with_capacity(entities.len());
         for entity in entities {
+            self.note_despawned(entity);
             if self.world.despawn(entity).is_ok() {
                 removed.push(entity);
             }

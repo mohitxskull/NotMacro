@@ -15,6 +15,10 @@ use crate::rng::Rng64;
 use super::clock::Simulation;
 use super::hash::StateHash;
 
+/// Largest word position the ChaCha20 generator can address: a `u64` block
+/// counter times 16 words per block.
+const MAX_WORD_POS: u128 = 1 << 68;
+
 /// A serialisable snapshot of a [`Simulation`]'s random source and clock.
 ///
 /// `word_pos` is the ChaCha20 stream offset in 32-bit words as reported by
@@ -132,7 +136,12 @@ impl Simulation {
 
     /// Restores state written by [`Simulation::snapshot`].
     ///
-    /// Nothing is changed if `bytes` is malformed or has trailing data.
+    /// Nothing is changed if `bytes` is malformed, has trailing data, or holds
+    /// out-of-range values. `acc_ns` is bounded to a sane frame's worth of
+    /// buffered time and `word_pos` to the generator's addressable range;
+    /// otherwise a corrupted payload could stall the clock for billions of
+    /// ticks (or silently point the RNG at a truncated position). `tick` is a
+    /// free-running counter with no invalid value and is restored verbatim.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
         let mut reader = ByteReader::new(bytes);
         let tick = reader.u64()?;
@@ -142,6 +151,13 @@ impl Simulation {
         let acc_ns = reader.u64()?;
         if !reader.is_empty() {
             return Err(PersistenceError::TrailingBytes);
+        }
+        // `word_pos` is a 68-bit stream address; `set_word_pos` ignores the
+        // upper bits, so a larger stored value would not round-trip.
+        if acc_ns > super::clock::MAX_ACCUMULATOR_NS || word_pos >= MAX_WORD_POS {
+            // `PersistenceError` has no dedicated "value out of range" variant
+            // yet; `EncodeOverflow` is the existing "value too large" signal.
+            return Err(PersistenceError::EncodeOverflow);
         }
 
         self.tick = tick;
@@ -181,5 +197,24 @@ impl Simulation {
         F: Fn(usize, &T) -> R + Sync,
     {
         crate::jobs::par_map_deterministic(items, workers, f)
+    }
+}
+
+/// `Simulation` is a [`crate::persistence::Snapshot`] so a save can wrap the clock/RNG payload and
+/// cross-check the container header against the seed and tick it restored.
+impl crate::persistence::Snapshot for Simulation {
+    fn snapshot(&self, out: &mut Vec<u8>) {
+        Simulation::snapshot(self, out);
+    }
+
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
+        Simulation::restore(self, bytes)
+    }
+
+    /// The simulation's authoritative `(seed, tick)`, which the payload also
+    /// carries. This activates [`crate::persistence::SaveFile::restore_into`]'s
+    /// header check for saves of a bare simulation.
+    fn header(&self) -> Option<(u64, u64)> {
+        Some((self.seed, self.tick))
     }
 }

@@ -53,23 +53,36 @@ impl OrderedQuery {
         &self.matching
     }
 
+    /// Sort key that makes iteration ascending by entity **id** first.
+    ///
+    /// `Entity::to_bits` alone is wrong for this: hecs packs the generation in
+    /// the high 32 bits, so sorting by bits orders by generation first and a
+    /// recycled id would jump to the end. `(id, bits)` keeps id primary and
+    /// generation (part of `bits`) as the tie-breaker.
+    fn order_key(entity: Entity) -> (u32, u64) {
+        (entity.id(), entity.to_bits().get())
+    }
+
     /// Sorted, cached list of every living entity id.
     fn all_ids(&mut self, world: &World, version: u64) -> &[Entity] {
         if self.all_version != Some(version) {
             self.all.clear();
             self.all
                 .extend(world.iter().map(|entity_ref| entity_ref.entity()));
-            self.all.sort_by_key(|entity| entity.to_bits().get());
+            self.all.sort_by_key(|entity| Self::order_key(*entity));
             self.all_version = Some(version);
         }
         &self.all
     }
 
-    /// Collects and sorts the ids matching `query`, reusing the buffer.
-    fn collect_matching<Q: Query>(&mut self, query: &mut hecs::QueryBorrow<'_, (Entity, Q)>) {
-        self.matching.clear();
-        self.matching.extend(query.iter().map(|(entity, _)| entity));
-        self.matching.sort_by_key(|entity| entity.to_bits().get());
+    /// Collects and sorts the ids matching `query` into `matching`.
+    fn collect_matching<Q: Query>(
+        matching: &mut Vec<Entity>,
+        query: &mut hecs::QueryBorrow<'_, (Entity, Q)>,
+    ) {
+        matching.clear();
+        matching.extend(query.iter().map(|(entity, _)| entity));
+        matching.sort_by_key(|entity| Self::order_key(*entity));
     }
 }
 
@@ -80,17 +93,20 @@ impl Ecs {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Takes the scratch out so callbacks can re-enter the ECS.
-    fn take_ordered(&self) -> OrderedQuery {
+    /// Takes only the matching buffer out, leaving the all-id cache intact.
+    ///
+    /// Callbacks run while the buffer is out, so they can re-enter the ECS
+    /// (and even use `entity_ids_ordered` without discarding its cache).
+    fn take_matching(&self) -> Vec<Entity> {
         let mut slot = self.lock_ordered();
-        std::mem::take(&mut *slot)
+        std::mem::take(&mut slot.matching)
     }
 
-    /// Returns the scratch, keeping the larger buffers.
-    fn return_ordered(&self, ordered: OrderedQuery) {
+    /// Returns the matching buffer, keeping the larger capacity.
+    fn return_matching(&self, matching: Vec<Entity>) {
         let mut slot = self.lock_ordered();
-        if ordered.capacity() >= slot.capacity() && ordered.all_capacity() >= slot.all_capacity() {
-            *slot = ordered;
+        if matching.capacity() >= slot.matching.capacity() {
+            slot.matching = matching;
         }
     }
 
@@ -116,21 +132,21 @@ impl Ecs {
         Q: Query,
         F: FnMut(Entity, Q::Item<'_>),
     {
-        let mut ordered = self.take_ordered();
+        let mut matching = self.take_matching();
         {
             let mut query = self.world.query::<(Entity, Q)>();
-            ordered.collect_matching(&mut query);
+            OrderedQuery::collect_matching(&mut matching, &mut query);
             // A `View` caches the matching fetch per archetype, so random
             // access by entity is O(1): one dense index lookup instead of the
             // archetype search `query_one` repeats for every entity.
             let mut view = query.view();
-            for &entity in ordered.matching.iter() {
+            for &entity in matching.iter() {
                 if let Some((_, item)) = view.get_mut(entity) {
                     f(entity, item);
                 }
             }
         }
-        self.return_ordered(ordered);
+        self.return_matching(matching);
     }
 
     /// [`Ecs::for_each_ordered`] for callers that already hold `&mut self`.
@@ -147,7 +163,7 @@ impl Ecs {
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut query = world.query::<(Entity, Q)>();
-        ordered.collect_matching(&mut query);
+        OrderedQuery::collect_matching(&mut ordered.matching, &mut query);
         let mut view = query.view();
         for &entity in ordered.matching.iter() {
             if let Some((_, item)) = view.get_mut(entity) {

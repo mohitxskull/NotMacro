@@ -27,9 +27,11 @@
 //! depend on scheduling. The helpers here enforce index-addressed storage; the
 //! rest is the caller's responsibility.
 //!
-//! Everything runs on a caller-owned [`JobPool`]: persistent worker threads
-//! with a scoped submission API, no globals and no external crates. The pool's
-//! lifetime-erasure boundary is the single documented `unsafe` block in `pool`.
+//! Work runs on a [`JobPool`]: persistent worker threads with a scoped
+//! submission API and no external crates. The convenience helpers reuse one
+//! lazily created process-wide pool, while [`par_map_in`] and
+//! [`par_for_each_in`] let a caller supply its own. The pool's lifetime-erasure
+//! boundary is the single documented `unsafe` block in `pool`.
 //!
 //! # Layout
 //!
@@ -41,7 +43,7 @@ mod graph;
 mod par_map;
 mod pool;
 
-#[cfg(test)]
+#[cfg(all(test, not(loom)))]
 mod tests;
 
 pub use graph::{JobGraph, JobGraphError};

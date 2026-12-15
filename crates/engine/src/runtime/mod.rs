@@ -2,13 +2,19 @@
 //!
 //! # Layout
 //!
-//! - `engine_state`: the [`Engine`] struct itself (context and frame-loop state).
-//! - `engine`: window/GL-surface creation and frame pacing controls.
+//! - `engine_state`: the [`Engine`] struct, accessors and platform teardown.
+//! - `engine`: window/GL-surface creation from [`EngineConfig`] and pacing.
+//! - `config`: [`EngineConfig`], the window/presentation/frame-rate settings.
+//! - `handler`: [`EngineHandler`], [`FrameContext`] and [`EngineEvent`].
 //! - `app`: the [`ApplicationHandler`](winit::application::ApplicationHandler)
-//!   that drives redraws and frame callbacks.
+//!   that drives redraws, events and frame callbacks.
 
 mod app;
+mod config;
 mod engine;
 mod engine_state;
+mod handler;
 
+pub use config::EngineConfig;
 pub use engine_state::Engine;
+pub use handler::{EngineEvent, EngineHandler, FrameContext, MouseButton};

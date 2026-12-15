@@ -12,7 +12,8 @@ void main() {
         vec2 p = v_uv - vec2(0.5);
         float d = length(p);
         if (d > 0.5) discard;
-        float edge = smoothstep(0.5, 0.46, d);
+        // `smoothstep` needs edge0 < edge1; fade from the rim inward.
+        float edge = 1.0 - smoothstep(0.46, 0.5, d);
         out_color = vec4(v_color.rgb, v_color.a * edge);
         return;
     }

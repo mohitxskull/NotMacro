@@ -1,3 +1,5 @@
+# Development toolchain. The MSRV (1.89, see `rust-version` in Cargo.toml) is
+# verified by the `msrv` CI job; pinning it here would hold back clippy/rustfmt.
 [toolchain]
 channel = "stable"
 components = ["clippy", "rustfmt"]

@@ -19,6 +19,50 @@ use super::Ecs;
 /// storing a type-erased component buffer.
 type Command = Box<dyn FnOnce(&mut Ecs) + Send>;
 
+/// Applies a queued spawn, then marks its components as added.
+fn apply_spawn<B: Bundle + 'static>(ecs: &mut Ecs, entity: Entity, bundle: B) {
+    ecs.world.spawn_at(entity, bundle);
+    B::with_static_type_info(|infos| {
+        for info in infos {
+            ecs.note_added_type(info.id(), entity);
+        }
+    });
+}
+
+/// Applies a queued insert, classifying existing components as changed.
+fn apply_insert<B: Bundle + 'static>(ecs: &mut Ecs, entity: Entity, bundle: B) {
+    // A pre-insert pass records which components already exist; `on_added`
+    // then leaves those classified as changed instead of promoting them.
+    B::with_static_type_info(|infos| {
+        for info in infos {
+            let present = ecs
+                .world
+                .entity(entity)
+                .map(|entity_ref| entity_ref.component_types().any(|id| id == info.id()))
+                .unwrap_or(false);
+            if present {
+                ecs.note_changed_type(info.id(), entity);
+            }
+        }
+    });
+    let _ = ecs.world.insert(entity, bundle);
+    B::with_static_type_info(|infos| {
+        for info in infos {
+            ecs.note_added_type(info.id(), entity);
+        }
+    });
+}
+
+/// Applies a queued removal, capturing the removed values first.
+fn apply_remove<T: Bundle + 'static>(ecs: &mut Ecs, entity: Entity) {
+    T::with_static_type_info(|infos| {
+        for info in infos {
+            ecs.note_removed_type(info.id(), entity);
+        }
+    });
+    let _ = ecs.world.remove::<T>(entity);
+}
+
 /// Records structural changes for later application to an [`Ecs`].
 #[derive(Default)]
 pub struct CommandQueue {
@@ -60,7 +104,7 @@ impl CommandQueue {
     {
         let entity = ecs.world.reserve_entity();
         self.commands.push(Box::new(move |ecs: &mut Ecs| {
-            ecs.world.spawn_at(entity, bundle);
+            apply_spawn(ecs, entity, bundle)
         }));
         entity
     }
@@ -68,6 +112,7 @@ impl CommandQueue {
     /// Queues a despawn. A missing entity is ignored at flush time.
     pub fn despawn(&mut self, entity: Entity) {
         self.commands.push(Box::new(move |ecs: &mut Ecs| {
+            ecs.note_despawned(entity);
             let _ = ecs.world.despawn(entity);
         }));
     }
@@ -78,7 +123,7 @@ impl CommandQueue {
         B: Bundle + Send + 'static,
     {
         self.commands.push(Box::new(move |ecs: &mut Ecs| {
-            let _ = ecs.world.insert(entity, bundle);
+            apply_insert(ecs, entity, bundle)
         }));
     }
 
@@ -88,7 +133,7 @@ impl CommandQueue {
         T: Bundle + Send + 'static,
     {
         self.commands.push(Box::new(move |ecs: &mut Ecs| {
-            let _ = ecs.world.remove::<T>(entity);
+            apply_remove::<T>(ecs, entity)
         }));
     }
 

@@ -1,12 +1,66 @@
 //! Nearest-enemy selection and integer square root.
 
-use notmacro_engine::prelude::Position;
+use notmacro_engine::prelude::{CellRect, Position, SpatialIndex};
 
-use crate::world::scratch::{
-    cell_distance_sq, for_each_cell_in_ring, QueryRect, Scratch, SpatialEntry, SpatialGrid,
-    SPATIAL_CELL,
-};
+use crate::world::map::{MAP_H, MAP_W};
+use crate::world::scratch::SpatialEntry;
 use crate::world::{StableId, Team};
+
+/// Side of the legacy broadphase block, in tiles.
+const QUERY_CELL: i32 = 16;
+
+/// The legacy 3x3-block query footprint that defines combat behaviour.
+///
+/// The historical broadphase queried a 3x3 block of 16-tile cells around a
+/// position; the spatial index is finer now, but every consumer must consider
+/// exactly the entries in that rectangle for the simulation to stay identical.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct QueryRect {
+    min_cx: i32,
+    max_cx: i32,
+    min_cy: i32,
+    max_cy: i32,
+}
+
+impl QueryRect {
+    /// The footprint around `pos`, clamped to the map, in grid cells.
+    pub(super) fn around(pos: Position) -> Self {
+        let bx = pos
+            .x
+            .div_euclid(QUERY_CELL)
+            .clamp(0, MAP_W / QUERY_CELL - 1)
+            * QUERY_CELL;
+        let by = pos
+            .y
+            .div_euclid(QUERY_CELL)
+            .clamp(0, MAP_H / QUERY_CELL - 1)
+            * QUERY_CELL;
+        Self {
+            min_cx: (bx - QUERY_CELL).max(0),
+            max_cx: (bx + 2 * QUERY_CELL - 1).min(MAP_W - 1),
+            min_cy: (by - QUERY_CELL).max(0),
+            max_cy: (by + 2 * QUERY_CELL - 1).min(MAP_H - 1),
+        }
+    }
+
+    /// Whether cell `(cx, cy)` is inside the footprint.
+    pub(super) fn contains(&self, cx: i32, cy: i32) -> bool {
+        cx >= self.min_cx && cx <= self.max_cx && cy >= self.min_cy && cy <= self.max_cy
+    }
+
+    /// The footprint as an engine [`CellRect`].
+    pub(super) fn cell_rect(&self) -> CellRect {
+        CellRect::new(self.min_cx, self.min_cy, self.max_cx, self.max_cy)
+    }
+
+    /// The largest ring around `(cx, cy)` that can still intersect the rect.
+    pub(super) fn max_ring(&self, cx: i32, cy: i32) -> i32 {
+        (cx - self.min_cx)
+            .max(self.max_cx - cx)
+            .max(cy - self.min_cy)
+            .max(self.max_cy - cy)
+    }
+}
 
 /// Folds one candidate entry into the running minimum.
 ///
@@ -46,58 +100,45 @@ fn consider_entry(
 pub(super) fn nearest_enemy(
     pos: Position,
     team: Team,
-    grid: &SpatialGrid,
+    grid: &SpatialIndex<SpatialEntry>,
     range: i32,
 ) -> Option<StableId> {
     let limit = range as i64 * range as i64;
+    let geometry = grid.grid();
     let rect = QueryRect::around(pos);
-    let (cx, cy) = Scratch::cell_coords(pos.x, pos.y);
+    let (cx, cy) = geometry.cell_coords(pos.x, pos.y);
     let max_ring = rect.max_ring(cx, cy);
-    let grid_w = crate::world::scratch::GRID_W as usize;
     let mut best: Option<(i64, StableId)> = None;
 
-    // Per-cell body shared by both traversal strategies below. `best` is passed
-    // in so the closure never borrows it, and both strategies see exactly the
-    // same candidate set: in the rectangle, within `limit`, and not excluded by
-    // the current best distance (a cell farther than the best cannot hold a
-    // closer entry, and an equal-distance entry could not win the tie-break).
-    let consider = |cell: usize, best: &mut Option<(i64, StableId)>| {
-        let cell_x = (cell % grid_w) as i32;
-        let cell_y = (cell / grid_w) as i32;
-        if !rect.contains(cell_x, cell_y) {
-            return;
-        }
-        let bound = best.map_or(limit, |(distance, _)| distance);
-        if cell_distance_sq(pos, cell_x, cell_y) > bound {
-            return;
-        }
-        for entry in grid.bucket(cell) {
-            consider_entry(entry, pos, team, limit, best);
-        }
-    };
-
-    // At low density the query rectangle is almost all empty cells, so reading
-    // the entries grouped by block is far cheaper than walking every fine cell
-    // by ring. At high density the ring walk wins because it prunes by distance.
+    // At low density the query rectangle is almost all empty cells, so scanning
+    // the occupied cells is cheaper than walking every fine cell by ring. At
+    // high density the ring walk wins because it prunes by distance.
     let ring_cells = (2 * max_ring + 1) as usize * (2 * max_ring + 1) as usize;
     if grid.occupied().len() * 2 < ring_cells {
-        let (bx0, bx1, by0, by1) = rect.block_range();
-        for by in by0..=by1 {
-            for bx in bx0..=bx1 {
-                for entry in grid.block(bx, by) {
-                    consider_entry(entry, pos, team, limit, &mut best);
-                }
-            }
-        }
+        grid.for_each_in_rect(rect.cell_rect(), |entry| {
+            consider_entry(entry, pos, team, limit, &mut best);
+        });
     } else {
         for ring in 0..=max_ring {
-            // Any cell in this ring is at least `(ring - 1) * SPATIAL_CELL` away.
-            let lower = ((ring - 1).max(0) * SPATIAL_CELL) as i64;
+            // Any cell in this ring is at least `(ring - 1) * cell_size` away.
+            let lower = ((ring - 1).max(0) * geometry.cell_size()) as i64;
             let bound = best.map_or(limit, |(distance, _)| distance);
             if lower * lower > bound {
                 break;
             }
-            for_each_cell_in_ring(cx, cy, ring, |cell| consider(cell, &mut best));
+            geometry.for_each_cell_in_ring(cx, cy, ring, |cell| {
+                let (cell_x, cell_y) = geometry.cell_xy(cell);
+                if !rect.contains(cell_x, cell_y) {
+                    return;
+                }
+                let bound = best.map_or(limit, |(distance, _)| distance);
+                if geometry.cell_distance_sq((pos.x, pos.y), cell_x, cell_y) > bound {
+                    return;
+                }
+                for entry in grid.cell(cell) {
+                    consider_entry(entry, pos, team, limit, &mut best);
+                }
+            });
         }
     }
 
@@ -125,11 +166,20 @@ pub(super) fn integer_sqrt(value: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::map::{MAP_H, MAP_W};
-    use crate::world::scratch::{SpatialEntry, SpatialGrid, GRID_CELLS};
-    use notmacro_engine::prelude::Ecs;
+    use crate::world::scratch::SpatialEntry;
+    use notmacro_engine::prelude::{Ecs, Grid};
 
     const RANGE: i32 = 24;
+
+    #[test]
+    fn query_rect_is_the_legacy_3x3_block() {
+        let rect = QueryRect::around(Position::new(40, 40));
+        // 40 is in 16-tile cell 2, so the block spans tiles 16..=63.
+        assert!(rect.contains(16, 16));
+        assert!(rect.contains(63, 63));
+        assert!(!rect.contains(15, 40));
+        assert!(!rect.contains(64, 40));
+    }
 
     #[test]
     fn integer_sqrt_handles_huge_inputs() {
@@ -146,17 +196,21 @@ mod tests {
     }
 
     /// Brute-force reference: scan the whole legacy query block.
-    fn brute_force(pos: Position, team: Team, grid: &SpatialGrid) -> Option<StableId> {
+    fn brute_force(
+        pos: Position,
+        team: Team,
+        grid: &SpatialIndex<SpatialEntry>,
+    ) -> Option<StableId> {
         let rect = QueryRect::around(pos);
+        let geometry = grid.grid();
         let limit = (RANGE * RANGE) as i64;
         let mut best: Option<(i64, StableId)> = None;
-        for cy in 0..(MAP_H / SPATIAL_CELL) {
-            for cx in 0..(MAP_W / SPATIAL_CELL) {
+        for cy in 0..geometry.cells_h() {
+            for cx in 0..geometry.cells_w() {
                 if !rect.contains(cx, cy) {
                     continue;
                 }
-                for entry in grid.bucket(Scratch::cell_index(cx * SPATIAL_CELL, cy * SPATIAL_CELL))
-                {
+                for entry in grid.cell(geometry.cell_offset(cx, cy)) {
                     if entry.team == team {
                         continue;
                     }
@@ -183,7 +237,7 @@ mod tests {
         let mut ecs = Ecs::new();
         let entity = ecs.spawn(());
 
-        let mut grid = SpatialGrid::new(GRID_CELLS);
+        let mut grid = SpatialIndex::new(Grid::new(MAP_W, MAP_H, 1));
         let mut state = 0x1234_5678_9ABC_DEF0u64;
         let mut next = move || {
             state ^= state << 13;
@@ -191,13 +245,12 @@ mod tests {
             state ^= state << 17;
             state
         };
-        grid.clear();
         for id in 0..count {
             // Cluster around the middle so cells hold several entries.
             let x = 80 + (next() % 96) as i32;
             let y = 80 + (next() % 96) as i32;
-            grid.push(
-                Scratch::cell_index(x, y),
+            grid.insert(
+                (x, y),
                 SpatialEntry {
                     entity,
                     stable: StableId::new(id),

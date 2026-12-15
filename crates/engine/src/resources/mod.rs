@@ -25,9 +25,15 @@
 mod arena;
 mod handles;
 mod program;
+#[cfg(feature = "render")]
+mod texture_arrays;
 
-pub use arena::{FilterMode, Resources};
+pub use arena::{FilterMode, RenderTargetFormat, Resources};
 pub use handles::{RenderTarget, Shader, Texture2D};
+
+/// Lifecycle states shared with [`TextureArray`](crate::renderer::TextureArray).
+#[cfg(feature = "render")]
+pub(crate) use texture_arrays::{ARRAY_ALIVE, ARRAY_DELETED, ARRAY_QUEUED};
 
 // Teardown is part of the public contract because `Resources::destroy_all`
 // and `Renderer::destroy` return it (it is `#[must_use]`), but the rest of the

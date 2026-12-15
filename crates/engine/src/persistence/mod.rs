@@ -8,17 +8,19 @@
 
 pub(crate) mod codec;
 mod error;
+mod io;
 pub mod replay;
 pub mod sectioned;
 pub mod snapshot;
 
-pub use codec::{ByteReader, ByteWriter};
-pub use error::PersistenceError;
-pub use replay::{Replay, ReplayPlayer, ReplayRecorder};
+pub use codec::{crc32, ByteReader, ByteWriter};
+pub use error::{PersistenceError, PersistenceIoError};
+pub use io::write_atomic;
+pub use replay::{Replay, ReplayPlayer, ReplayRecorder, REPLAY_FORMAT_VERSION};
 pub use sectioned::{
     Schema, Section, SectionedReader, SectionedSave, SECTIONED_MAGIC, SECTIONED_VERSION,
 };
-pub use snapshot::{SaveFile, Snapshot};
+pub use snapshot::{SaveFile, Snapshot, SAVE_FORMAT_VERSION};
 
 #[cfg(test)]
 mod tests;

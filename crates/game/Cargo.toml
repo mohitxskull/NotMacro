@@ -7,7 +7,7 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
-# Dependency-free microbenchmarks (std::time only, custom main).
+# Criterion microbenchmarks (dev-only; see benches/microbench.rs).
 [[bench]]
 name = "microbench"
 harness = false
@@ -16,6 +16,12 @@ harness = false
 # The engine facade re-exports the platform/math/ECS/RNG crates game code needs,
 # so the game depends only on the engine (see `notmacro_engine`'s root exports).
 notmacro-engine = { path = "../engine" }
+
+[dev-dependencies]
+# Benchmarks only: criterion never reaches the game binary.
+criterion = { version = "0.8", default-features = false, features = [
+    "cargo_bench_support",
+] }
 
 [lints]
 workspace = true

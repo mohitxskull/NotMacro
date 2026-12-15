@@ -1,33 +1,66 @@
-//! Per-component-type change detection.
+//! Per-component-type change detection with dirty tracking.
 //!
 //! hecs 0.11 has no `Added<T>`/`Changed<T>` query filters (its `ChangeTracker`
 //! stores a `Previous<T>` component in the world), so the engine keeps its own
-//! snapshot instead: for each component type it remembers the value of every
-//! entity with that component and diffs it against the world on demand. The
-//! snapshot lives beside the world, never inside it, so enabling change
-//! detection cannot alter archetypes, iteration or checksums.
+//! bookkeeping beside the world. Instead of cloning and diffing every component
+//! on demand (O(n) per call), mutation sites mark only the entities they touch:
 //!
-//! Values are compared with [`PartialEq`], so a mutation through
-//! [`Ecs::get_mut`](super::Ecs::get_mut) or [`Ecs::query_mut`](super::Ecs::query_mut)
-//! is detected even though those paths do not notify the ECS. The trade-off is
-//! that `T` must be `Clone + PartialEq` and a query visits every entity holding
-//! `T`.
+//! - [`Ecs::spawn`](super::Ecs::spawn) and a queued insert of a *new* component
+//!   mark the entity **added**.
+//! - [`Ecs::get_mut`](super::Ecs::get_mut) marks **changed** the first time the
+//!   returned guard is dereferenced mutably, and
+//!   [`Ecs::for_each_mut`](super::Ecs::for_each_mut) marks every entity it
+//!   yields.
+//! - [`Ecs::despawn`](super::Ecs::despawn), `despawn_sorted`, `remove_dead` and
+//!   a queued remove mark **removed**, capturing the value at removal.
+//!
+//! A report therefore costs O(changed), not O(n); the only O(n) step is the
+//! one-time baseline the first time a component type is observed.
+//!
+//! # Exact semantics
+//!
+//! - One track per type, one implicit reader: a read (`changes`, `added`,
+//!   `changed`, `removed`, `for_each_*`) **drains** what it reports, so a
+//!   change is visible for exactly one read, never once per system.
+//! - A change that is not read for many ticks stays pending; it is not lost
+//!   and is reported whenever the next read happens.
+//! - Multiple mutations of one entity between reads coalesce: *added* wins
+//!   over *changed*, and an entity that was added and then despawned reports
+//!   nothing (the reader never saw it).
+//! - A value changed and changed back (`A -> B -> A`) is still reported as
+//!   *changed*: the track records a touch, not a value difference.
+//!   Removed-then-re-added entities are reported as both *removed* (old value)
+//!   and *added* (current value).
+//! - The first observation of a type reports every current entity as *added*
+//!   (there is no earlier baseline): that is the one O(n) pass.
+//! - [`Ecs::clear`](super::Ecs::clear) and
+//!   [`Ecs::clear_changes`](super::Ecs::clear_changes) drop the tracks, so the
+//!   next read starts a fresh baseline.
+//! - Mutations made through [`Ecs::query_mut`](super::Ecs::query_mut) are
+//!   **not** tracked: a type-erased `hecs::Query` does not reveal which
+//!   component types it writes. Use [`Ecs::for_each_mut`](super::Ecs::for_each_mut)
+//!   for iteration that is tracked.
+//!
+//! Reported lists ascend by entity id, so output is hash-order independent.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 
-use hecs::{Component, Entity};
+use hecs::{Component, ComponentError, Entity, World};
 
 use super::Ecs;
 
-/// The changes in one component type since the previous snapshot.
+/// The per-type track map stored on [`Ecs`].
+pub(crate) type ChangeMap = HashMap<TypeId, Box<dyn TrackOps>>;
+
+/// The changes drained in one report. All lists ascend by entity id.
 ///
-/// All three lists are sorted by ascending entity id (the same bit order used
-/// by the ordered iteration helpers). `changed` entries are `(entity, old,
-/// new)`.
+/// `changed` holds entities whose component was mutated (their current value);
+/// `removed` holds the value each entity had when it lost the component.
 pub struct Changes<T> {
     added: Vec<(Entity, T)>,
-    changed: Vec<(Entity, T, T)>,
+    changed: Vec<(Entity, T)>,
     removed: Vec<(Entity, T)>,
 }
 
@@ -37,12 +70,13 @@ impl<T> Changes<T> {
         &self.added
     }
 
-    /// Entities whose component value differs from the snapshot.
-    pub fn changed(&self) -> &[(Entity, T, T)] {
+    /// Entities whose component was touched, with the current value.
+    pub fn changed(&self) -> &[(Entity, T)] {
         &self.changed
     }
 
-    /// Entities that lost the component or were despawned.
+    /// Entities that lost the component (or were despawned), with the last
+    /// value.
     pub fn removed(&self) -> &[(Entity, T)] {
         &self.removed
     }
@@ -53,196 +87,314 @@ impl<T> Changes<T> {
     }
 }
 
-/// The remembered value of `T` for every entity that had it last time.
-struct ChangeTrack<T> {
-    previous: HashMap<Entity, T>,
+/// Type-erased operations the ECS runs at spawn/despawn time, when all it has
+/// is a [`TypeId`] from a bundle or an entity's component list.
+pub(crate) trait TrackOps: Any + Send + Sync {
+    /// Downcast hook for the typed paths (`changes::<T>`, `get_mut::<T>`).
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// The entity gained this component.
+    fn on_added(&mut self, world: &World, entity: Entity);
+    /// The entity is about to lose this component (the value is captured now).
+    fn on_removed(&mut self, world: &World, entity: Entity);
+    /// The entity's component existed and was mutated.
+    fn on_changed(&mut self, entity: Entity);
+}
+
+/// Dirty sets for one component type.
+pub(crate) struct ChangeTrack<T> {
+    initialized: bool,
+    added: HashSet<Entity>,
+    changed: HashSet<Entity>,
+    removed: HashMap<Entity, T>,
 }
 
 impl<T> Default for ChangeTrack<T> {
     fn default() -> Self {
         Self {
-            previous: HashMap::new(),
+            initialized: false,
+            added: HashSet::new(),
+            changed: HashSet::new(),
+            removed: HashMap::new(),
         }
     }
 }
 
-impl<T: Clone + PartialEq> ChangeTrack<T> {
-    /// Diffs `current` against the snapshot, then adopts `current`.
-    fn diff(&mut self, current: &[(Entity, T)]) -> Changes<T> {
-        let mut added = Vec::new();
-        let mut changed = Vec::new();
-        for (entity, value) in current {
-            match self.previous.get(entity) {
-                None => added.push((*entity, value.clone())),
-                Some(old) if old != value => {
-                    changed.push((*entity, old.clone(), value.clone()));
-                }
-                Some(_) => {}
+impl<T: Component + Clone> TrackOps for ChangeTrack<T> {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn on_added(&mut self, world: &World, entity: Entity) {
+        // An insert over an existing component was recorded as *changed*
+        // before the insert; keep that classification instead of promoting it.
+        if self.changed.contains(&entity) {
+            return;
+        }
+        if world.get::<&T>(entity).is_ok() {
+            self.added.insert(entity);
+        }
+    }
+
+    fn on_removed(&mut self, world: &World, entity: Entity) {
+        let Ok(value) = world.get::<&T>(entity) else {
+            return;
+        };
+        let value = (*value).clone();
+        self.changed.remove(&entity);
+        if self.added.remove(&entity) {
+            // Spawned and despawned between reports: the reader never saw it,
+            // so this is a net no-op rather than a phantom removal.
+        } else {
+            self.removed.insert(entity, value);
+        }
+    }
+
+    fn on_changed(&mut self, entity: Entity) {
+        self.removed.remove(&entity);
+        if !self.added.contains(&entity) {
+            self.changed.insert(entity);
+        }
+    }
+}
+
+fn order_key(entity: Entity) -> (u32, u64) {
+    (entity.id(), entity.to_bits().get())
+}
+
+impl<T: Component + Clone> ChangeTrack<T> {
+    fn take_added(&mut self, world: &World) -> Vec<(Entity, T)> {
+        let mut out: Vec<(Entity, T)> = self
+            .added
+            .drain()
+            .filter_map(|entity| {
+                world
+                    .get::<&T>(entity)
+                    .ok()
+                    .map(|value| (entity, (*value).clone()))
+            })
+            .collect();
+        out.sort_by_key(|(entity, _)| order_key(*entity));
+        out
+    }
+
+    fn take_changed(&mut self, world: &World) -> Vec<(Entity, T)> {
+        let mut out: Vec<(Entity, T)> = self
+            .changed
+            .drain()
+            .filter_map(|entity| {
+                world
+                    .get::<&T>(entity)
+                    .ok()
+                    .map(|value| (entity, (*value).clone()))
+            })
+            .collect();
+        out.sort_by_key(|(entity, _)| order_key(*entity));
+        out
+    }
+
+    fn take_removed(&mut self) -> Vec<(Entity, T)> {
+        let mut out: Vec<(Entity, T)> = self.removed.drain().collect();
+        out.sort_by_key(|(entity, _)| order_key(*entity));
+        out
+    }
+}
+
+/// A mutable component guard that records the access for change detection.
+///
+/// The entity is marked *changed* the first time the guard is dereferenced
+/// mutably (plain reads through [`Deref`] do not mark it), matching the
+/// `Mut`-on-`DerefMut` convention used by hecs/bevy.
+pub struct Mut<'a, T> {
+    inner: hecs::RefMut<'a, T>,
+    entity: Entity,
+    track: Option<&'a mut ChangeTrack<T>>,
+    marked: bool,
+}
+
+impl<T> Deref for Mut<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> DerefMut for Mut<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        if !self.marked {
+            self.marked = true;
+            if let Some(track) = self.track.as_deref_mut() {
+                track.changed.insert(self.entity);
             }
         }
-
-        let present: HashSet<Entity> = current.iter().map(|(entity, _)| *entity).collect();
-        let mut removed = Vec::new();
-        for (entity, old) in &self.previous {
-            if !present.contains(entity) {
-                removed.push((*entity, old.clone()));
-            }
-        }
-
-        self.previous.clear();
-        self.previous.reserve(current.len());
-        for (entity, value) in current {
-            self.previous.insert(*entity, value.clone());
-        }
-
-        added.sort_by_key(|(entity, _)| entity.to_bits().get());
-        changed.sort_by_key(|(entity, _, _)| entity.to_bits().get());
-        removed.sort_by_key(|(entity, _)| entity.to_bits().get());
-        Changes {
-            added,
-            changed,
-            removed,
-        }
+        &mut self.inner
     }
 }
 
 impl Ecs {
-    /// Reports changes in `T` since the previous call, then updates the
-    /// snapshot.
+    /// Looks up (creating if needed) the track for `T` and seeds its baseline.
     ///
-    /// Semantics:
-    ///
-    /// - The first call reports every entity that already has `T` as *added*
-    ///   (there is no earlier baseline).
-    /// - A second call without any mutation returns nothing: the snapshot was
-    ///   advanced by the first call.
-    /// - Mutating through [`Ecs::get_mut`] or [`Ecs::query_mut`] is detected by
-    ///   value comparison; no change flag has to be set manually.
-    /// - Despawns and component removals are reported as *removed*.
-    /// - [`Ecs::clear`] and [`Ecs::clear_changes`] drop the snapshot, so the
-    ///   next call starts a fresh baseline instead of reporting removals for
-    ///   the discarded world.
-    ///
-    /// Requires `T: Clone + PartialEq`.
-    pub fn changes<T: Component + Clone + PartialEq>(&mut self) -> Changes<T> {
-        let Ecs { world, changes, .. } = self;
-        let mut current: Vec<(Entity, T)> = world
-            .query::<(Entity, &T)>()
-            .iter()
-            .map(|(entity, value)| (entity, value.clone()))
-            .collect();
-        current.sort_by_key(|(entity, _)| entity.to_bits().get());
-
-        let track = changes
+    /// `world` is only read for the one-time baseline, so the returned track
+    /// borrows `changes` alone and the caller can keep querying the world.
+    fn track_in<'a, T: Component + Clone>(
+        changes: &'a mut ChangeMap,
+        world: &World,
+    ) -> &'a mut ChangeTrack<T> {
+        let boxed = changes
             .entry(TypeId::of::<T>())
             .or_insert_with(|| Box::new(ChangeTrack::<T>::default()));
-        let track = track
+        let track = boxed
+            .as_any_mut()
             .downcast_mut::<ChangeTrack<T>>()
-            .expect("one change tracker per component type");
-        track.diff(&current)
+            .expect("one change track per component type");
+        if !track.initialized {
+            track.initialized = true;
+            for (entity, _) in world.query::<(Entity, &T)>().iter() {
+                track.added.insert(entity);
+            }
+        }
+        track
+    }
+
+    /// Mutably accesses one component, recording the access as a change.
+    ///
+    /// The access is recorded only when the returned [`Mut`] guard is
+    /// dereferenced mutably, so a read through `get_mut` does not create a
+    /// false positive.
+    pub fn get_mut<'a, T: Component>(
+        &'a mut self,
+        entity: Entity,
+    ) -> Result<Mut<'a, T>, ComponentError> {
+        let Ecs { world, changes, .. } = self;
+        let inner = world.get::<&'a mut T>(entity)?;
+        let track = changes
+            .get_mut(&TypeId::of::<T>())
+            .and_then(|boxed| boxed.as_any_mut().downcast_mut::<ChangeTrack<T>>());
+        Ok(Mut {
+            inner,
+            entity,
+            track,
+            marked: false,
+        })
+    }
+
+    /// Calls `f` for every entity with `T`, marking each visit as a change.
+    ///
+    /// This is the tracked alternative to [`Ecs::query_mut`], which cannot be
+    /// instrumented for arbitrary type-erased queries.
+    pub fn for_each_mut<T: Component, F: FnMut(Entity, &mut T)>(&mut self, mut f: F) {
+        let Ecs { world, changes, .. } = self;
+        let mut track = changes
+            .get_mut(&TypeId::of::<T>())
+            .and_then(|boxed| boxed.as_any_mut().downcast_mut::<ChangeTrack<T>>());
+        for (entity, value) in world.query::<(Entity, &mut T)>().iter() {
+            if let Some(track) = track.as_deref_mut() {
+                track.changed.insert(entity);
+            }
+            f(entity, value);
+        }
+    }
+
+    /// Reports and drains every pending change of `T`.
+    ///
+    /// Requires `T: Clone` because added/changed values are read from the world
+    /// and removed values were captured earlier. This is O(changed) after the
+    /// one-time baseline; see the module docs for the exact semantics.
+    pub fn changes<T: Component + Clone>(&mut self) -> Changes<T> {
+        let Ecs { world, changes, .. } = self;
+        let track = Self::track_in::<T>(changes, world);
+        Changes {
+            added: track.take_added(world),
+            changed: track.take_changed(world),
+            removed: track.take_removed(),
+        }
+    }
+
+    /// Drains only the entities that gained `T` since the last read.
+    pub fn added<T: Component + Clone>(&mut self) -> Vec<(Entity, T)> {
+        let Ecs { world, changes, .. } = self;
+        let track = Self::track_in::<T>(changes, world);
+        track.take_added(world)
+    }
+
+    /// Drains only the entities whose `T` was touched since the last read.
+    pub fn changed<T: Component + Clone>(&mut self) -> Vec<(Entity, T)> {
+        let Ecs { world, changes, .. } = self;
+        let track = Self::track_in::<T>(changes, world);
+        track.take_changed(world)
+    }
+
+    /// Drains only the entities that lost `T` since the last read.
+    pub fn removed<T: Component + Clone>(&mut self) -> Vec<(Entity, T)> {
+        let Ecs { world, changes, .. } = self;
+        let track = Self::track_in::<T>(changes, world);
+        track.take_removed()
     }
 
     /// Calls `f` for each added `T`, in ascending entity id order.
     pub fn for_each_added<T, F>(&mut self, mut f: F)
     where
-        T: Component + Clone + PartialEq,
+        T: Component + Clone,
         F: FnMut(Entity, &T),
     {
-        for (entity, value) in self.changes::<T>().added {
+        for (entity, value) in self.added::<T>() {
             f(entity, &value);
         }
     }
 
-    /// Calls `f` for each changed `T` as `(entity, old, new)`, in id order.
+    /// Calls `f` for each changed `T` (current value), in id order.
     pub fn for_each_changed<T, F>(&mut self, mut f: F)
     where
-        T: Component + Clone + PartialEq,
-        F: FnMut(Entity, &T, &T),
+        T: Component + Clone,
+        F: FnMut(Entity, &T),
     {
-        for (entity, old, new) in self.changes::<T>().changed {
-            f(entity, &old, &new);
+        for (entity, value) in self.changed::<T>() {
+            f(entity, &value);
         }
     }
 
-    /// Drops the snapshot for `T`; the next [`Ecs::changes`] starts fresh.
+    /// Drops the track for `T`; the next read starts a fresh baseline.
     pub fn clear_changes<T: Component>(&mut self) {
         self.changes.remove(&TypeId::of::<T>());
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ecs::{CommandQueue, Position};
-
-    #[test]
-    fn spawn_is_added_then_quiet() {
-        let mut ecs = Ecs::new();
-        let a = ecs.spawn((Position::new(1, 2),));
-        let changes = ecs.changes::<Position>();
-        assert_eq!(changes.added(), &[(a, Position::new(1, 2))]);
-        assert!(changes.changed().is_empty());
-        assert!(changes.removed().is_empty());
-
-        let again = ecs.changes::<Position>();
-        assert!(again.is_empty(), "no mutation since the last snapshot");
+    /// Marks one component type as added on `entity`.
+    pub(crate) fn note_added_type(&mut self, type_id: TypeId, entity: Entity) {
+        let Ecs { world, changes, .. } = self;
+        if let Some(track) = changes.get_mut(&type_id) {
+            track.on_added(world, entity);
+        }
     }
 
-    #[test]
-    fn get_mut_is_changed() {
-        let mut ecs = Ecs::new();
-        let a = ecs.spawn((Position::new(1, 2),));
-        let _ = ecs.changes::<Position>();
-
-        *ecs.get_mut::<Position>(a).unwrap() = Position::new(9, 9);
-        let changes = ecs.changes::<Position>();
-        assert!(changes.added().is_empty());
-        assert_eq!(
-            changes.changed(),
-            &[(a, Position::new(1, 2), Position::new(9, 9))]
-        );
-        assert!(ecs.changes::<Position>().is_empty());
+    /// Marks one component type as changed on `entity`.
+    pub(crate) fn note_changed_type(&mut self, type_id: TypeId, entity: Entity) {
+        if let Some(track) = self.changes.get_mut(&type_id) {
+            track.on_changed(entity);
+        }
     }
 
-    #[test]
-    fn insert_through_command_queue_is_added() {
-        let mut ecs = Ecs::new();
-        let a = ecs.spawn(());
-        let _ = ecs.changes::<Position>();
-        let mut queue = CommandQueue::new();
-        queue.insert(a, (Position::new(3, 4),));
-        queue.flush(&mut ecs);
-        assert_eq!(
-            ecs.changes::<Position>().added(),
-            &[(a, Position::new(3, 4))]
-        );
+    /// Captures one component type of `entity` as removed (call before the
+    /// removal actually happens).
+    pub(crate) fn note_removed_type(&mut self, type_id: TypeId, entity: Entity) {
+        let Ecs { world, changes, .. } = self;
+        if let Some(track) = changes.get_mut(&type_id) {
+            track.on_removed(world, entity);
+        }
     }
 
-    #[test]
-    fn despawn_is_removed_and_ordered() {
-        let mut ecs = Ecs::new();
-        let ids: Vec<Entity> = (0..6).map(|i| ecs.spawn((Position::new(i, 0),))).collect();
-        let _ = ecs.changes::<Position>();
-        assert!(ecs.despawn(ids[2]));
-        assert!(ecs.despawn(ids[4]));
-        let removed = ecs.changes::<Position>();
-        let keys: Vec<u64> = removed
-            .removed()
-            .iter()
-            .map(|(entity, _)| entity.to_bits().get())
-            .collect();
-        let mut sorted = keys.clone();
-        sorted.sort_unstable();
-        assert_eq!(keys, sorted);
-        assert_eq!(removed.removed().len(), 2);
-    }
-
-    #[test]
-    fn clear_resets_the_baseline() {
-        let mut ecs = Ecs::new();
-        ecs.spawn((Position::new(1, 1),));
-        let _ = ecs.changes::<Position>();
-        ecs.clear();
-        assert!(ecs.changes::<Position>().is_empty());
+    /// Captures every component of `entity` as removed (call before despawn).
+    ///
+    /// Iterates the entity's component types in place: no temporary vector is
+    /// allocated, so despawns stay allocation-free.
+    pub(crate) fn note_despawned(&mut self, entity: Entity) {
+        let Ecs { world, changes, .. } = self;
+        let Ok(entity_ref) = world.entity(entity) else {
+            return;
+        };
+        for type_id in entity_ref.component_types() {
+            if let Some(track) = changes.get_mut(&type_id) {
+                track.on_removed(world, entity);
+            }
+        }
     }
 }

@@ -1,12 +1,15 @@
 //! The `PostProcess` chain object: render targets, programs and passes.
 
+use std::marker::PhantomData;
+
 use glow::HasContext;
 
+use crate::context::GlContext;
 use crate::error::EngineError;
 use crate::renderer::batch::extend_f32_bytes;
 use crate::resources::{RenderTarget, Resources, Texture2D};
 
-use super::super::settings::{PostEffect, PostSettings};
+use super::super::settings::PostSettings;
 use super::programs::{
     create_blur_program, create_bright_program, create_composite_program, BlurProgram,
     BrightProgram, CompositeProgram,
@@ -24,21 +27,23 @@ pub struct PostProcess {
     pub(super) composite: CompositeProgram,
     pub(super) vao: glow::VertexArray,
     pub(super) vbo: glow::Buffer,
-    pub(super) effect: PostEffect,
     pub(super) settings: PostSettings,
     pub(super) width: u32,
     pub(super) height: u32,
+    /// Pins the chain (which owns GL names) to the GL thread.
+    _gl_thread: PhantomData<*mut ()>,
 }
 
 impl PostProcess {
     /// Create the chain programs, every render target and the full-screen
     /// triangle. Zero dimensions are clamped to 1.
     pub fn new(
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &mut Resources,
         width: u32,
         height: u32,
     ) -> Result<Self, EngineError> {
+        let gl = gl.glow();
         let width = width.max(1);
         let height = height.max(1);
 
@@ -101,10 +106,10 @@ impl PostProcess {
             composite,
             vao,
             vbo,
-            effect: PostEffect::None,
             settings: PostSettings::default(),
             width,
             height,
+            _gl_thread: PhantomData,
         })
     }
 
@@ -115,11 +120,12 @@ impl PostProcess {
     /// (still usable) chain alive.
     pub fn resize(
         &mut self,
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &mut Resources,
         width: u32,
         height: u32,
     ) {
+        let gl = gl.glow();
         let width = width.max(1);
         let height = height.max(1);
         if (width, height) == (self.width, self.height) {
@@ -157,7 +163,8 @@ impl PostProcess {
     /// The target persists between frames, so it is cleared to transparent
     /// black: uncovered pixels stay transparent and the composite blends them
     /// over whatever the default framebuffer already holds.
-    pub fn begin(&mut self, gl: &glow::Context) {
+    pub fn begin(&mut self, gl: &GlContext<'_>) {
+        let gl = gl.glow();
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.scene_framebuffer));
             gl.viewport(0, 0, self.width as i32, self.height as i32);
@@ -177,16 +184,6 @@ impl PostProcess {
         self.settings
     }
 
-    /// Select the legacy overlay applied on top of the composite.
-    pub fn set_effect(&mut self, effect: PostEffect) {
-        self.effect = effect;
-    }
-
-    /// The currently selected legacy overlay.
-    pub fn effect(&self) -> PostEffect {
-        self.effect
-    }
-
     /// Off-screen scene target size in pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
@@ -204,7 +201,8 @@ impl PostProcess {
     /// The programs and render targets are removed from `resources`, so their
     /// deletion happens on the next [`Resources::flush_deletions`]. The GL
     /// context must be current.
-    pub fn destroy(self, gl: &glow::Context, resources: &mut Resources) {
+    pub fn destroy(self, gl: &GlContext<'_>, resources: &mut Resources) {
+        let gl = gl.glow();
         unsafe {
             gl.delete_vertex_array(self.vao);
             gl.delete_buffer(self.vbo);

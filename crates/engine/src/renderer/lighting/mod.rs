@@ -40,6 +40,9 @@ mod targets;
 #[cfg(test)]
 mod tests;
 
+use std::marker::PhantomData;
+
+use crate::renderer::gl_state::SavedGlState;
 use crate::resources::RenderTarget;
 
 use self::passes::{ApplyProgram, LightProgram};
@@ -63,6 +66,11 @@ pub struct LightMap {
     height: u32,
     ambient: [f32; 3],
     enabled: bool,
+    /// GL state captured before the first light-pass call of this frame.
+    /// Restored by [`LightMap::apply`] (or [`LightMap::destroy`]).
+    saved: Option<SavedGlState>,
+    /// Pins the light map (which owns GL names) to the GL thread.
+    _gl_thread: PhantomData<*mut ()>,
 }
 
 impl LightMap {

@@ -1,0 +1,152 @@
+//! Presentation half of the frame pipeline.
+//!
+//! Builds the world draw commands, resolves them through the light map and post
+//! chain, and draws the screen UI over the result. Split out of `frame.rs` to
+//! keep that file inside the source-size guard; behaviour is unchanged.
+
+use notmacro_engine::prelude::{Engine, Vec2};
+
+use crate::app::render as world_render;
+use crate::app::screen::Screen;
+use crate::app::state::AppState;
+use crate::app::{hud, overlays};
+
+/// Draws one rendered frame for the current screen.
+///
+/// `w`/`h` are the window size in pixels, `mouse`/`clicked` the pointer state
+/// and `cursor_world` the cursor in world space (for the selection box).
+pub(super) fn present(
+    engine: &mut Engine,
+    state: &mut AppState,
+    w: f32,
+    h: f32,
+    mouse: Vec2,
+    clicked: bool,
+    cursor_world: Vec2,
+) {
+    // World draw commands (hidden behind the title screen).
+    if state.screen.shows_world() {
+        world_render::draw_terrain(
+            &state.game,
+            &mut state.renderer,
+            &state.assets,
+            &state.camera,
+            w,
+            h,
+        );
+        world_render::draw_entities(
+            &state.game,
+            &mut state.renderer,
+            &state.assets,
+            &state.camera,
+            &state.presentation,
+        );
+        world_render::draw_projectiles(&state.game, &mut state.renderer);
+        if state.particles_enabled {
+            world_render::draw_particles(&state.particles, &mut state.renderer);
+        }
+        if let Some(start) = state.drag_start {
+            world_render::draw_selection_box(&mut state.renderer, start, cursor_world);
+        }
+    }
+
+    // Resolve the world through the light map and the post chain. The
+    // off-screen targets track the window size.
+    let size = engine.context().window().inner_size();
+    let gl = engine.context().gl_context();
+    let pixel_w = size.width.max(1);
+    let pixel_h = size.height.max(1);
+    if state.post.size() != (pixel_w, pixel_h) {
+        state
+            .post
+            .resize(&gl, &mut state.resources, pixel_w, pixel_h);
+    }
+    if state.lighting.size() != (pixel_w, pixel_h) {
+        state
+            .lighting
+            .resize(&gl, &mut state.resources, pixel_w, pixel_h);
+    }
+    state.post.begin(&gl);
+    // Only the world is in the queue at this point: draw it into the scene
+    // target, then multiply in the light map before compositing.
+    state.renderer.flush(gl.glow(), &state.resources);
+    if state.lighting.is_enabled() {
+        // Game policy lives in the game crate; the engine only accumulates.
+        let (lights, ambient) = world_render::scene_lights(&state.game);
+        let view_proj = state.camera.view_projection(w, h);
+        state.lighting.set_ambient(ambient);
+        state.lighting.clear(&gl);
+        for light in lights {
+            state
+                .lighting
+                .add_light(&gl, &state.resources, &view_proj, light);
+        }
+    }
+    match state.post.texture(&state.resources) {
+        Some(scene) => match state.lighting.apply(&gl, &state.resources, scene) {
+            Some(lit) => {
+                state
+                    .post
+                    .end_and_apply_texture(&gl, &state.resources, lit, pixel_w, pixel_h)
+            }
+            None => state
+                .post
+                .end_and_apply(&gl, &state.resources, pixel_w, pixel_h),
+        },
+        None => state
+            .post
+            .end_and_apply(&gl, &state.resources, pixel_w, pixel_h),
+    }
+
+    // Screen UI, drawn over the resolved frame so lighting and the post chain
+    // never darken or distort text.
+    match state.screen {
+        Screen::Menu => overlays::draw_menu(engine, state, w, h, mouse, clicked),
+        Screen::Playing | Screen::Replay => {
+            hud::draw_overlay(
+                &mut state.renderer,
+                &state.assets,
+                &state.camera,
+                Vec2::new(w, h),
+                hud::HudStats {
+                    fps: state.fps,
+                    units: state.game.unit_count(),
+                    tick: state.game.sim().tick,
+                    projectiles: state.game.projectile_count(),
+                    zoom: state.camera.zoom(),
+                },
+                &mut state.hud_cache,
+            );
+            if state.debug_overlay {
+                let samples = state.game.profiler().report();
+                hud::draw_profile(
+                    &mut state.renderer,
+                    &state.assets,
+                    &state.camera,
+                    w,
+                    h,
+                    &samples,
+                );
+            }
+            hud::draw_game_hud(
+                &state.game,
+                &mut state.renderer,
+                &state.assets,
+                &state.camera,
+                w,
+                h,
+                &mut state.hud_cache,
+            );
+            if matches!(state.screen, Screen::Replay) {
+                hud::draw_replay_banner(&mut state.renderer, &state.assets, &state.camera, w, h);
+            }
+        }
+        Screen::Paused => overlays::draw_pause(engine, state, w, h, mouse, clicked),
+        Screen::GameOver(outcome) => {
+            overlays::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
+        }
+    }
+    let gl = engine.context().gl();
+    state.renderer.flush(gl, &state.resources);
+    state.resources.flush_deletions(gl);
+}

@@ -13,23 +13,92 @@ fn clock_is_fixed_and_deterministic() {
     b.advance(1.0, |s| {
         s.random_range::<u32, _>(0..1_000_000);
     });
-    assert_eq!(a.tick, 60);
-    assert_eq!(b.tick, 60);
+    // `advance` clamps to MAX_FRAME_SECONDS (0.25 s = 15 ticks).
+    assert_eq!(a.tick, 15);
+    assert_eq!(b.tick, 15);
     assert_eq!(a.accumulator(), b.accumulator());
     assert_eq!(a.next_u32(), b.next_u32());
 }
 
 #[test]
-fn one_second_is_exactly_sixty_ticks() {
+fn interpolation_alpha_tracks_the_accumulator_fraction() {
+    let mut sim = Simulation::new(1);
+    assert_eq!(sim.interpolation_alpha(), 0.0);
+    // Half a tick of time leaves the accumulator half full.
+    sim.accumulate(FixedClock::DT * 0.5);
+    assert!((sim.interpolation_alpha() - 0.5).abs() < 1.0e-3);
+    // A whole tick is pending: the fraction saturates until it is consumed.
+    sim.accumulate(FixedClock::DT);
+    assert_eq!(sim.interpolation_alpha(), 1.0);
+    sim.consume_tick();
+    assert!(
+        (sim.interpolation_alpha() - 0.5).abs() < 1.0e-3,
+        "consuming a tick leaves the half-tick remainder"
+    );
+    // An empty accumulator is zero again.
+    sim.reset(1);
+    assert_eq!(sim.interpolation_alpha(), 0.0);
+}
+
+#[test]
+fn interpolation_alpha_is_a_pure_read() {
+    let mut with = Simulation::new(4);
+    let mut without = Simulation::new(4);
+    for _ in 0..10 {
+        with.step_due_ticks(FixedClock::DT);
+        without.step_due_ticks(FixedClock::DT);
+        let _ = with.interpolation_alpha();
+        assert_eq!(with.tick, without.tick);
+        assert_eq!(
+            with.rng_state_fingerprint(),
+            without.rng_state_fingerprint()
+        );
+    }
+}
+
+#[test]
+fn one_second_is_exactly_sixty_ticks_when_accumulated() {
     // No epsilon: the integer accumulator makes 1.0 s exactly 60 ticks.
     let mut sim = Simulation::new(1);
-    assert_eq!(sim.step_due_ticks(1.0), 60);
+    assert_eq!(sim.accumulate(1.0), 60);
+    for _ in 0..60 {
+        assert!(sim.consume_tick());
+    }
     assert_eq!(sim.tick, 60);
     assert_eq!(sim.accumulator_nanos(), 0);
+}
 
-    // 0.25 s (the frame clamp) is exactly 15 ticks.
+#[test]
+fn step_and_advance_clamp_to_max_frame() {
+    // 1.0 s would be 60 ticks, but the engine's stepping path clamps to
+    // MAX_FRAME_SECONDS (0.25 s = 15 ticks) so a stalled frame cannot burst.
+    let mut sim = Simulation::new(1);
+    assert_eq!(sim.step_due_ticks(1.0), 15);
+    assert_eq!(sim.tick, 15);
+
+    // 0.25 s is exactly the clamp and exactly 15 ticks.
     assert_eq!(sim.step_due_ticks(0.25), 15);
-    assert_eq!(sim.tick, 75);
+    assert_eq!(sim.tick, 30);
+    assert_eq!(sim.accumulator_nanos(), 0);
+}
+
+#[test]
+fn huge_delta_is_clamped_and_cannot_overflow_the_tick_count() {
+    // Before clamping this drained a saturated u64 accumulator (~1.8e10 ticks)
+    // and overflowed the u32 tick count. It must now run one frame at most.
+    let mut sim = Simulation::new(1);
+    assert_eq!(sim.step_due_ticks(f64::MAX), 15);
+    assert_eq!(sim.step_due_ticks(f64::INFINITY), 15);
+    assert_eq!(
+        sim.step_due_ticks(f64::NAN),
+        0,
+        "NaN is no time, not a frame"
+    );
+    assert_eq!(sim.tick, 30);
+
+    let mut callbacks = 0;
+    sim.advance(f64::MAX, |_| callbacks += 1);
+    assert_eq!(callbacks, 15);
 }
 
 #[test]
@@ -210,6 +279,69 @@ fn simulation_snapshot_round_trip_is_exact() {
     trailing.push(0);
     assert_eq!(sim.restore(&trailing), Err(PersistenceError::TrailingBytes));
     assert_eq!(sim.rng_state(), before);
+}
+
+#[test]
+fn snapshot_header_cross_checks_the_save_file() {
+    use crate::persistence::SaveFile;
+
+    let mut sim = Simulation::new(5);
+    sim.step_due_ticks(0.1);
+    let save = SaveFile::from_snapshot(sim.seed, sim.tick, &sim);
+
+    let mut restored = Simulation::new(0);
+    save.restore_into(&mut restored).expect("matching header");
+    assert_eq!((restored.seed, restored.tick), (sim.seed, sim.tick));
+
+    // A container header that disagrees with the payload is rejected.
+    let mismatched = SaveFile::from_snapshot(sim.seed, sim.tick + 1, &sim);
+    let mut target = Simulation::new(0);
+    assert!(matches!(
+        mismatched.restore_into(&mut target),
+        Err(PersistenceError::HeaderMismatch { .. })
+    ));
+}
+
+#[test]
+fn snapshot_restore_rejects_out_of_range_fields_without_mutating() {
+    let mut sim = Simulation::new(7);
+    sim.accumulate(0.1); // leave buffered time in the accumulator
+    let mut original = Vec::new();
+    sim.snapshot(&mut original);
+    let acc = sim.accumulator_nanos();
+    let before = sim.rng_state();
+
+    // acc_ns is the last u64 of the payload: an absurd value must be rejected
+    // instead of later draining ~1.8e10 ticks.
+    let mut bad_acc = original.clone();
+    let tail = bad_acc.len() - 8;
+    bad_acc[tail..].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(sim.restore(&bad_acc).is_err());
+    assert_eq!(
+        sim.accumulator_nanos(),
+        acc,
+        "failed restore changes nothing"
+    );
+    assert_eq!(sim.rng_state(), before);
+
+    // word_pos is a 68-bit stream address; higher bits cannot round-trip.
+    let mut bad_pos = original.clone();
+    bad_pos[16..32].copy_from_slice(&(1u128 << 68).to_le_bytes());
+    assert!(sim.restore(&bad_pos).is_err());
+    assert_eq!(sim.rng_state(), before);
+
+    // A valid payload still round-trips exactly, including the accumulator.
+    let mut restored = Simulation::new(0);
+    restored.restore(&original).expect("valid snapshot");
+    assert_eq!(restored.accumulator_nanos(), acc);
+    assert_eq!(restored.rng_state(), before);
+}
+
+#[test]
+fn cadence_uses_the_full_u64_entity() {
+    let cadence = Cadence::new(7);
+    // 2^32 % 7 == 4, so truncating to u32 would wrongly merge these.
+    assert_ne!(cadence.phase(3), cadence.phase(3 + (1u64 << 32)));
 }
 
 #[test]

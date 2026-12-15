@@ -10,6 +10,28 @@ fn sample() -> SectionedSave {
     save
 }
 
+/// Appends the trailing checksum to a container body.
+fn sign(bytes: &mut Vec<u8>) {
+    let checksum = crate::persistence::crc32(bytes);
+    bytes.extend_from_slice(&checksum.to_le_bytes());
+}
+
+/// Recomputes the trailing checksum after a test mutated a container.
+fn resign(bytes: &mut Vec<u8>) {
+    let body_len = bytes.len() - 4;
+    bytes.truncate(body_len);
+    sign(bytes);
+}
+
+/// Appends `extra` to the body and re-signs, producing a structurally valid
+/// container with trailing bytes.
+fn with_trailing(bytes: &[u8], extra: &[u8]) -> Vec<u8> {
+    let mut out = bytes[..bytes.len() - 4].to_vec();
+    out.extend_from_slice(extra);
+    sign(&mut out);
+    out
+}
+
 #[test]
 fn round_trip() {
     let save = sample();
@@ -20,6 +42,7 @@ fn round_trip() {
     assert_eq!(decoded.seed, 0xDEAD_BEEF);
     assert_eq!(decoded.tick, 42);
     assert_eq!(decoded.len(), 3);
+    assert_eq!(decoded.schema(), Schema::CURRENT);
 }
 
 #[test]
@@ -47,10 +70,50 @@ fn explicit_schema_round_trips_through_the_reader() {
     assert!(reader.is_empty());
     assert_eq!(decoded, save);
 
-    // `to_bytes` stays pinned to the current tag.
+    // `to_bytes` stays pinned to the current tag for a save built with `new`.
     let current_bytes = save.to_bytes().expect("encode");
     let current = SectionedReader::new(&current_bytes).expect("current schema header");
     assert_eq!(current.schema(), Schema::CURRENT);
+}
+
+#[test]
+fn decoded_save_preserves_and_reencodes_its_own_schema() {
+    let custom = Schema::new(7, 3);
+    let mut save = SectionedSave::new_with_schema(1, 2, custom);
+    save.insert(5, vec![9, 9]);
+    let bytes = save.to_bytes().expect("encode");
+
+    // The engine's default reader does not know the game's schema id.
+    assert_eq!(
+        SectionedSave::from_bytes(&bytes),
+        Err(PersistenceError::UnsupportedSchema { id: 7, version: 3 })
+    );
+    assert!(SectionedReader::new(&bytes).is_err());
+
+    let decoded = SectionedSave::from_bytes_with_schema(&bytes, custom).expect("game schema");
+    assert_eq!(decoded.schema(), custom);
+    assert_eq!(decoded, save);
+    // Re-encoding writes the parsed tag back, not `Schema::CURRENT`.
+    assert_eq!(decoded.to_bytes().expect("re-encode"), bytes);
+}
+
+#[test]
+fn older_schema_version_is_read_and_preserved() {
+    let save = sample();
+    let written = Schema::new(Schema::CURRENT.id, Schema::CURRENT.version - 1);
+    let expected = Schema::CURRENT;
+    let bytes = save.to_bytes_with_schema(written).expect("encode");
+
+    let decoded =
+        SectionedSave::from_bytes_with_schema(&bytes, expected).expect("compatible schema");
+    assert_eq!(decoded.schema(), written);
+    assert_eq!(decoded.seed, save.seed);
+    assert_eq!(decoded.tick, save.tick);
+    assert_eq!(
+        decoded.iter().collect::<Vec<_>>(),
+        save.iter().collect::<Vec<_>>()
+    );
+    assert_eq!(decoded.to_bytes().expect("re-encode"), bytes);
 }
 
 #[test]
@@ -141,10 +204,21 @@ fn equality_tracks_contents_not_the_cached_index() {
     // A different payload is still observable.
     b.insert(20, vec![9]);
     assert_ne!(a, b);
+
+    // So is a different schema tag.
+    let mut c = SectionedSave::new_with_schema(
+        a.seed,
+        a.tick,
+        Schema::new(Schema::CURRENT.id, Schema::CURRENT.version - 1),
+    );
+    for section in a.iter() {
+        c.insert(section.key, section.payload.clone());
+    }
+    assert_ne!(a, c);
 }
 
 #[test]
-fn duplicate_keys_decode_last_one_wins() {
+fn duplicate_keys_are_rejected_on_decode() {
     let mut save = SectionedSave::new(1, 2);
     save.insert(7, vec![1]);
     let mut bytes = save.to_bytes().expect("encode");
@@ -152,13 +226,17 @@ fn duplicate_keys_decode_last_one_wins() {
     // after magic(4) + version(2) + seed(8) + tick(8) + schema(4 + 2).
     let count = u32::from_le_bytes(bytes[28..32].try_into().unwrap());
     bytes[28..32].copy_from_slice(&(count + 1).to_le_bytes());
+    let body_len = bytes.len() - 4;
+    bytes.truncate(body_len);
     bytes.extend_from_slice(&7u32.to_le_bytes());
     bytes.extend_from_slice(&1u32.to_le_bytes());
     bytes.push(9);
+    sign(&mut bytes);
 
-    let decoded = SectionedSave::from_bytes(&bytes).expect("valid save");
-    assert_eq!(decoded.len(), 1, "duplicate key collapses to one section");
-    assert_eq!(decoded.get(7), Some(&[9u8][..]));
+    assert_eq!(
+        SectionedSave::from_bytes(&bytes),
+        Err(PersistenceError::DuplicateSection { key: 7 })
+    );
 }
 
 #[test]
@@ -204,47 +282,6 @@ fn corrupt_section_is_skipped_by_restore_known() {
 }
 
 #[test]
-fn load_tolerant_reports_truncated_section() {
-    let save = sample();
-    let mut bytes = save.to_bytes().expect("encode");
-    // Cut into the last section's (empty) payload: its length prefix says
-    // the section ends past the input.
-    let last_len_at = bytes.len() - 4;
-    bytes[last_len_at..].copy_from_slice(&3u32.to_le_bytes());
-    bytes.extend_from_slice(&[0xFF]);
-
-    let mut target = SectionedSave::default();
-    let mut reported = Vec::new();
-    target
-        .load_tolerant(&bytes, |key, error| reported.push((key, error)))
-        .expect("tolerant load succeeds with the complete sections");
-
-    assert_eq!(target.seed, 0xDEAD_BEEF);
-    assert_eq!(target.tick, 42);
-    assert_eq!(target.get(10), Some(&[1u8, 2, 3][..]));
-    assert_eq!(target.get(20), Some(&[4u8, 5][..]));
-    assert_eq!(target.get(30), None, "the truncated section is skipped");
-    assert_eq!(reported, vec![(30, PersistenceError::Truncated)]);
-}
-
-#[test]
-fn load_tolerant_keeps_existing_sections() {
-    let mut target = SectionedSave::new(0, 0);
-    target.insert(10, vec![0xAA]);
-    target.insert(77, vec![0xBB]);
-
-    let source = sample();
-    target
-        .load_tolerant(&source.to_bytes().expect("encode"), |_, _| {})
-        .expect("valid save");
-
-    assert_eq!(target.get(10), Some(&[1u8, 2, 3][..]), "same key replaced");
-    assert_eq!(target.get(77), Some(&[0xBBu8][..]), "unrelated key kept");
-    assert_eq!(target.seed, 0xDEAD_BEEF);
-    assert_eq!(target.tick, 42);
-}
-
-#[test]
 fn schema_compatibility() {
     let current = Schema::new(7, 3);
     assert!(Schema::new(7, 3).is_compatible(current));
@@ -263,3 +300,4 @@ fn schema_compatibility() {
 }
 
 mod corruption;
+mod tolerant;

@@ -1,0 +1,34 @@
+name: Determinism
+
+# Cross-platform evidence for the bit-for-bit determinism claim: the same
+# golden-checksum test and headless run execute on both operating systems and
+# any checksum difference fails the job.
+on:
+  push:
+  pull_request:
+
+jobs:
+  determinism:
+    name: determinism (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # cpal (pulled in by the engine's default audio feature) needs ALSA
+      # headers to build on Linux.
+      - name: Install Linux audio headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Golden checksums
+        run: cargo test -p notmacro-game --test golden_checksums -- --nocapture
+
+      - name: Headless engine run
+        run: cargo run -p notmacro-game --example headless -- --ticks 600

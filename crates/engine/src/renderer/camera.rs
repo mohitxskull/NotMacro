@@ -94,9 +94,16 @@ impl Camera2D {
         }
     }
 
+    /// Camera centre snapped to the device-pixel grid when integer scaling is
+    /// on.
+    ///
+    /// One pixel is `1 / zoom` world units, so the position is snapped to that
+    /// grid rather than to whole world units: `world * zoom` is then an integer
+    /// number of pixels for every world coordinate the game uses.
     fn effective_position(&self) -> Vec2 {
         if self.integer_scaling {
-            self.position.round()
+            let zoom = self.effective_zoom();
+            (self.position * zoom).round() / zoom
         } else {
             self.position
         }
@@ -215,6 +222,11 @@ impl Camera2D {
             -sin * offset.x + cos * offset.y,
         );
         self.position = before - rotated / new_zoom;
+        if self.integer_scaling {
+            // Snap to the pixel grid. This can move the anchored world point by
+            // at most half a pixel, which is the point of pixel-perfect mode.
+            self.position = (self.position * new_zoom).round() / new_zoom;
+        }
     }
 
     /// Ease the camera toward `target` with exponential smoothing.
@@ -318,6 +330,28 @@ mod tests {
         assert_eq!(camera.position, start);
         camera.smooth_toward(Vec2::new(50.0, 50.0), 1.0 / 60.0, 0.0);
         assert_eq!(camera.position, start);
+    }
+
+    #[test]
+    fn integer_scaling_snaps_the_camera_to_the_pixel_grid() {
+        let mut camera = Camera2D::new(Vec2::new(0.3, 0.7), 3.0);
+        camera.set_integer_scaling(true);
+        let (w, h) = (800.0, 600.0);
+        for world in [
+            Vec2::new(10.0, 5.0),
+            Vec2::new(-4.0, 9.0),
+            Vec2::new(0.0, 0.0),
+        ] {
+            let screen = camera.world_to_screen(world, w, h);
+            assert!(
+                (screen.x - screen.x.round()).abs() < 1.0e-3,
+                "x not on the pixel grid: {screen:?}"
+            );
+            assert!(
+                (screen.y - screen.y.round()).abs() < 1.0e-3,
+                "y not on the pixel grid: {screen:?}"
+            );
+        }
     }
 
     #[test]

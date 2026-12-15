@@ -63,14 +63,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         move |engine| Bench::new(engine, config),
         |engine, bench| bench.frame(engine),
         |engine, bench| {
-            let gl = engine.context.gl();
+            let gl = engine.context().gl_context();
             let Bench {
                 renderer,
                 mut resources,
                 ..
             } = bench;
-            let renderer_teardown = renderer.destroy(gl, &mut resources);
-            let resources_teardown = resources.destroy_all(gl);
+            let renderer_teardown = renderer.destroy(&gl, &mut resources);
+            let resources_teardown = resources.destroy_all(gl.glow());
             // Keep both `#[must_use]` tokens alive until the context is gone.
             let _teardown = (renderer_teardown, resources_teardown);
         },
@@ -161,15 +161,16 @@ impl Bench {
     /// Runs inside `run_with`'s setup closure, i.e. on the first frame with
     /// the GL context current, which is where GPU resources must be created.
     fn new(engine: &mut Engine, config: Config) -> Self {
-        let size = engine.context.window().inner_size();
+        let size = engine.context().window().inner_size();
         let width = size.width.max(1) as f32;
         let height = size.height.max(1) as f32;
 
         let mut resources = Resources::new();
-        let renderer = Renderer::new(engine.context.gl(), &mut resources).unwrap_or_else(|error| {
-            eprintln!("bench: failed to create renderer: {error}");
-            std::process::exit(1);
-        });
+        let renderer = Renderer::new(&engine.context().gl_context(), &mut resources)
+            .unwrap_or_else(|error| {
+                eprintln!("bench: failed to create renderer: {error}");
+                std::process::exit(1);
+            });
 
         let entities = generate_entities(config.entities, width, height);
 
@@ -200,7 +201,7 @@ impl Bench {
         self.last_frame = now;
 
         let elapsed = self.start.elapsed().as_secs_f32();
-        let size = engine.context.window().inner_size();
+        let size = engine.context().window().inner_size();
         self.renderer
             .set_viewport(size.width.max(1) as f32, size.height.max(1) as f32);
         self.renderer.set_camera(self.camera);
@@ -220,8 +221,8 @@ impl Bench {
             });
         }
 
-        self.renderer.flush(engine.context.gl(), &self.resources);
-        self.resources.flush_deletions(engine.context.gl());
+        self.renderer.flush(engine.context().gl(), &self.resources);
+        self.resources.flush_deletions(engine.context().gl());
 
         // Exponential moving average keeps the readout stable while remaining
         // responsive to real changes in frame time.
@@ -257,7 +258,7 @@ impl Bench {
 
         let title =
             format!("NotMacro bench | {fps:.0} fps | {entities} entities | {batches} batches");
-        engine.context.window().set_title(&title);
+        engine.context().window().set_title(&title);
     }
 }
 

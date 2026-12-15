@@ -5,7 +5,7 @@ use crate::test_support::mutate_bytes;
 
 /// A toy game world used to exercise the [`Snapshot`] contract.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Counter {
+pub(crate) struct Counter {
     value: u64,
 }
 
@@ -21,7 +21,36 @@ impl Snapshot for Counter {
     }
 }
 
-fn sample_replay() -> Replay {
+/// A toy world that also carries the seed and tick in its payload, like a
+/// simulation does, so the save header can be cross-checked against it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tracked {
+    seed: u64,
+    tick: u64,
+    value: u64,
+}
+
+impl Snapshot for Tracked {
+    fn snapshot(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.seed.to_le_bytes());
+        out.extend_from_slice(&self.tick.to_le_bytes());
+        out.extend_from_slice(&self.value.to_le_bytes());
+    }
+
+    fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
+        let mut reader = ByteReader::new(bytes);
+        self.seed = reader.u64()?;
+        self.tick = reader.u64()?;
+        self.value = reader.u64()?;
+        reader.finish()
+    }
+
+    fn header(&self) -> Option<(u64, u64)> {
+        Some((self.seed, self.tick))
+    }
+}
+
+pub(crate) fn sample_replay() -> Replay {
     let mut recorder = ReplayRecorder::new(0xDEAD_BEEF);
     recorder.record_command(0, vec![1u8, 2, 3]);
     recorder.record_command(2, vec![4u8]);
@@ -29,6 +58,28 @@ fn sample_replay() -> Replay {
     recorder.record_checksum(0, 0xAAAA);
     recorder.record_checksum(2, 0xBBBB);
     recorder.finish()
+}
+
+/// Appends the trailing checksum to a container body.
+pub(crate) fn sign(bytes: &mut Vec<u8>) {
+    let checksum = crc32(bytes);
+    bytes.extend_from_slice(&checksum.to_le_bytes());
+}
+
+/// Recomputes the trailing checksum after a test mutated a container.
+pub(crate) fn resign(bytes: &mut Vec<u8>) {
+    let body_len = bytes.len() - 4;
+    bytes.truncate(body_len);
+    sign(bytes);
+}
+
+/// Appends `extra` to the body and re-signs, producing a structurally valid
+/// container with trailing bytes.
+pub(crate) fn with_trailing(bytes: &[u8], extra: &[u8]) -> Vec<u8> {
+    let mut out = bytes[..bytes.len() - 4].to_vec();
+    out.extend_from_slice(extra);
+    sign(&mut out);
+    out
 }
 
 #[test]
@@ -113,7 +164,7 @@ fn out_of_order_recording_is_sorted_once_at_finish() {
 }
 
 #[test]
-fn checksum_binary_search_handles_duplicate_ticks() {
+fn checksum_binary_search_checks_every_duplicate_tick() {
     let mut recorder = ReplayRecorder::new(0);
     recorder.record_checksum(5, 0xAAAA);
     recorder.record_checksum(1, 0x1111);
@@ -121,8 +172,8 @@ fn checksum_binary_search_handles_duplicate_ticks() {
     recorder.record_checksum(9, 0x9999);
     let player = ReplayPlayer::new(recorder.finish());
 
-    // Duplicate ticks resolve to the first recorded entry, deterministically.
-    assert_eq!(player.verify_checksum(5, 0xAAAA), Some(true));
+    // Conflicting checksums for one tick mean neither value can be trusted.
+    assert_eq!(player.verify_checksum(5, 0xAAAA), Some(false));
     assert_eq!(player.verify_checksum(5, 0xBBBB), Some(false));
     assert_eq!(player.verify_checksum(1, 0x1111), Some(true));
     assert_eq!(player.verify_checksum(1, 0xFFFF), Some(false));
@@ -148,11 +199,37 @@ fn snapshot_round_trip() {
 }
 
 #[test]
+fn restore_into_rejects_a_header_that_disagrees_with_the_payload() {
+    let state = Tracked {
+        seed: 11,
+        tick: 22,
+        value: 33,
+    };
+    let save = SaveFile::from_snapshot(11, 22, &state);
+    let mut restored = Tracked::default();
+    save.restore_into(&mut restored).expect("matching header");
+    assert_eq!(restored, state);
+
+    let lying = SaveFile::new(99, 22, save.payload().to_vec());
+    let mut restored = Tracked::default();
+    assert_eq!(
+        lying.restore_into(&mut restored),
+        Err(PersistenceError::HeaderMismatch {
+            expected_seed: 99,
+            expected_tick: 22,
+            found_seed: 11,
+            found_tick: 22,
+        })
+    );
+}
+
+#[test]
 fn rejects_bad_magic() {
     assert_ne!(SAVE_MAGIC, REPLAY_MAGIC);
 
     let mut save_bytes = SaveFile::new(1, 2, Vec::new()).to_bytes().expect("encode");
     save_bytes[0] = b'X';
+    resign(&mut save_bytes);
     assert!(matches!(
         SaveFile::from_bytes(&save_bytes),
         Err(PersistenceError::BadMagic { .. })
@@ -160,6 +237,7 @@ fn rejects_bad_magic() {
 
     let mut replay_bytes = sample_replay().to_bytes().expect("encode");
     replay_bytes[0] = b'X';
+    resign(&mut replay_bytes);
     assert!(matches!(
         Replay::from_bytes(&replay_bytes),
         Err(PersistenceError::BadMagic { .. })
@@ -170,6 +248,7 @@ fn rejects_bad_magic() {
 fn rejects_bad_version() {
     let mut bytes = SaveFile::new(1, 2, Vec::new()).to_bytes().expect("encode");
     bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
+    resign(&mut bytes);
     assert_eq!(
         SaveFile::from_bytes(&bytes),
         Err(PersistenceError::UnsupportedVersion(99))
@@ -189,15 +268,25 @@ fn rejects_truncated_bytes() {
     }
 
     let replay_bytes = sample_replay().to_bytes().expect("encode");
-    assert!(Replay::from_bytes(&replay_bytes[..replay_bytes.len() - 1]).is_err());
+    for len in 0..replay_bytes.len() {
+        assert!(
+            Replay::from_bytes(&replay_bytes[..len]).is_err(),
+            "prefix of {len} bytes must be rejected"
+        );
+    }
 }
 
 #[test]
 fn rejects_trailing_bytes() {
-    let mut bytes = SaveFile::new(1, 2, vec![3]).to_bytes().expect("encode");
-    bytes.push(0);
+    let bytes = SaveFile::new(1, 2, vec![3]).to_bytes().expect("encode");
     assert_eq!(
-        SaveFile::from_bytes(&bytes),
+        SaveFile::from_bytes(&with_trailing(&bytes, &[0])),
+        Err(PersistenceError::TrailingBytes)
+    );
+
+    let bytes = sample_replay().to_bytes().expect("encode");
+    assert_eq!(
+        Replay::from_bytes(&with_trailing(&bytes, &[0])),
         Err(PersistenceError::TrailingBytes)
     );
 }
@@ -226,3 +315,6 @@ fn mutated_replay_and_save_bytes_never_panic_and_decoded_values_reencode() {
         }
     }
 }
+
+mod properties;
+mod structured;

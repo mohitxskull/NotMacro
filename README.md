@@ -5,14 +5,16 @@ simulation engine** written in Rust. The included game is a playable RTS
 vertical slice: 300 units fight, you select them and issue move orders, and
 everything you see and hear is generated at runtime.
 
-There are no asset files. Sprites, terrain tiles, the bitmap font, the map and
-the audio are all synthesized from code and seeded randomness, then uploaded to
-the GPU once. The same seed always produces the same world and the same
-simulation result.
+There are no runtime asset files: nothing is loaded from disk. Sprites, terrain
+tiles, the bitmap font, the map and the audio are all synthesized from code and
+seeded randomness, then uploaded to the GPU once. The same seed always produces
+the same world and the same simulation result.
 
-## No asset files
+## No runtime assets
 
-Nothing is ever loaded from disk. Content is generated in memory at startup:
+Nothing is ever loaded from disk at runtime. Content is generated in memory at
+startup (the GLSL shader sources are the only asset-like files, and they are
+embedded into the binary at compile time with `include_str!`):
 
 - `procedural/` packs generated sprites, tileable terrain and a 5x7 font into
   one atlas texture and caches it on the GPU.
@@ -20,8 +22,9 @@ Nothing is ever loaded from disk. Content is generated in memory at startup:
   seeded RNG.
 - `audio/` synthesizes every sound effect with oscillators and envelopes.
 
-The only image dependency (`image`) is used as an in-memory pixel buffer, never
-to load files. This keeps the binary self-contained and the output reproducible.
+The only image dependency (`image`, with default features off) is used as an
+in-memory pixel buffer, never to load files. This keeps the binary self-contained
+and the output reproducible.
 
 ## Stack
 
@@ -44,6 +47,10 @@ cargo run -p notmacro-game --release  # recommended: 300 units + instanced rende
 ```
 
 A 1280x720 window opens, generates the atlas and map, and starts the match.
+
+The workspace declares a minimum supported Rust version of **1.89**
+(`rust-version`); the `msrv` CI job is the check for it. `Cargo.lock` is
+committed so a checkout builds the same dependency graph.
 
 ## Controls
 
@@ -80,6 +87,28 @@ runs the full game headlessly twice from the same seed and asserts the final
 state hashes match. `combat_produces_events_and_casualties` confirms the
 simulation actually fights and loses units.
 
+CI (`.github/workflows/ci.yml`) runs `fmt --check`, `clippy -D warnings`,
+`cargo test --workspace`, `cargo doc`, `cargo bench --no-run`, a 1.89 MSRV job,
+the `#[ignore]`d determinism soak and checkpoint fuzz, a cross-platform
+determinism run (Ubuntu and Windows, see `.github/workflows/determinism.yml`), 30-second cargo-fuzz smoke runs, Miri over the pure-Rust modules,
+`cargo deny` and the benchmark regression check. `crates/engine/tests/` holds
+the structural guards (file-size budget and module reachability) and
+property-style integration tests over the public API.
+
+## Benchmarks
+
+```sh
+cargo bench -p notmacro-engine --features bench
+cargo bench -p notmacro-game
+cargo xtask bench-check            # compare against the committed baseline
+cargo xtask bench-check --threshold 20
+```
+
+The benchmarks use `criterion`, a **dev-dependency only** (the engine and game
+binaries stay free of it). `cargo xtask bench-save` refreshes
+`xtask/bench-baseline.json`; CI fails when a median regresses by more than the
+threshold (default 15%). See `xtask/README.md`.
+
 ## Determinism
 
 All simulation state is integer based; floating point appears only in the
@@ -98,6 +127,24 @@ counter and every component that affects future behaviour. Saves are
 **state snapshots** in a sectioned container (sim clock/RNG, entities, economy,
 fog, commands), not replay-based, so a restored game resumes bit-for-bit. Given
 the same seed and inputs, two runs produce identical checksums.
+
+### Golden checksums
+
+`crates/game/tests/golden_checksums.rs` runs one canonical headless game (seed
+`7`, 600 ticks) and compares `tick -> checksum` pairs against
+`crates/game/tests/golden/checksums.txt`. The same test runs on Ubuntu and
+Windows in CI, so a platform-dependent result fails instead of silently
+diverging.
+
+Regenerate the fixture after an intentional simulation change:
+
+```sh
+NOTMACRO_UPDATE_GOLDEN=1 cargo test -p notmacro-game --test golden_checksums
+```
+
+On PowerShell: `$env:NOTMACRO_UPDATE_GOLDEN = "1"; cargo test -p notmacro-game --test golden_checksums`.
+Review the diff before committing it: the golden file is the determinism
+contract, not an output to accept blindly.
 
 ## Layout
 
@@ -127,7 +174,8 @@ engine ← game: the engine crate knows nothing about the RTS.
     containers (`codec`, `replay`, `sectioned/`, `snapshot`).
   - `examples/` — `instancing`, `animation` and `post_processing`;
     microbenchmarks live in `benches/`.
-  - `tests/` — workspace-level guards (file size and layout).
+  - `tests/` - workspace-level guards (file-size budget, module reachability)
+    and property-style integration tests over the public API.
 - `crates/game/` — the first game (RTS) and the binary; depends on `notmacro-engine`.
   - `src/main.rs` / `src/app/` — the playable binary: engine setup, frame loop,
     screens, HUD, input, overlays, rendering (`render/`) and persistence UI.

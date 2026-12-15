@@ -20,7 +20,7 @@
 //! # Why `std::sync::mpsc`
 //!
 //! The channel is a single-producer/single-consumer queue: the game thread owns
-//! the only [`Sender`], the audio callback owns the only `Receiver`. The
+//! the only [`std::sync::mpsc::Sender`], the audio callback owns the only `Receiver`. The
 //! callback side (`try_recv`) is allocation-free and never blocks, which is the
 //! hard real-time requirement. `send` may allocate as the queue grows, but that
 //! happens only on the game thread inside [`Audio::update`], never in the
@@ -39,21 +39,15 @@
 //!
 //! # Example integration
 //!
-//! ```ignore
+//! ```
 //! use notmacro_engine::audio::Audio;
 //!
+//! // Headless-safe: with no output device this is a silent no-op.
 //! let mut audio = Audio::new();
-//! engine.run(|engine| {
-//!     let (cx, cy) = /* camera / listener center */;
-//!     audio.set_listener(cx, cy);
-//!     for event in game.drain_events() {
-//!         // The game layer decides which sound kind each event maps to.
-//!         let kind = event.sound_kind();
-//!         let (x, y) = event.position();
-//!         audio.play_sfx(kind, x, y);
-//!     }
-//!     audio.update();
-//! })?;
+//! // Once per frame, from the game loop:
+//! audio.set_listener(0.0, 0.0); // camera / listener centre
+//! audio.play_sfx(1, 10.0, 20.0); // kind id chosen by the game layer
+//! audio.update();
 //! ```
 
 mod bus;
@@ -63,6 +57,9 @@ mod spatial;
 mod synth;
 mod system;
 mod voice;
+
+#[cfg(test)]
+mod tests;
 
 pub use bus::AudioBus;
 pub use system::Audio;

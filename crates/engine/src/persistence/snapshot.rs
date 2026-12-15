@@ -4,11 +4,18 @@
 //! [`Snapshot`] for its world, and the engine wraps the resulting bytes in a
 //! versioned [`SaveFile`] together with the deterministic seed and tick.
 
-use super::codec::{ByteReader, ByteWriter, FORMAT_VERSION};
+use super::codec::{self, ByteReader, ByteWriter};
 use super::PersistenceError;
 
 /// Magic number at the start of every encoded [`SaveFile`].
 pub const SAVE_MAGIC: [u8; 4] = *b"NMSV";
+
+/// Version of the single-payload save container.
+///
+/// Separate from [`REPLAY_FORMAT_VERSION`](super::REPLAY_FORMAT_VERSION) and
+/// [`SECTIONED_VERSION`](super::SECTIONED_VERSION): bumping one format must not
+/// make the others unreadable.
+pub const SAVE_FORMAT_VERSION: u16 = 1;
 
 /// A game world that can serialise and restore itself.
 ///
@@ -25,6 +32,16 @@ pub trait Snapshot {
     /// [`Snapshot::snapshot`]; implementations should reject anything they
     /// cannot fully parse with [`PersistenceError`].
     fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError>;
+
+    /// The `(seed, tick)` the restored state carries, when it tracks them.
+    ///
+    /// [`SaveFile::restore_into`] uses this to cross-check the container header
+    /// against the payload after restoring. The default `None` skips the check;
+    /// states that duplicate the seed and tick inside their payload (such as a
+    /// simulation) should return them so a mismatched header is caught.
+    fn header(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// A complete save: the simulation seed and tick plus the game payload.
@@ -68,8 +85,25 @@ impl SaveFile {
     }
 
     /// Restores this save's payload into `state`.
+    ///
+    /// When the restored state reports a header through [`Snapshot::header`],
+    /// its seed and tick must match this save's; otherwise
+    /// [`PersistenceError::HeaderMismatch`] is returned. The state has already
+    /// been restored at that point, so a caller that treats the mismatch as
+    /// fatal should discard it.
     pub fn restore_into<S: Snapshot>(&self, state: &mut S) -> Result<(), PersistenceError> {
-        state.restore(&self.payload)
+        state.restore(&self.payload)?;
+        if let Some((seed, tick)) = state.header() {
+            if seed != self.seed || tick != self.tick {
+                return Err(PersistenceError::HeaderMismatch {
+                    expected_seed: self.seed,
+                    expected_tick: self.tick,
+                    found_seed: seed,
+                    found_tick: tick,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Encodes the save into the versioned binary container.
@@ -83,35 +117,62 @@ impl SaveFile {
     /// tick         u64
     /// payload_len  u32
     /// payload      [u8; payload_len]
+    /// checksum     u32      CRC-32 of every preceding byte
     /// ```
     pub fn to_bytes(&self) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        let mut writer = ByteWriter::new(&mut out);
-        writer.magic(SAVE_MAGIC);
-        writer.u16(FORMAT_VERSION);
-        writer.u64(self.seed);
-        writer.u64(self.tick);
-        writer.bytes(&self.payload)?;
+        {
+            let mut writer = ByteWriter::new(&mut out);
+            writer.magic(SAVE_MAGIC);
+            writer.u16(SAVE_FORMAT_VERSION);
+            writer.u64(self.seed);
+            writer.u64(self.tick);
+            writer.bytes(&self.payload)?;
+        }
+        codec::append_checksum(&mut out);
         Ok(out)
     }
 
-    /// Decodes a save, rejecting bad magic, unknown versions and truncation.
+    /// Decodes a save, rejecting bad magic, unknown versions, a bad checksum
+    /// and truncation.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PersistenceError> {
-        let mut reader = ByteReader::new(bytes);
+        Self::from_bytes_with(bytes, |version, _body| {
+            Err(PersistenceError::UnsupportedVersion(version))
+        })
+    }
+
+    /// Decodes a save, migrating an older container through `migrate`.
+    ///
+    /// `migrate` is called with the stored version and the body after the
+    /// version field (checksum already verified) when that version is not
+    /// [`SAVE_FORMAT_VERSION`]; it must return the body in the current layout.
+    /// Returning [`PersistenceError::UnsupportedVersion`] keeps the strict
+    /// behaviour of [`SaveFile::from_bytes`].
+    pub fn from_bytes_with(
+        bytes: &[u8],
+        migrate: impl FnOnce(u16, &[u8]) -> Result<Vec<u8>, PersistenceError>,
+    ) -> Result<Self, PersistenceError> {
+        let (body, stored) = codec::split_tail(bytes)?;
+        let mut reader = ByteReader::new(body);
         reader.magic(SAVE_MAGIC)?;
-
+        codec::verify_checksum(body, stored)?;
         let version = reader.u16()?;
-        if version != FORMAT_VERSION {
-            return Err(PersistenceError::UnsupportedVersion(version));
-        }
+        let rest_len = reader.remaining();
+        let rest = reader.take(rest_len)?;
 
+        let migrated: Vec<u8>;
+        let rest: &[u8] = if version == SAVE_FORMAT_VERSION {
+            rest
+        } else {
+            migrated = migrate(version, rest)?;
+            &migrated
+        };
+
+        let mut reader = ByteReader::new(rest);
         let seed = reader.u64()?;
         let tick = reader.u64()?;
         let payload = reader.bytes()?.to_vec();
-
-        if !reader.is_empty() {
-            return Err(PersistenceError::TrailingBytes);
-        }
+        reader.finish()?;
 
         Ok(Self {
             seed,

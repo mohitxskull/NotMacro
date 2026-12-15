@@ -1,5 +1,7 @@
 //! Component, ordering and removal coverage for the ECS facade.
 
+mod changes;
+
 use hecs::Entity;
 
 use super::*;
@@ -42,9 +44,10 @@ fn entity_ids_ordered_is_sorted_and_complete() {
     assert!(ecs.despawn(removed));
 
     let ordered = ecs.entity_ids_ordered();
-    let mut sorted = ordered.clone();
-    sorted.sort_by_key(|entity| entity.to_bits().get());
-    assert_eq!(ordered, sorted);
+    assert!(
+        ordered.windows(2).all(|pair| pair[0].id() < pair[1].id()),
+        "ordered ids must ascend by entity id"
+    );
     assert_eq!(ordered.len(), 11);
     assert!(!ordered.contains(&removed));
     for id in ids.iter().filter(|id| **id != removed) {
@@ -78,12 +81,32 @@ fn for_each_ordered_visits_entities_by_id() {
     for i in 0..16 {
         ecs.spawn((Position::new(i, 0), Health::new(1)));
     }
-    let mut ordered: Vec<u64> = Vec::new();
-    ecs.for_each_ordered::<&Position, _>(|entity, _| ordered.push(entity.to_bits().get()));
-    let mut sorted = ordered.clone();
-    sorted.sort_unstable();
-    assert_eq!(ordered, sorted);
+    let mut ordered: Vec<u32> = Vec::new();
+    ecs.for_each_ordered::<&Position, _>(|entity, _| ordered.push(entity.id()));
+    assert!(ordered.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(ordered.len(), 16);
+}
+
+#[test]
+fn recycled_ids_stay_in_id_order() {
+    // hecs packs the generation in the high 32 bits of `to_bits`, so a
+    // bit-sorted list would move a recycled id to the end.
+    let mut ecs = Ecs::new();
+    let ids: Vec<Entity> = (0..3).map(|i| ecs.spawn((Position::new(i, 0),))).collect();
+    assert!(ecs.despawn(ids[1]));
+    let recycled = ecs.spawn((Position::new(9, 0),));
+    assert_eq!(recycled.id(), ids[1].id(), "hecs recycled the id");
+    assert_ne!(recycled.to_bits().get(), ids[1].to_bits().get());
+
+    let ordered = ecs.entity_ids_ordered();
+    let id_order: Vec<u32> = ordered.iter().map(|entity| entity.id()).collect();
+    assert_eq!(id_order, vec![ids[0].id(), recycled.id(), ids[2].id()]);
+    let bit_sorted = {
+        let mut sorted = ordered.clone();
+        sorted.sort_by_key(|entity| entity.to_bits().get());
+        sorted
+    };
+    assert_ne!(ordered, bit_sorted, "the raw-bit order is generation-major");
 }
 
 #[test]
@@ -111,10 +134,11 @@ fn for_each_ordered_filters_and_orders_across_archetypes() {
             seen.push((entity, position.x));
         });
         assert_eq!(seen, expected);
-        let ids: Vec<u64> = seen.iter().map(|(e, _)| e.to_bits().get()).collect();
-        let mut sorted = ids.clone();
-        sorted.sort_unstable();
-        assert_eq!(ids, sorted, "visitation must be ascending by entity id");
+        let ids: Vec<u32> = seen.iter().map(|(e, _)| e.id()).collect();
+        assert!(
+            ids.windows(2).all(|pair| pair[0] < pair[1]),
+            "visitation must be ascending by entity id"
+        );
     }
 }
 

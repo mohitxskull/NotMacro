@@ -12,6 +12,10 @@
 //! sort, stably orders textures within each layer, uploads the instance buffer
 //! once, and issues one `draw_arrays_instanced` call per contiguous batch.
 //!
+//! `layer` is the ordering key across textures: within one layer, instances are
+//! grouped by texture, so overlapping transparent content must use distinct
+//! layers. Equal-texture submissions keep their order.
+//!
 //! Coordinate convention: world **Y increases downward**, matching window
 //! mouse coordinates. `x, y` for [`DrawCommand::Sprite`] and
 //! [`DrawCommand::Rect`] is the **centre** of the box; [`DrawCommand::Circle`]
@@ -19,25 +23,44 @@
 //!
 //! # Setup / per-frame
 //!
-//! ```ignore
-//! // once:
-//! let mut resources = Resources::new();
-//! let mut renderer = Renderer::new(&gl, &mut resources)?;
+//! ```no_run
+//! # use notmacro_engine::prelude::*;
+//! # use notmacro_engine::context::GlContext;
+//! # #[allow(dead_code)]
+//! # fn frame(
+//! #     gl: &GlContext<'_>,
+//! #     resources: &mut Resources,
+//! #     renderer: &mut Renderer,
+//! #     atlas: &Atlas,
+//! #     camera: Camera2D,
+//! #     size: (f32, f32),
+//! #     sprite: (f32, f32, f32, f32),
+//! #     uv: UvRect,
+//! # ) {
+//! // once (the token proves the GL context is current on this thread):
+//! // let gl = engine.context().gl_context();
+//! // let mut resources = Resources::new();
+//! // let mut renderer = Renderer::new(&gl, &mut resources)?;
 //! // The game bakes its own atlas with the procedural primitives:
-//! let atlas = AtlasBuilder::new(256).finish(&gl, &mut resources, FilterMode::Nearest)?;
+//! // let atlas = AtlasBuilder::new(256).finish(gl.glow(), &mut resources, FilterMode::Nearest)?;
 //!
 //! // per frame (inside Engine::run's callback, after the engine clears):
-//! renderer.set_viewport(size.width as f32, size.height as f32);
+//! renderer.set_viewport(size.0, size.1);
 //! renderer.set_camera(camera);
-//! renderer.submit(DrawCommand::Sprite { texture: atlas.texture, x, y, w, h,
-//!     rotation: 0.0, color: [1.0; 4], uv: uv.as_array(), layer: 0 });
-//! renderer.flush(&gl, &resources);
-//! resources.flush_deletions(&gl);
+//! renderer.submit(DrawCommand::Sprite {
+//!     texture: atlas.texture, x: sprite.0, y: sprite.1, w: sprite.2, h: sprite.3,
+//!     rotation: 0.0, color: [1.0; 4], uv: uv.as_array(), layer: 0,
+//! });
+//! renderer.flush(gl.glow(), resources);
+//! resources.flush_deletions(gl.glow());
+//! # }
+//! # fn main() {}
 //! ```
 
 mod batch;
 mod camera;
 mod draw;
+mod gl_state;
 mod lighting;
 mod post;
 mod sprite_shaders;
@@ -54,10 +77,14 @@ pub use draw::Renderer;
 pub use lighting::{
     attenuation, clamp_ambient, light_contribution, sample_lights, LightMap, PointLight, MAX_LIGHT,
 };
-#[allow(deprecated)]
 pub use post::{
-    bright_pass, grade_color, luminance, tone_map, vignette_factor, PostEffect, PostProcess,
-    PostSettings, BLOOM_LEVELS,
+    bright_pass, grade_color, luminance, tone_map, vignette_factor, PostProcess, PostSettings,
+    BLOOM_LEVELS,
 };
 // Public because `DrawCommand::ArraySprite` carries it; see the module docs.
 pub use texture_array::TextureArray;
+
+// Benchmark-only hook, enabled by the `bench` feature. Not part of the API.
+#[cfg(feature = "bench")]
+#[doc(hidden)]
+pub use batch::bench_rebuild;

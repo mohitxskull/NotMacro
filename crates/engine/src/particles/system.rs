@@ -25,6 +25,9 @@ pub struct Particles {
     slots: Vec<Particle>,
     /// Ring cursor: the slot the next spawn overwrites.
     cursor: usize,
+    /// Number of live slots, kept in sync by spawn/update/clear so queries are
+    /// O(1) instead of a full scan of the fixed-capacity pool.
+    live: usize,
     /// Presentation-only random source.
     rng: Rng64,
 }
@@ -39,6 +42,7 @@ impl Particles {
         Self {
             slots: vec![Particle::DEAD; capacity],
             cursor: 0,
+            live: 0,
             rng: rng::stream(seed, system::RENDER_VARIANCE, 0, 0),
         }
     }
@@ -50,12 +54,12 @@ impl Particles {
 
     /// Number of live particles.
     pub fn len(&self) -> usize {
-        self.slots.iter().filter(|p| p.is_alive()).count()
+        self.live
     }
 
     /// Whether no particle is currently alive.
     pub fn is_empty(&self) -> bool {
-        !self.slots.iter().any(Particle::is_alive)
+        self.live == 0
     }
 
     /// Iterates over live particles.
@@ -66,6 +70,7 @@ impl Particles {
     /// Kills every particle, leaving the capacity and RNG stream intact.
     pub fn clear(&mut self) {
         self.slots.fill(Particle::DEAD);
+        self.live = 0;
     }
 
     /// Spawns `count` particles from `emitter` at `(x, y)`, recycling slots as
@@ -119,12 +124,15 @@ impl Particles {
             return;
         }
         let damping = |drag: f32| (-drag.max(0.0) * dt).exp();
+        let mut live = self.live;
         for p in &mut self.slots {
             if !p.is_alive() {
                 continue;
             }
             p.life = (p.life - dt).max(0.0);
             if !p.is_alive() {
+                // This slot was alive when the loop started and just expired.
+                live -= 1;
                 continue;
             }
             p.vel += p.gravity * dt;
@@ -132,6 +140,7 @@ impl Particles {
             p.pos += p.vel * dt;
             p.rotation += p.spin * dt;
         }
+        self.live = live;
     }
 
     /// Submits every live particle as a draw command on `layer`.
@@ -170,6 +179,7 @@ impl Particles {
         }
         let slot = self.cursor;
         self.cursor = (self.cursor + 1) % self.slots.len();
+        let was_alive = self.slots[slot].is_alive();
 
         let angle = emitter.direction + (self.rng.f32_01() * 2.0 - 1.0) * emitter.spread;
         let speed = emitter.speed.sample(&mut self.rng);
@@ -192,5 +202,10 @@ impl Particles {
             drag: emitter.drag,
             shape: emitter.shape,
         };
+        match (was_alive, life > 0.0) {
+            (false, true) => self.live += 1,
+            (true, false) => self.live -= 1,
+            _ => {}
+        }
     }
 }

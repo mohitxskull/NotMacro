@@ -1,0 +1,188 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    # Nightly: the full 1,000,000-tick determinism soak.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # cpal's ALSA backend needs the development package on Linux.
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo test --workspace
+
+  loom:
+    name: loom (job pool)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # Model-checks the hand-rolled JobPool protocol (scope counter, worker
+      # death, enqueue vs wait). Single-threaded because loom owns scheduling.
+      - run: RUSTFLAGS="--cfg loom" cargo test -p notmacro-engine --lib jobs::pool::loom_tests -- --test-threads=1
+        env:
+          LOOM_MAX_PREEMPTIONS: "3"
+          LOOM_MAX_BRANCHES: "200000"
+
+  msrv:
+    name: msrv (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # Every target (lib, bins, tests, benches) must compile on the declared MSRV.
+      - run: cargo check --workspace --all-targets
+
+  doc:
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo doc --workspace --no-deps
+
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo bench -p notmacro-engine --no-run
+      - run: cargo bench -p notmacro-game --no-run
+
+  # Runs the criterion benchmarks and compares them with the committed baseline
+  # (xtask/bench-baseline.json); a regression above the threshold fails the job.
+  bench-regression:
+    name: bench regression (>15%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BENCH_MAX_REGRESSION_PERCENT: "15"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo bench -p notmacro-engine --features bench
+      - run: cargo bench -p notmacro-game
+      - run: cargo xtask bench-check --threshold 15
+
+  miri:
+    name: miri (pure-Rust modules)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo miri setup
+      # Only modules without GL/OS calls are run: the determinism clock and
+      # RNG, the persistence codecs, the typed arena, the job graph and the
+      # parallel map's `MaybeUninit` handling.
+      - run: "cargo miri test -p notmacro-engine --lib sim::"
+      - run: "cargo miri test -p notmacro-engine --lib persistence::"
+      - run: "cargo miri test -p notmacro-engine --lib mem::arena"
+      - run: "cargo miri test -p notmacro-engine --lib jobs::tests::job_graph"
+      # `par_map_in` writes results into `MaybeUninit` slots through a drop
+      # guard; Miri checks the assume_init/drop pairing and the chunk aliasing.
+      - run: "cargo miri test -p notmacro-engine --lib jobs::tests::par_map"
+
+  # The two long-running game tests are `#[ignore]`d so `cargo test` stays fast;
+  # this job runs them explicitly. On the nightly schedule the soak runs the
+  # full million ticks, otherwise a short smoke.
+  long-tests:
+    name: ignored tests (determinism soak + checkpoint fuzz)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      NOTMACRO_SOAK_TICKS: "${{ github.event_name == 'schedule' && '1000000' || '10000' }}"
+      NOTMACRO_SOAK_CHECKPOINT: "${{ github.event_name == 'schedule' && '10000' || '1000' }}"
+      NOTMACRO_FUZZ_CASES: "8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo test -p notmacro-game --test determinism_soak --release -- --ignored --nocapture
+      - run: cargo test -p notmacro-game --test checkpoint_fuzz --release -- --ignored --nocapture
+
+  # The determinism claim must hold on the platform the product targets.
+  windows-determinism:
+    name: determinism (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p notmacro-game --lib world::tests::determinism -- --nocapture
+
+  fuzz:
+    name: fuzz (30 s smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+          fallback: cargo-install
+      - run: cargo fuzz run save_file -- -max_total_time=30
+      - run: cargo fuzz run replay -- -max_total_time=30
+      - run: cargo fuzz run sectioned_reader -- -max_total_time=30
+      - run: cargo fuzz run simulation_restore -- -max_total_time=30
+      - run: cargo fuzz run replay_player -- -max_total_time=30
+      - run: cargo fuzz run forensics_log -- -max_total_time=30
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2

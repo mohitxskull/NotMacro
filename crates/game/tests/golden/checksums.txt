@@ -1,0 +1,26 @@
+# NotMacro deterministic golden checksums
+# seed: 7
+# ticks: 600
+# format: tick checksum_hex
+# regenerate: NOTMACRO_UPDATE_GOLDEN=1 cargo test -p notmacro-game --test golden_checksums
+0 0xdad7d37376b3fdce
+30 0x841211420016cedc
+60 0x30b059a592263634
+90 0x0247d0ceac565a47
+120 0x7de64f53e9273e40
+150 0x83450354555acd40
+180 0xee6dea9764bd0530
+210 0x2901f1ccf3b4edfd
+240 0xc7f97016cf1cba34
+270 0xa77ef5067738cdbf
+300 0x6550c634e7533e0b
+330 0x61e0f6e20e66a2cb
+360 0x95966d9173032d7a
+390 0xa0e8e098513b3167
+420 0xfa8e0b7ca78ef176
+450 0xf455400ecec3578e
+480 0x2c0dab043f1c2994
+510 0x5f9bc423eda964c6
+540 0xc4a6a8eae98ec503
+570 0xa974a38adea95acf
+600 0x6bd6a79fcd7469b2

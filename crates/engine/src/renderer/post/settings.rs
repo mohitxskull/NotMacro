@@ -1,43 +1,4 @@
-//! Tunable post-processing parameters and the legacy single-effect overlay.
-
-// The legacy overlay is deprecated but still implemented here.
-#![allow(deprecated)]
-
-/// A built-in post-processing effect.
-///
-/// The multi-pass chain always runs; an effect here is a legacy overlay
-/// applied to the final composite. [`PostEffect::None`] applies no overlay
-/// (the chain's [`PostSettings`] still drive the image).
-///
-/// Prefer configuring [`PostSettings`] and the multi-pass chain; this overlay
-/// is kept only for backwards compatibility and will be removed.
-#[deprecated(
-    note = "configure PostSettings with the multi-pass chain instead; the single-effect overlay will be removed"
-)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum PostEffect {
-    /// No legacy overlay; use the [`PostSettings`] chain as-is.
-    #[default]
-    None,
-    /// Multiply the final image by an RGBA colour.
-    Tint([f32; 4]),
-    /// Darken towards the screen corners. `strength` is clamped to `0..=1`.
-    Vignette { strength: f32 },
-    /// Remap the final luminance from `from` (dark) to `to` (bright).
-    PaletteSwap { from: [f32; 3], to: [f32; 3] },
-}
-
-impl PostEffect {
-    /// Integer code understood by the composite shader.
-    pub(super) fn code(self) -> i32 {
-        match self {
-            PostEffect::None => 0,
-            PostEffect::Tint(_) => 1,
-            PostEffect::Vignette { .. } => 2,
-            PostEffect::PaletteSwap { .. } => 3,
-        }
-    }
-}
+//! Tunable post-processing parameters.
 
 /// Tunable parameters of the post-processing chain.
 ///

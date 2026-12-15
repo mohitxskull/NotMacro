@@ -53,7 +53,7 @@ impl SplitMix64 {
     /// Stateless mixing function.
     ///
     /// Returns the *first* output the generator would produce if seeded with
-    /// `x`: it adds [`GAMMA`] and runs the avalanche. Useful to fold several
+    /// `x`: it adds `GAMMA` and runs the avalanche. Useful to fold several
     /// key fields into one well-distributed `u64`.
     pub fn mix(mut x: u64) -> u64 {
         x = x.wrapping_add(GAMMA);
@@ -154,28 +154,38 @@ pub mod system {
     pub const RENDER_VARIANCE: u32 = 7;
 }
 
+/// Domain constant mixed into the seed before any other field.
+///
+/// Keeps the seed field from being the identity at the start of the chain (so
+/// `seed = 0` is not a special "no field" input).
+const SEED_DOMAIN: u64 = 0x243f_6a88_85a3_08d3;
+
 /// Builds an independent stream for `(system, entity)` at `tick`.
 ///
 /// # Key layout
 ///
-/// The four fields are folded into one `u64` by sequential SplitMix64 mixing:
+/// The four fields are folded into one `u64` by sequential SplitMix64 mixing,
+/// each field entering its own stage through addition (never XOR at the same
+/// stage as another field):
 ///
 /// ```text
-/// k0 = seed
-/// k1 = mix(k0 ^ u64(system))
-/// k2 = mix(k1 ^ tick)
-/// k3 = mix(k2 ^ entity)
+/// k0 = mix(seed ^ SEED_DOMAIN)
+/// k1 = mix(k0 + u64(system))
+/// k2 = mix(k1 + tick)
+/// k3 = mix(k2 + entity)
 /// state = k3
 /// ```
 ///
 /// Because each step runs the full avalanche, changing any single field
-/// changes the resulting sequence. The same key always yields the same
-/// sequence, on every platform and in every run.
+/// changes the resulting sequence. Note that the folded key is only 64 bits,
+/// so distinct keys can still collide by chance (birthday bound); this is a
+/// stream separator, not a collision-free encoding. The same key always yields
+/// the same sequence, on every platform and in every run.
 pub fn stream(seed: u64, system: u32, tick: u64, entity: u64) -> Rng64 {
-    let k0 = seed;
-    let k1 = SplitMix64::mix(k0 ^ u64::from(system));
-    let k2 = SplitMix64::mix(k1 ^ tick);
-    let k3 = SplitMix64::mix(k2 ^ entity);
+    let k0 = SplitMix64::mix(seed ^ SEED_DOMAIN);
+    let k1 = SplitMix64::mix(k0.wrapping_add(u64::from(system)));
+    let k2 = SplitMix64::mix(k1.wrapping_add(tick));
+    let k3 = SplitMix64::mix(k2.wrapping_add(entity));
     Rng64::from_key(k3)
 }
 
@@ -202,6 +212,16 @@ mod tests {
         assert_ne!(base, take(&mut stream(42, system::AI, 7, 100), 8));
         assert_ne!(base, take(&mut stream(42, system::ENTITIES, 8, 100), 8));
         assert_ne!(base, take(&mut stream(42, system::ENTITIES, 7, 101), 8));
+    }
+
+    #[test]
+    fn adjacent_fields_do_not_cancel() {
+        // seed and system used to share one XOR stage, so 42 ^ 2 == 43 ^ 3
+        // made these two "different" streams identical.
+        assert_ne!(
+            take(&mut stream(42, system::ENTITIES, 0, 0), 4),
+            take(&mut stream(43, system::AI, 0, 0), 4)
+        );
     }
 
     #[test]

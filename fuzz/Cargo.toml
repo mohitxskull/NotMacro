@@ -1,0 +1,56 @@
+[package]
+name = "notmacro-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# Persistence is always compiled and needs none of the window/render/audio
+# stacks, so the fuzzers stay fast and portable.
+notmacro-engine = { path = "../crates/engine", default-features = false }
+
+[[bin]]
+name = "save_file"
+path = "fuzz_targets/save_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "replay"
+path = "fuzz_targets/replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sectioned_reader"
+path = "fuzz_targets/sectioned_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "simulation_restore"
+path = "fuzz_targets/simulation_restore.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "replay_player"
+path = "fuzz_targets/replay_player.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "forensics_log"
+path = "fuzz_targets/forensics_log.rs"
+test = false
+doc = false
+bench = false

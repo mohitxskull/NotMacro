@@ -11,6 +11,15 @@
 //!
 //! The result is deterministic: layers ascending, textures ascending within a
 //! layer, and equal keys keep submission order.
+//!
+//! # Painter's order
+//!
+//! A `layer` is the only ordering key *across different textures*. Inside one
+//! layer instances are grouped by texture, so a sprite submitted later can be
+//! drawn under an earlier one when the two use different textures. Overlapping
+//! transparent content must therefore occupy distinct layers; the game does
+//! this by giving each contiguous depth run its own layer. Equal-texture
+//! submissions keep their order exactly.
 
 use crate::resources::Texture2D;
 
@@ -99,13 +108,12 @@ impl Default for Batcher {
 impl Batcher {
     /// Bucket index of `layer` in the sorted key list.
     ///
-    /// The list holds a handful of entries, so a linear scan is cheaper than a
-    /// binary search (no branch misprediction on tiny sorted arrays) and it is
-    /// called on the per-instance hot path.
+    /// `layer` is a general Z/y-sort key, so a y-sorted scene can have hundreds
+    /// of distinct layers; a binary search keeps this per-instance lookup
+    /// logarithmic instead of quadratic in the layer count.
     #[inline]
     fn bucket_of(keys: &[i32], layer: i32) -> usize {
-        keys.iter()
-            .position(|&key| key == layer)
+        keys.binary_search(&layer)
             .expect("layer was collected above")
     }
 
@@ -240,8 +248,24 @@ impl Batcher {
     }
 
     /// Drop the produced order and batches while keeping allocated capacity.
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.order.clear();
         self.batches.clear();
     }
+}
+
+/// Benchmark entry point: rebuilds the batcher for synthetic
+/// `(layer, texture)` keys and returns the number of ordered instances.
+///
+/// Only compiled with the `bench` feature, so the batching internals stay
+/// private to the crate while `benches/` can still measure the build/sort path.
+#[cfg(feature = "bench")]
+pub fn bench_rebuild(keys: &[(i32, u64)]) -> usize {
+    let instances: Vec<Instance> = keys
+        .iter()
+        .map(|&(layer, texture_key)| Instance::synthetic(layer, texture_key))
+        .collect();
+    let mut batcher = Batcher::default();
+    batcher.rebuild(&instances);
+    batcher.order().len()
 }

@@ -44,8 +44,9 @@ cargo run --example animation -p notmacro-engine
 
 Opens a window and drives the `renderer::post` path end to end: the scene is
 drawn into an off-screen render target and resolved through a `PostProcess`
-pass that cycles between vignette, tint and palette-swap effects every two
-seconds.
+pass that cycles between three `PostSettings` configurations (strong vignette;
+warm grade with extra bloom; raised exposure, saturation and contrast) every
+two seconds.
 
 ```text
 cargo run --example post_processing -p notmacro-engine
@@ -55,11 +56,13 @@ Close the window to exit.
 
 ## Benchmarks
 
-Microbenchmarks are not examples. They live in `benches/`:
+Microbenchmarks are not examples. They live in `benches/` and use `criterion`
+(a dev-dependency only, never linked into the engine or game):
 
-- `crates/engine/benches/microbench.rs` - `cargo bench -p notmacro-engine`
+- `crates/engine/benches/microbench.rs` -
+  `cargo bench -p notmacro-engine --features bench`
 - `crates/game/benches/microbench.rs` - `cargo bench -p notmacro-game`
 
-Both are dependency-free (`std::time` only, no criterion) with a custom `main`
-(`harness = false`) and print each case's name, iteration count and
-nanoseconds per operation.
+Regression tracking is done by `cargo xtask bench-check`, which compares the
+criterion medians against `xtask/bench-baseline.json` and fails above a
+configurable threshold (see `xtask/README.md`).

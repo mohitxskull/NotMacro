@@ -85,7 +85,7 @@ impl AppState {
     /// Everything else (notably the audio stream) is dropped normally when
     /// `self` goes out of scope.
     pub(super) fn shutdown(self, engine: &Engine) {
-        let gl = engine.context.gl();
+        let gl = engine.context().gl_context();
         let Self {
             renderer,
             post,
@@ -93,10 +93,10 @@ impl AppState {
             mut resources,
             ..
         } = self;
-        post.destroy(gl, &mut resources);
-        lighting.destroy(gl, &mut resources);
-        let renderer_teardown = renderer.destroy(gl, &mut resources);
-        let resources_teardown = resources.destroy_all(gl);
+        post.destroy(&gl, &mut resources);
+        lighting.destroy(&gl, &mut resources);
+        let renderer_teardown = renderer.destroy(&gl, &mut resources);
+        let resources_teardown = resources.destroy_all(gl.glow());
         // Keep both `#[must_use]` tokens alive until the context is gone.
         let _teardown = (renderer_teardown, resources_teardown);
     }

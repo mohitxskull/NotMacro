@@ -84,7 +84,15 @@ struct Frame {
     bytes: usize,
 }
 
-#[derive(Debug)]
+/// Maximum distinct scope names aggregated per thread.
+///
+/// The per-thread state is a fixed array, never a `Vec`: a global allocator
+/// must not use a thread-local whose type has a destructor, because
+/// initialising it allocates (and the runtime aborts with
+/// "the global allocator may not use TLS with destructors").
+const MAX_SCOPE_NAMES: usize = 32;
+
+#[derive(Clone, Copy, Debug)]
 struct Total {
     name: &'static str,
     allocations: usize,
@@ -94,7 +102,8 @@ struct Total {
 struct ThreadState {
     frames: [Frame; MAX_SCOPE_DEPTH],
     depth: usize,
-    totals: Vec<Total>,
+    totals: [Total; MAX_SCOPE_NAMES],
+    total_count: usize,
 }
 
 impl ThreadState {
@@ -106,7 +115,12 @@ impl ThreadState {
                 bytes: 0,
             }; MAX_SCOPE_DEPTH],
             depth: 0,
-            totals: Vec::new(),
+            totals: [Total {
+                name: "",
+                allocations: 0,
+                bytes: 0,
+            }; MAX_SCOPE_NAMES],
+            total_count: 0,
         }
     }
 
@@ -141,19 +155,20 @@ impl ThreadState {
     }
 
     fn add_total(&mut self, frame: Frame) {
-        if let Some(total) = self
-            .totals
-            .iter_mut()
-            .find(|total| total.name == frame.name)
-        {
-            total.allocations += frame.allocations;
-            total.bytes += frame.bytes;
-        } else {
-            self.totals.push(Total {
+        for total in &mut self.totals[..self.total_count] {
+            if total.name == frame.name {
+                total.allocations += frame.allocations;
+                total.bytes += frame.bytes;
+                return;
+            }
+        }
+        if self.total_count < MAX_SCOPE_NAMES {
+            self.totals[self.total_count] = Total {
                 name: frame.name,
                 allocations: frame.allocations,
                 bytes: frame.bytes,
-            });
+            };
+            self.total_count += 1;
         }
     }
 }
@@ -222,8 +237,7 @@ pub fn report() -> AllocReport {
     let scopes = STATE
         .try_with(|cell| {
             let state = cell.borrow();
-            let mut scopes: Vec<ScopeReport> = state
-                .totals
+            let mut scopes: Vec<ScopeReport> = state.totals[..state.total_count]
                 .iter()
                 .map(|total| ScopeReport {
                     name: total.name,
@@ -268,8 +282,14 @@ pub fn scope(name: &'static str) -> AllocScope {
     AllocScope { depth, active }
 }
 
+// SAFETY: `GlobalAlloc` is implemented by forwarding every operation to the
+// wrapped allocator `A`, so the pointer/layout contracts are exactly `A`'s.
+// The only extra work is bookkeeping in atomics and thread-local counters,
+// which never touches the returned memory.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for TrackingAllocator<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller of `alloc` guarantees `layout` is valid; we forward
+        // it unchanged to the wrapped allocator.
         let pointer = unsafe { self.inner.alloc(layout) };
         if !pointer.is_null() {
             record_alloc(layout.size());
@@ -278,6 +298,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for TrackingAllocator<A> {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: same contract as `alloc`; zeroing is done by the inner
+        // allocator.
         let pointer = unsafe { self.inner.alloc_zeroed(layout) };
         if !pointer.is_null() {
             record_alloc(layout.size());
@@ -286,11 +308,15 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for TrackingAllocator<A> {
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: the caller guarantees `pointer` came from this allocator with
+        // `layout`; forwarding preserves that contract.
         unsafe { self.inner.dealloc(pointer, layout) };
         record_dealloc(layout.size());
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller guarantees `pointer`/`layout` are live and
+        // `new_size > 0`; forwarding preserves that contract.
         let new_pointer = unsafe { self.inner.realloc(pointer, layout, new_size) };
         if !new_pointer.is_null() {
             record_realloc(layout.size(), new_size);

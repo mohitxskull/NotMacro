@@ -46,33 +46,58 @@ impl ShelfPacker {
         }
     }
 
+    /// Reserve a `w` x `h` slot and return its top-left corner.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `w` is wider than the atlas. Silently clipping the image (the
+    /// old behaviour) loses content without any signal, so this is a loud
+    /// contract violation instead.
     pub(super) fn push(&mut self, w: u32, h: u32) -> (u32, u32) {
-        if self.x + w > self.width {
+        assert!(
+            w <= self.width,
+            "atlas image is {w}px wide but the atlas is only {}px wide; \
+             create the AtlasBuilder with a larger width",
+            self.width
+        );
+        if self.x.checked_add(w).is_none_or(|end| end > self.width) {
             self.x = 0;
-            self.y += self.row_height;
+            self.y = self.y.saturating_add(self.row_height);
             self.row_height = 0;
         }
         let pos = (self.x, self.y);
+        // Safe: after a wrap `x == 0` and `w <= width`; otherwise the check
+        // above proved `x + w <= width`, so neither can exceed `u32::MAX`.
         self.x += w;
-        if h > self.row_height {
-            self.row_height = h;
-        }
+        self.row_height = self.row_height.max(h);
         pos
     }
 
     pub(super) fn height(&self) -> u32 {
-        self.y + self.row_height
+        self.y.saturating_add(self.row_height)
     }
 }
 
 /// Incrementally collects in-memory images and packs them into one atlas.
 ///
-/// ```ignore
+/// ```no_run
+/// # use notmacro_engine::prelude::*;
+/// # #[allow(dead_code)]
+/// # fn build(
+/// #     gl: &glow::Context,
+/// #     resources: &mut Resources,
+/// #     tile_image: RgbaImage,
+/// #     icon_image: RgbaImage,
+/// # ) -> Result<(), EngineError> {
 /// let mut builder = AtlasBuilder::new(256);
-/// let tile = builder.add(generate_tile());
-/// let icon = builder.add(generate_icon());
-/// let atlas = builder.finish(&gl, &mut resources, FilterMode::Nearest)?;
+/// let tile = builder.add(tile_image);
+/// let icon = builder.add(icon_image);
+/// let atlas = builder.finish(gl, resources, FilterMode::Nearest)?;
 /// // later: DrawCommand::Sprite { uv: atlas.uv(tile).as_array(), ... }
+/// # let _ = (tile, icon, atlas);
+/// # Ok(())
+/// # }
+/// # fn main() {}
 /// ```
 pub struct AtlasBuilder {
     width: u32,
@@ -181,5 +206,31 @@ impl Atlas {
     /// Whether the atlas holds no images.
     pub fn is_empty(&self) -> bool {
         self.uv_rects.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShelfPacker;
+
+    #[test]
+    #[should_panic(expected = "atlas image is 9px wide")]
+    fn oversized_image_is_rejected_instead_of_clipped() {
+        ShelfPacker::new(8).push(9, 1);
+    }
+
+    #[test]
+    fn shelves_wrap_and_height_saturates() {
+        let mut packer = ShelfPacker::new(8);
+        assert_eq!(packer.push(8, 4), (0, 0));
+        assert_eq!(packer.push(8, 2), (0, 4));
+        assert_eq!(packer.height(), 6);
+    }
+
+    #[test]
+    fn full_width_image_does_not_wrap_onto_itself() {
+        let mut packer = ShelfPacker::new(4);
+        assert_eq!(packer.push(4, 1), (0, 0));
+        assert_eq!(packer.push(4, 1), (0, 1));
     }
 }

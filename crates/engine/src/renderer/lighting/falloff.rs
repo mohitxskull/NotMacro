@@ -3,10 +3,14 @@
 //! The functions here match the GPU light and apply shaders, so light levels
 //! can be queried and tested without a GL context.
 
-/// Upper bound applied to every accumulated light channel.
+/// Upper bound applied to every accumulated light channel by the CPU mirror.
 ///
-/// The light map is an 8-bit target, so values above one already brighten the
-/// scene; clamping keeps extreme stacks of lights finite and predictable.
+/// The GPU light target is a 16-bit float texture (`RenderTargetFormat::Rgba16F`),
+/// so additive accumulation keeps values above `1.0` and `MAX_LIGHT > 1`
+/// actually brightens the scene instead of saturating at white. (Drivers
+/// without half-float colour buffers fall back to RGBA8, where accumulation
+/// still saturates.) These functions mirror that HDR behaviour and clamp to
+/// keep extreme stacks of lights finite and predictable.
 pub const MAX_LIGHT: f32 = 4.0;
 
 /// A radial light in world space.

@@ -11,8 +11,10 @@ pub use instance::DrawCommand;
 
 pub(super) use instance::{
     configure_instance_attributes, set_instance_pointers, Instance, FLOATS_PER_INSTANCE,
-    QUAD_VERTICES,
+    INSTANCE_BYTES, QUAD_VERTICES,
 };
+#[cfg(feature = "bench")]
+pub use sort::bench_rebuild;
 pub(super) use sort::Batcher;
 
 use instance::pack;
@@ -154,14 +156,16 @@ impl Renderer {
 
         self.batcher.rebuild(&self.instances);
 
-        // Pack instances in draw order into the reused CPU buffer.
-        self.packed.clear();
-        for &index in self.batcher.order() {
-            let data = self.instances[index as usize].data;
-            self.packed.extend_from_slice(&data);
-        }
+        // Pack instances in draw order directly into the reused upload buffer.
+        // One `extend` per instance (instead of one per float) keeps the
+        // capacity check out of the inner loop, and there is no intermediate
+        // `Vec<f32>` copy of the whole frame.
         self.packed_bytes.clear();
-        extend_f32_bytes(&mut self.packed_bytes, &self.packed);
+        self.packed_bytes
+            .reserve(self.instances.len() * INSTANCE_BYTES);
+        for &index in self.batcher.order() {
+            extend_instance_bytes(&mut self.packed_bytes, &self.instances[index as usize].data);
+        }
 
         let gl_program = match resources.get_program(self.program) {
             Some(p) => p,
@@ -193,15 +197,22 @@ impl Renderer {
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_vbo));
 
-            if self.packed.len() > self.instance_capacity * FLOATS_PER_INSTANCE {
-                self.instance_capacity = self.packed.len().div_ceil(FLOATS_PER_INSTANCE);
-                gl.buffer_data_size(
-                    glow::ARRAY_BUFFER,
-                    (self.instance_capacity * FLOATS_PER_INSTANCE * std::mem::size_of::<f32>())
-                        as i32,
-                    glow::DYNAMIC_DRAW,
-                );
+            let needed_bytes = self.packed_bytes.len();
+            if needed_bytes > self.instance_capacity * INSTANCE_BYTES {
+                let needed = needed_bytes.div_ceil(INSTANCE_BYTES);
+                // Hysteresis: grow to at least double so a slowly rising
+                // instance count does not reallocate every frame.
+                self.instance_capacity = needed.max(self.instance_capacity * 2);
             }
+            // Orphan the previous storage every frame: the driver hands back a
+            // fresh block instead of waiting for the GPU to finish reading the
+            // one uploaded last frame, avoiding a stall in `buffer_sub_data`.
+            // The size only changes when the capacity grew above.
+            gl.buffer_data_size(
+                glow::ARRAY_BUFFER,
+                (self.instance_capacity * INSTANCE_BYTES) as i32,
+                glow::DYNAMIC_DRAW,
+            );
             gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, &self.packed_bytes);
 
             // Re-point the instance attributes at each batch's slice of the
@@ -264,6 +275,16 @@ impl Renderer {
     }
 }
 
+impl Batcher {
+    /// Drop the produced order and batches while keeping their capacity.
+    ///
+    /// Re-exposes [`Batcher::rebuild`]'s companion `clear` to the rest of the
+    /// renderer module (the method itself is private to `batch`).
+    pub(super) fn discard(&mut self) {
+        self.clear();
+    }
+}
+
 /// Appends the native-endian byte representation of `slice` to `out`.
 ///
 /// Safe replacement for the old pointer-cast helper: `f32::to_ne_bytes`
@@ -273,4 +294,18 @@ pub(super) fn extend_f32_bytes(out: &mut Vec<u8>, slice: &[f32]) {
     for value in slice {
         out.extend_from_slice(&value.to_ne_bytes());
     }
+}
+
+/// Appends one packed instance to `out` with a single capacity check.
+///
+/// The floats are still converted one at a time (`f32::to_ne_bytes` is the
+/// safe, bit-exact equivalent of the old pointer cast), but they are staged in
+/// a fixed-size stack buffer so the `Vec` only grows once per instance instead
+/// of once per float.
+fn extend_instance_bytes(out: &mut Vec<u8>, data: &[f32; FLOATS_PER_INSTANCE]) {
+    let mut bytes = [0u8; INSTANCE_BYTES];
+    for (chunk, value) in bytes.chunks_exact_mut(std::mem::size_of::<f32>()).zip(data) {
+        chunk.copy_from_slice(&value.to_ne_bytes());
+    }
+    out.extend_from_slice(&bytes);
 }

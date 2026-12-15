@@ -1,3 +1,5 @@
-# Lint tuning only. The MSRV mirrors `rust-version` in the workspace manifest.
-msrv = "1.87"
+# Lint tuning only. The MSRV mirrors `rust-version` in the workspace manifest and
+# is verified by the `msrv` CI job (clippy's `msrv` only suppresses suggestions
+# that need a newer API; it cannot detect use of one).
+msrv = "1.89"
 too-many-lines-threshold = 400

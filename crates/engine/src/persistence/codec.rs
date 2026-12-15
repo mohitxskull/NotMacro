@@ -10,11 +10,74 @@
 
 use super::PersistenceError;
 
-/// Current version of every on-disk format in this module.
+/// Lookup table for the IEEE CRC-32, generated at compile time.
+const CRC32_TABLE: [u32; 256] = crc32_table();
+
+/// Builds the CRC-32 lookup table (reflected polynomial `0xEDB8_8320`).
+const fn crc32_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut crc = index as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 != 0 {
+                0xEDB8_8320 ^ (crc >> 1)
+            } else {
+                crc >> 1
+            };
+            bit += 1;
+        }
+        table[index] = crc;
+        index += 1;
+    }
+    table
+}
+
+/// Computes the CRC-32 (IEEE 802.3) checksum of `bytes`.
 ///
-/// Decoders reject anything else with [`PersistenceError::UnsupportedVersion`],
-/// so a future format can be introduced without silently misreading old files.
-pub(crate) const FORMAT_VERSION: u16 = 1;
+/// Every persistence container stores this checksum over its own bytes as the
+/// last four bytes of the file, so a save or replay corrupted in storage is
+/// rejected before any of its fields are decoded.
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc = CRC32_TABLE[((crc ^ byte as u32) & 0xff) as usize] ^ (crc >> 8);
+    }
+    !crc
+}
+
+/// Appends the checksum of everything written so far to `out`.
+pub(crate) fn append_checksum(out: &mut Vec<u8>) {
+    let checksum = crc32(out);
+    out.extend_from_slice(&checksum.to_le_bytes());
+}
+
+/// Splits the trailing checksum off a container without verifying it.
+///
+/// Callers check their magic first (so a wrong-format file reports
+/// [`PersistenceError::BadMagic`]) and then call [`verify_checksum`].
+pub(crate) fn split_tail(bytes: &[u8]) -> Result<(&[u8], u32), PersistenceError> {
+    let split = bytes
+        .len()
+        .checked_sub(4)
+        .ok_or(PersistenceError::Truncated)?;
+    let (body, tail) = bytes.split_at(split);
+    let stored = u32::from_le_bytes(tail.try_into().map_err(|_| PersistenceError::Truncated)?);
+    Ok((body, stored))
+}
+
+/// Verifies a checksum previously read with [`split_tail`].
+pub(crate) fn verify_checksum(body: &[u8], stored: u32) -> Result<(), PersistenceError> {
+    let computed = crc32(body);
+    if computed != stored {
+        return Err(PersistenceError::ChecksumMismatch {
+            expected: computed,
+            found: stored,
+        });
+    }
+    Ok(())
+}
 
 /// Appends little-endian scalars and length-prefixed sections to a buffer.
 pub struct ByteWriter<'a> {

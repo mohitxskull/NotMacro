@@ -132,6 +132,29 @@ fn continuous_emission_carries_the_remainder() {
 }
 
 #[test]
+fn live_count_tracks_recycling_and_expiry() {
+    let mut particles = Particles::new(3, 13);
+    particles.spawn_burst(&emitter(), 0.0, 0.0, 2);
+    assert_eq!(particles.len(), 2);
+    // Overwriting a live slot must not increase the count past capacity.
+    particles.spawn_burst(&emitter(), 0.0, 0.0, 4);
+    assert_eq!(particles.len(), 3);
+
+    // A zero-lifetime spawn is dead immediately and must not be counted.
+    let instant = Emitter {
+        life: Range::point(0.0),
+        ..emitter()
+    };
+    let mut always_dead = Particles::new(2, 17);
+    always_dead.spawn_burst(&instant, 0.0, 0.0, 2);
+    assert!(always_dead.is_empty());
+
+    particles.clear();
+    assert_eq!(particles.len(), 0);
+    assert!(particles.is_empty());
+}
+
+#[test]
 fn age_and_colour_interpolate() {
     let mut particles = Particles::new(1, 11);
     let emitter = Emitter {

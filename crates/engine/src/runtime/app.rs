@@ -1,20 +1,23 @@
-//! The event-loop driver: redraws, frame callbacks and teardown.
+//! The event-loop driver: redraws, frame callbacks, events and teardown.
 
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::time::Instant;
 
 use glow::HasContext;
 use glutin::prelude::*;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton as WinitMouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 
-use super::Engine;
+use super::{Engine, EngineEvent, EngineHandler, FrameContext, MouseButton};
 use crate::error::EngineError;
 
 impl Engine {
-    /// Owns the winit event loop and invokes `f(&mut engine)` once per frame
-    /// (after clearing, before swapping buffers).
+    /// Runs the event loop, invoking `f` once per frame.
+    ///
+    /// This is the historical closure API; [`Engine::run_handler`] is the
+    /// composable one.
     pub fn run<F: FnMut(&mut Engine)>(self, mut f: F) -> Result<(), EngineError> {
         self.run_with(|_engine| (), move |engine, _state| f(engine))
     }
@@ -22,10 +25,9 @@ impl Engine {
     /// Like [`Engine::run`], but runs `setup` exactly once on the first frame
     /// and passes the value it returns to every `frame` call.
     ///
-    /// The setup closure runs inside `RedrawRequested`, after the GL context has
-    /// been made current, so it is the correct place to create GPU resources
-    /// (renderer, procedural atlas, ...). `frame` is called every frame with the
-    /// same state value.
+    /// The setup closure runs inside `RedrawRequested`, after the GL context
+    /// has been made current, so it is the correct place to create GPU
+    /// resources (renderer, procedural atlas, ...).
     pub fn run_with<S, G, F>(self, setup: G, frame: F) -> Result<(), EngineError>
     where
         G: FnOnce(&mut Engine) -> S,
@@ -37,12 +39,10 @@ impl Engine {
     /// Like [`Engine::run_with`], but also runs `teardown` after the event loop
     /// stops, while the GL context can still be made current.
     ///
-    /// This is where GPU resources owned by the setup state should be released
-    /// (renderer, post-process, [`crate::resources::Resources`]). Because the
-    /// teardown closure receives the state by value, the audio stream and any
-    /// other CPU-side resources are dropped normally afterwards.
+    /// The frame callback receives no timing; use
+    /// [`Engine::run_with_frame_teardown`] when delta time is needed.
     pub fn run_with_teardown<S, G, F, T>(
-        mut self,
+        self,
         setup: G,
         frame: F,
         teardown: T,
@@ -52,53 +52,98 @@ impl Engine {
         F: FnMut(&mut Engine, &mut S),
         T: FnOnce(&mut Engine, S),
     {
-        let event_loop = self
-            .event_loop
-            .take()
-            .ok_or_else(|| EngineError::message("the event loop has already been consumed"))?;
-        let mut app = App {
-            engine: self,
+        self.run_handler(ClosureHandler {
             setup: Some(setup),
             state: None,
             frame,
             teardown: Some(teardown),
-            next_frame: Instant::now(),
+        })
+    }
+
+    /// Like [`Engine::run_with`], but the frame callback also receives the
+    /// [`FrameContext`] (delta time, elapsed time, frame index).
+    pub fn run_with_frame<S, G, F>(self, setup: G, frame: F) -> Result<(), EngineError>
+    where
+        G: FnOnce(&mut Engine) -> S,
+        F: FnMut(&mut Engine, &mut S, &FrameContext),
+    {
+        self.run_with_frame_teardown(setup, frame, |_engine, _state| ())
+    }
+
+    /// The full closure API: setup, timed frames and teardown.
+    pub fn run_with_frame_teardown<S, G, F, T>(
+        self,
+        setup: G,
+        frame: F,
+        teardown: T,
+    ) -> Result<(), EngineError>
+    where
+        G: FnOnce(&mut Engine) -> S,
+        F: FnMut(&mut Engine, &mut S, &FrameContext),
+        T: FnOnce(&mut Engine, S),
+    {
+        self.run_handler(FrameClosureHandler {
+            setup: Some(setup),
+            state: None,
+            frame,
+            teardown: Some(teardown),
+        })
+    }
+
+    /// Runs the event loop driven by a composable [`EngineHandler`].
+    ///
+    /// The handler owns its state: the runtime calls `setup` once, `frame` per
+    /// redraw, `event` for every modeled platform event, and `teardown` once
+    /// after the loop stops (while the GL context is still current).
+    pub fn run_handler<H: EngineHandler>(mut self, handler: H) -> Result<(), EngineError> {
+        let event_loop = self
+            .event_loop
+            .take()
+            .ok_or_else(|| EngineError::message("the event loop has already been consumed"))?;
+        let now = Instant::now();
+        let mut app = App {
+            engine: self,
+            handler,
+            setup_done: false,
+            frame_index: 0,
+            started: now,
+            last_frame: now,
+            next_frame: now,
         };
-        let result = event_loop.run_app(&mut app);
+        let result = catch_unwind(AssertUnwindSafe({
+            let app = &mut app;
+            move || event_loop.run_app(app)
+        }));
 
         // The context may no longer be current after the last event, but the
         // surface still exists. Make it current once more so teardown can issue
-        // GL deletions deterministically, even if the loop returned an error.
+        // GL deletions deterministically, even if the loop returned an error
+        // or the handler panicked.
         let _ = app.engine.gl_context.make_current(&app.engine.surface);
-        if let (Some(state), Some(teardown)) = (app.state.take(), app.teardown.take()) {
-            teardown(&mut app.engine, state);
+        if app.setup_done {
+            app.handler.teardown(&mut app.engine);
         }
-        result?;
+        match result {
+            Ok(result) => result?,
+            Err(payload) => resume_unwind(payload),
+        }
         Ok(())
     }
 }
 
-/// Event-loop driver for [`Engine::run_with`].
-///
-/// `setup` is held until the first `RedrawRequested` (where the GL context is
-/// guaranteed current) and `state` stores the value it produced afterwards.
-struct App<S, G: FnOnce(&mut Engine) -> S, F: FnMut(&mut Engine, &mut S), T: FnOnce(&mut Engine, S)>
-{
+/// Event-loop driver for [`Engine::run_handler`].
+struct App<H: EngineHandler> {
     engine: Engine,
-    setup: Option<G>,
-    state: Option<S>,
-    frame: F,
-    teardown: Option<T>,
+    handler: H,
+    setup_done: bool,
+    frame_index: u64,
+    started: Instant,
+    last_frame: Instant,
     /// Earliest time the next frame may start while the loop is paced.
     next_frame: Instant,
 }
 
-impl<S, G, F, T> ApplicationHandler for App<S, G, F, T>
-where
-    G: FnOnce(&mut Engine) -> S,
-    F: FnMut(&mut Engine, &mut S),
-    T: FnOnce(&mut Engine, S),
-{
+impl<H: EngineHandler> ApplicationHandler for App<H> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.next_frame = Instant::now() + self.engine.frame_interval;
         if self.engine.uncapped {
@@ -115,12 +160,20 @@ where
         _window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        let mut dispatched: Option<EngineEvent> = None;
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                event_loop.exit();
+                dispatched = Some(EngineEvent::CloseRequested);
+            }
 
             WindowEvent::Resized(size) => {
                 self.engine.resize_surface(size.width, size.height);
-                self.engine.context.window().request_redraw();
+                self.engine.window().request_redraw();
+                dispatched = Some(EngineEvent::Resized {
+                    width: size.width,
+                    height: size.height,
+                });
             }
 
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -130,12 +183,13 @@ where
                 // it exactly like `Resized`.
                 let old_scale = self.engine.scale_factor;
                 self.engine.scale_factor = scale_factor;
-                let size = self.engine.context.window().inner_size();
+                let size = self.engine.window().inner_size();
                 let new_size = size
                     .to_logical::<f64>(old_scale)
                     .to_physical::<u32>(scale_factor);
                 self.engine.resize_surface(new_size.width, new_size.height);
-                self.engine.context.window().request_redraw();
+                self.engine.window().request_redraw();
+                dispatched = Some(EngineEvent::ScaleFactorChanged { scale_factor });
             }
 
             WindowEvent::Focused(focused) => {
@@ -146,7 +200,8 @@ where
                     // so keys/buttons cannot get stuck.
                     input.clear_held();
                 }
-                self.engine.context.window().request_redraw();
+                self.engine.window().request_redraw();
+                dispatched = Some(EngineEvent::Focused(focused));
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
@@ -158,25 +213,40 @@ where
                     } else {
                         input.keys.remove(&code);
                     }
+                    dispatched = Some(EngineEvent::KeyboardInput { key: code, pressed });
                     // Escape is intentionally not handled here: the game owns it
-                    // (pause / menu navigation). The window close button and the
-                    // UI's Quit remain the ways to exit.
+                    // (pause / menu navigation).
                 }
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                self.engine.context.input_mut().mouse_x = position.x as f32;
-                self.engine.context.input_mut().mouse_y = position.y as f32;
+                let input = self.engine.context.input_mut();
+                input.mouse_x = position.x as f32;
+                input.mouse_y = position.y as f32;
+                dispatched = Some(EngineEvent::CursorMoved {
+                    x: position.x as f32,
+                    y: position.y as f32,
+                });
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 let input = self.engine.context.input_mut();
-                match button {
-                    MouseButton::Left => input.mouse_left = pressed,
-                    MouseButton::Right => input.mouse_right = pressed,
-                    _ => {}
-                }
+                let mapped = match button {
+                    WinitMouseButton::Left => {
+                        input.mouse_left = pressed;
+                        MouseButton::Left
+                    }
+                    WinitMouseButton::Right => {
+                        input.mouse_right = pressed;
+                        MouseButton::Right
+                    }
+                    _ => MouseButton::Other,
+                };
+                dispatched = Some(EngineEvent::MouseInput {
+                    button: mapped,
+                    pressed,
+                });
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
@@ -185,35 +255,44 @@ where
                     winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 100.0,
                 };
                 self.engine.scroll += amount;
+                dispatched = Some(EngineEvent::MouseWheel { delta: amount });
             }
 
             WindowEvent::RedrawRequested => {
-                // Make the GL context current and clear to a fixed color.
+                // Make the GL context current and clear to the configured colour.
                 let _ = self.engine.gl_context.make_current(&self.engine.surface);
                 {
-                    let gl = self.engine.context.gl();
+                    let [r, g, b, a] = self.engine.clear_color;
+                    let gl = self.engine.gl();
                     unsafe {
-                        gl.clear_color(0.08, 0.09, 0.12, 1.0);
+                        gl.clear_color(r, g, b, a);
                         gl.clear(glow::COLOR_BUFFER_BIT);
                     }
                 }
 
-                // Run the one-time setup on the first frame (the GL context is
-                // current here), then hand its state to the frame callback.
-                if self.state.is_none() {
-                    if let Some(setup) = self.setup.take() {
-                        let state = setup(&mut self.engine);
-                        self.state = Some(state);
-                    }
+                // One-time setup on the first frame, where the GL context is
+                // current. Its state is owned by the handler.
+                if !self.setup_done {
+                    self.handler.setup(&mut self.engine);
+                    self.setup_done = true;
+                    self.last_frame = Instant::now();
                 }
-                if let Some(state) = self.state.as_mut() {
-                    (self.frame)(&mut self.engine, state);
-                }
+
+                let now = Instant::now();
+                let frame = FrameContext {
+                    delta: now.saturating_duration_since(self.last_frame),
+                    elapsed: now.saturating_duration_since(self.started),
+                    frame_index: self.frame_index,
+                };
+                self.last_frame = now;
+                self.frame_index = self.frame_index.wrapping_add(1);
+
+                self.handler.frame(&mut self.engine, &frame);
 
                 let _ = self.engine.surface.swap_buffers(&self.engine.gl_context);
 
-                // App code asked to quit: stop the loop so `run_with_teardown`
-                // can release GPU resources while the context is still alive.
+                // App code asked to quit: stop the loop so teardown can release
+                // GPU resources while the context is still alive.
                 if self.engine.exit_requested {
                     event_loop.exit();
                 }
@@ -221,12 +300,16 @@ where
 
             _ => {}
         }
+
+        if let Some(event) = dispatched {
+            self.handler.event(&mut self.engine, &event);
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.engine.uncapped {
             event_loop.set_control_flow(ControlFlow::Poll);
-            self.engine.context.window().request_redraw();
+            self.engine.window().request_redraw();
             return;
         }
 
@@ -236,8 +319,75 @@ where
         let now = Instant::now();
         if now >= self.next_frame {
             self.next_frame = now + self.engine.frame_interval;
-            self.engine.context.window().request_redraw();
+            self.engine.window().request_redraw();
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
+
+/// Adapter that keeps the historical closure API working on top of
+/// [`EngineHandler`].
+struct ClosureHandler<S, G, F, T> {
+    setup: Option<G>,
+    state: Option<S>,
+    frame: F,
+    teardown: Option<T>,
+}
+
+impl<S, G, F, T> EngineHandler for ClosureHandler<S, G, F, T>
+where
+    G: FnOnce(&mut Engine) -> S,
+    F: FnMut(&mut Engine, &mut S),
+    T: FnOnce(&mut Engine, S),
+{
+    fn setup(&mut self, engine: &mut Engine) {
+        if let Some(setup) = self.setup.take() {
+            self.state = Some(setup(engine));
+        }
+    }
+
+    fn frame(&mut self, engine: &mut Engine, _frame: &FrameContext) {
+        if let Some(state) = self.state.as_mut() {
+            (self.frame)(engine, state);
+        }
+    }
+
+    fn teardown(&mut self, engine: &mut Engine) {
+        if let (Some(state), Some(teardown)) = (self.state.take(), self.teardown.take()) {
+            teardown(engine, state);
+        }
+    }
+}
+
+/// Adapter for the timed closure API.
+struct FrameClosureHandler<S, G, F, T> {
+    setup: Option<G>,
+    state: Option<S>,
+    frame: F,
+    teardown: Option<T>,
+}
+
+impl<S, G, F, T> EngineHandler for FrameClosureHandler<S, G, F, T>
+where
+    G: FnOnce(&mut Engine) -> S,
+    F: FnMut(&mut Engine, &mut S, &FrameContext),
+    T: FnOnce(&mut Engine, S),
+{
+    fn setup(&mut self, engine: &mut Engine) {
+        if let Some(setup) = self.setup.take() {
+            self.state = Some(setup(engine));
+        }
+    }
+
+    fn frame(&mut self, engine: &mut Engine, frame: &FrameContext) {
+        if let Some(state) = self.state.as_mut() {
+            (self.frame)(engine, state, frame);
+        }
+    }
+
+    fn teardown(&mut self, engine: &mut Engine) {
+        if let (Some(state), Some(teardown)) = (self.state.take(), self.teardown.take()) {
+            teardown(engine, state);
+        }
     }
 }

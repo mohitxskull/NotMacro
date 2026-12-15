@@ -103,6 +103,16 @@ impl Game {
         &mut self.sim
     }
 
+    /// Presentation interpolation fraction between fixed ticks, in `[0, 1]`.
+    ///
+    /// See `Simulation::interpolation_alpha`: it is derived from wall-clock
+    /// time and is for rendering only. Passing it to the interpolated view
+    /// iterators smooths motion on high-refresh displays without changing a
+    /// single simulation value.
+    pub fn interpolation_alpha(&self) -> f32 {
+        self.sim.interpolation_alpha()
+    }
+
     /// The entity world (read-only).
     pub fn ecs(&self) -> &Ecs {
         &self.ecs

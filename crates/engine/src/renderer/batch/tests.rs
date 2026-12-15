@@ -1,7 +1,7 @@
 use super::{extend_f32_bytes, Batcher, Instance};
 
 fn instance(layer: i32, texture_key: u64) -> Instance {
-    Instance::for_test(layer, texture_key)
+    Instance::synthetic(layer, texture_key)
 }
 
 fn batch_summary(batcher: &Batcher) -> Vec<(i32, usize, usize)> {
@@ -20,10 +20,12 @@ fn f32_bytes_are_native_endian_and_round_trip() {
 
     // Same 4-byte-per-value layout the GPU upload expects.
     assert_eq!(bytes.len(), values.len() * std::mem::size_of::<f32>());
-    let (chunks, rest) = bytes.as_chunks::<4>();
-    assert!(rest.is_empty());
-    for (chunk, value) in chunks.iter().zip(values) {
-        let word = u32::from_ne_bytes(*chunk);
+    // MSRV is 1.89: `as_chunks` is available, but `chunks_exact` keeps the
+    // 4-byte split explicit.
+    let chunks = bytes.chunks_exact(4);
+    assert!(chunks.remainder().is_empty());
+    for (chunk, value) in chunks.zip(values) {
+        let word = u32::from_ne_bytes(chunk.try_into().expect("chunks_exact yields 4 bytes"));
         assert_eq!(f32::from_bits(word).to_bits(), value.to_bits());
     }
 }
@@ -68,6 +70,17 @@ fn bucket_sort_is_stable_for_equal_keys() {
         batch_summary(&batcher),
         vec![(5, 0, 2), (5, 2, 1), (5, 3, 2)]
     );
+}
+
+#[test]
+fn layers_are_the_only_cross_texture_order_key() {
+    // Same layer, two textures submitted in "wrong" order: the texture sort,
+    // not submission order, decides the draw order. This pins the documented
+    // contract that overlapping content must use distinct layers.
+    let instances = [instance(0, 9), instance(0, 2)];
+    let mut batcher = Batcher::default();
+    batcher.rebuild(&instances);
+    assert_eq!(batcher.order(), &[1, 0]);
 }
 
 #[test]

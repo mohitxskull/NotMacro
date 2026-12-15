@@ -8,6 +8,7 @@ use crate::test_support::mutate_bytes;
 fn rejects_bad_magic() {
     let mut bytes = sample().to_bytes().expect("encode");
     bytes[0] = b'X';
+    resign(&mut bytes);
     assert!(matches!(
         SectionedSave::from_bytes(&bytes),
         Err(PersistenceError::BadMagic { .. })
@@ -18,6 +19,7 @@ fn rejects_bad_magic() {
 fn rejects_bad_version() {
     let mut bytes = sample().to_bytes().expect("encode");
     bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
+    resign(&mut bytes);
     assert_eq!(
         SectionedSave::from_bytes(&bytes),
         Err(PersistenceError::UnsupportedVersion(99))
@@ -29,6 +31,7 @@ fn rejects_bad_schema() {
     let mut bytes = sample().to_bytes().expect("encode");
     // magic(4) + version(2) + seed(8) + tick(8) = 22 -> schema id, then version.
     bytes[26..28].copy_from_slice(&99u16.to_le_bytes());
+    resign(&mut bytes);
     assert_eq!(
         SectionedSave::from_bytes(&bytes),
         Err(PersistenceError::UnsupportedSchema { id: 1, version: 99 })
@@ -36,6 +39,7 @@ fn rejects_bad_schema() {
 
     let mut bytes = sample().to_bytes().expect("encode");
     bytes[22..26].copy_from_slice(&1234u32.to_le_bytes());
+    resign(&mut bytes);
     assert_eq!(
         SectionedSave::from_bytes(&bytes),
         Err(PersistenceError::UnsupportedSchema {
@@ -43,6 +47,26 @@ fn rejects_bad_schema() {
             version: 1
         })
     );
+}
+
+#[test]
+fn rejects_a_corrupt_checksum_before_decoding() {
+    // Flip a byte in the header without re-signing: the checksum catches it
+    // before the (now meaningless) version or schema fields are interpreted.
+    let mut bytes = sample().to_bytes().expect("encode");
+    bytes[26] ^= 0xff;
+    assert!(matches!(
+        SectionedSave::from_bytes(&bytes),
+        Err(PersistenceError::ChecksumMismatch { .. })
+    ));
+
+    // A flipped section payload byte is caught too.
+    let mut bytes = sample().to_bytes().expect("encode");
+    bytes[40] ^= 0x01;
+    assert!(matches!(
+        SectionedSave::from_bytes(&bytes),
+        Err(PersistenceError::ChecksumMismatch { .. })
+    ));
 }
 
 #[test]
@@ -58,8 +82,7 @@ fn rejects_truncated_bytes() {
 
 #[test]
 fn rejects_trailing_bytes() {
-    let mut bytes = sample().to_bytes().expect("encode");
-    bytes.push(0);
+    let bytes = with_trailing(&sample().to_bytes().expect("encode"), &[0]);
     assert_eq!(
         SectionedSave::from_bytes(&bytes),
         Err(PersistenceError::TrailingBytes)

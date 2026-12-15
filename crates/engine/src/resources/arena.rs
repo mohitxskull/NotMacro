@@ -1,11 +1,21 @@
 //! The GPU resource arena and deferred deletion.
 
+use std::marker::PhantomData;
+#[cfg(feature = "render")]
+use std::sync::atomic::AtomicU8;
+#[cfg(feature = "render")]
+use std::sync::Arc;
+
 use glow::HasContext;
 use slotmap::SlotMap;
 
 use crate::error::EngineError;
 
 use super::handles::{RenderTarget, Shader, Texture2D};
+#[cfg(feature = "render")]
+use super::texture_arrays::TrackedTextureArray;
+
+mod deletions;
 
 /// Filtering mode for a newly created texture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +35,25 @@ impl FilterMode {
     }
 }
 
+/// Colour format of a render-target attachment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderTargetFormat {
+    /// 8-bit normalized RGBA: the default, enough for LDR passes.
+    Rgba8,
+    /// 16-bit float RGBA: HDR accumulation, so light values above `1.0` survive.
+    Rgba16F,
+}
+
+impl RenderTargetFormat {
+    /// `(internal format, pixel format, pixel type)` for `glTexImage2D`.
+    fn gl(self) -> (i32, u32, u32) {
+        match self {
+            RenderTargetFormat::Rgba8 => (glow::RGBA8 as i32, glow::RGBA, glow::UNSIGNED_BYTE),
+            RenderTargetFormat::Rgba16F => (glow::RGBA16F as i32, glow::RGBA, glow::FLOAT),
+        }
+    }
+}
+
 /// A framebuffer plus the colour texture it renders into.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RenderTargetObject {
@@ -36,9 +65,8 @@ pub(crate) struct RenderTargetObject {
 
 /// Proof that a GPU owner released the handles it was responsible for.
 ///
-/// The type is `#[must_use]`, so forgetting to bind the value returned by a
-/// destruction path is a warning rather than a silent leak. Keep the token in
-/// scope until the GL context is gone.
+/// `#[must_use]`, so ignoring the token is a warning rather than a silent
+/// leak. Keep it in scope until the GL context is gone.
 #[must_use = "bind the teardown token so GPU destruction cannot be silently skipped"]
 #[derive(Debug)]
 pub struct Teardown(());
@@ -51,6 +79,12 @@ impl Teardown {
 }
 
 /// Owns all GPU resources. Create one per window and keep it on the GL thread.
+///
+/// The hidden `PhantomData<*mut ()>` makes it `!Send + !Sync`, so safe code
+/// cannot move it to (or share it with) another thread: every method is
+/// guaranteed to run on the thread that owns the GL context. A bare
+/// `&glow::Context` does not give that guarantee (`glow::Context` is `Send`).
+#[derive(Default)]
 pub struct Resources {
     textures: SlotMap<Texture2D, glow::Texture>,
     programs: SlotMap<Shader, glow::Program>,
@@ -59,12 +93,12 @@ pub struct Resources {
     pending_textures: Vec<glow::Texture>,
     pending_programs: Vec<glow::Program>,
     pending_framebuffers: Vec<glow::Framebuffer>,
-}
+    /// Texture arrays whose handles may have been dropped, awaiting deletion.
+    #[cfg(feature = "render")]
+    texture_arrays: Vec<TrackedTextureArray>,
 
-impl Default for Resources {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// Pins `Resources` to the GL thread (see the type-level docs).
+    _thread_bound: PhantomData<*mut ()>,
 }
 
 impl Resources {
@@ -77,17 +111,17 @@ impl Resources {
             pending_textures: Vec::new(),
             pending_programs: Vec::new(),
             pending_framebuffers: Vec::new(),
+            #[cfg(feature = "render")]
+            texture_arrays: Vec::new(),
+            _thread_bound: PhantomData,
         }
     }
 
     /// Upload a new RGBA8 texture.
     ///
     /// `pixels` must contain exactly `width * height * 4` bytes when `Some`,
-    /// arranged top-to-bottom, left-to-right. Pass `None` to allocate an
-    /// uninitialised texture (useful as a render-target attachment).
-    ///
-    /// All GPU calls are `unsafe` internally but this method is safe to call;
-    /// the GL context must be current on this thread.
+    /// arranged top-to-bottom, left-to-right. Pass `None` for an uninitialised
+    /// texture (a render-target attachment). The GL context must be current.
     pub fn create_texture(
         &mut self,
         gl: &glow::Context,
@@ -95,6 +129,19 @@ impl Resources {
         height: u32,
         pixels: Option<&[u8]>,
         filter: FilterMode,
+    ) -> Result<Texture2D, EngineError> {
+        self.create_texture_format(gl, width, height, pixels, filter, RenderTargetFormat::Rgba8)
+    }
+
+    /// Shared implementation of [`Resources::create_texture`] with a format.
+    fn create_texture_format(
+        &mut self,
+        gl: &glow::Context,
+        width: u32,
+        height: u32,
+        pixels: Option<&[u8]>,
+        filter: FilterMode,
+        format: RenderTargetFormat,
     ) -> Result<Texture2D, EngineError> {
         if width == 0 || height == 0 {
             return Err(EngineError::message("texture dimensions must be non-zero"));
@@ -111,8 +158,19 @@ impl Resources {
                     expected
                 )));
             }
+            if format != RenderTargetFormat::Rgba8 {
+                return Err(EngineError::message(
+                    "only RGBA8 textures accept a byte upload",
+                ));
+            }
         }
+        let (internal, pixel_format, pixel_type) = format.gl();
 
+        // SAFETY: `Resources` is `!Send + !Sync`, so this runs on the thread
+        // that owns the GL context, and engine GPU work is only driven while
+        // that context is current. `pixels` was length-checked above (and is
+        // only used for RGBA8), and the texture created here is owned by the
+        // arena.
         let tex = unsafe {
             let texture = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -120,12 +178,12 @@ impl Resources {
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::RGBA8 as i32,
+                internal,
                 width as i32,
                 height as i32,
                 0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
+                pixel_format,
+                pixel_type,
                 glow::PixelUnpackData::Slice(pixels),
             );
             gl.tex_parameter_i32(
@@ -220,13 +278,35 @@ impl Resources {
         height: u32,
         filter: FilterMode,
     ) -> Result<RenderTarget, EngineError> {
-        let texture = self.create_empty_texture(gl, width, height, filter)?;
+        self.create_render_target_format(gl, width, height, filter, RenderTargetFormat::Rgba8)
+    }
+
+    /// Create an off-screen colour target with `format` and an attached
+    /// framebuffer.
+    ///
+    /// Use [`RenderTargetFormat::Rgba16F`] for HDR accumulation (light values
+    /// above `1.0`); it is only colour-renderable when the driver exposes
+    /// half-float colour buffers, in which case this returns a framebuffer
+    /// error and the caller can fall back to [`RenderTargetFormat::Rgba8`].
+    pub fn create_render_target_format(
+        &mut self,
+        gl: &glow::Context,
+        width: u32,
+        height: u32,
+        filter: FilterMode,
+        format: RenderTargetFormat,
+    ) -> Result<RenderTarget, EngineError> {
+        let texture = self.create_texture_format(gl, width, height, None, filter, format)?;
         let gl_tex = self
             .textures
             .get(texture)
             .copied()
             .ok_or_else(|| EngineError::message("missing texture"))?;
 
+        // SAFETY: `Resources` is `!Send + !Sync`, so this runs on the GL thread
+        // with its context current. `gl_tex` is a live texture owned by the
+        // arena, and the framebuffer is either stored in `targets` or deleted
+        // on the error path below.
         let framebuffer = unsafe {
             let fb = gl.create_framebuffer()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
@@ -261,6 +341,7 @@ impl Resources {
     }
 
     /// Inspect a render target (texture handle, framebuffer, dimensions).
+    #[cfg(feature = "render")]
     pub(crate) fn get_render_target(&self, handle: RenderTarget) -> Option<&RenderTargetObject> {
         self.targets.get(handle)
     }
@@ -279,63 +360,14 @@ impl Resources {
         }
     }
 
-    /// Perform all deferred GPU deletions. Call once per frame on the GL thread.
-    pub fn flush_deletions(&mut self, gl: &glow::Context) {
-        unsafe {
-            for tex in self.pending_textures.drain(..) {
-                gl.delete_texture(tex);
-            }
-            for program in self.pending_programs.drain(..) {
-                gl.delete_program(program);
-            }
-            for fb in self.pending_framebuffers.drain(..) {
-                gl.delete_framebuffer(fb);
-            }
-        }
-    }
-
-    /// Number of live GPU objects still owned by the arena.
+    /// Track a texture array's GL name so it is deleted after its handle drops.
     ///
-    /// Deferred deletions are not counted: they have already left the arena and
-    /// only wait for [`Resources::flush_deletions`].
-    pub fn live_handles(&self) -> usize {
-        self.textures.len() + self.programs.len() + self.targets.len()
-    }
-
-    /// Schedule every live object for deletion and flush it immediately.
-    ///
-    /// This is the teardown counterpart to [`Resources::flush_deletions`]: call
-    /// it while the GL context is still current (for example just before the
-    /// window/context is destroyed) so nothing is left to the driver.
-    ///
-    /// Returns a [`Teardown`] token. It is `#[must_use]`, so the caller has to
-    /// keep the proof of teardown in scope instead of dropping it implicitly.
-    #[must_use = "keep the teardown token until the GL context is gone"]
-    pub fn destroy_all(&mut self, gl: &glow::Context) -> Teardown {
-        let targets: Vec<RenderTarget> = self.targets.keys().collect();
-        for target in targets {
-            self.remove_render_target(target);
-        }
-        let textures: Vec<Texture2D> = self.textures.keys().collect();
-        for texture in textures {
-            self.remove_texture(texture);
-        }
-        let programs: Vec<Shader> = self.programs.keys().collect();
-        for program in programs {
-            self.remove_program(program);
-        }
-        self.flush_deletions(gl);
-        debug_assert_eq!(
-            self.live_handles(),
-            0,
-            "GPU arena still owns handles after destroy_all"
-        );
-        debug_assert!(
-            self.pending_textures.is_empty()
-                && self.pending_programs.is_empty()
-                && self.pending_framebuffers.is_empty(),
-            "deferred GPU deletions were not flushed by destroy_all"
-        );
-        Teardown::released()
+    /// `TextureArray::new` registers here; the next [`Resources::flush_deletions`]
+    /// deletes queued names. This closes the leak where a handle moved into the
+    /// renderer queue was dropped without ever reaching `destroy`.
+    #[cfg(feature = "render")]
+    pub(crate) fn track_texture_array(&mut self, texture: glow::Texture, state: Arc<AtomicU8>) {
+        self.texture_arrays
+            .push(TrackedTextureArray { texture, state });
     }
 }

@@ -1,8 +1,28 @@
 //! Index-addressed parallel map and in-place work helpers.
 
 use std::mem::MaybeUninit;
+use std::sync::OnceLock;
 
 use super::pool::JobPool;
+
+/// Process-wide worker pool shared by the convenience helpers.
+///
+/// Creating a [`JobPool`] spawns one OS thread per worker, so doing it per call
+/// made small maps (the per-tick state checksum is one) cost more in thread
+/// creation than in actual work. The pool is created on first use, sized to the
+/// machine's available parallelism, and lives for the rest of the process.
+///
+/// Callers that need a specific worker count or lifetime can still create
+/// their own pool and use [`par_map_in`] / [`par_for_each_in`].
+fn shared_pool() -> &'static JobPool {
+    static POOL: OnceLock<JobPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1);
+        JobPool::new(workers)
+    })
+}
 
 fn map_sequential<T, R, F>(items: &[T], f: &F) -> Vec<R>
 where
@@ -15,11 +35,46 @@ where
         .collect()
 }
 
+/// Drops the `R` values already written into one chunk if its job unwinds.
+///
+/// `par_map_in` initialises slots in place and only converts the whole vector
+/// with `assume_init` after the scope returned successfully. Without this guard
+/// a panic in `f` would leak every value written so far (the `MaybeUninit`
+/// vector is dropped without running their destructors).
+struct InitGuard<'a, R> {
+    slots: &'a mut [MaybeUninit<R>],
+    written: usize,
+}
+
+impl<'a, R> InitGuard<'a, R> {
+    fn new(slots: &'a mut [MaybeUninit<R>]) -> Self {
+        Self { slots, written: 0 }
+    }
+
+    /// Keep the written values: they are owned by the final `assume_init`.
+    fn disarm(&mut self) {
+        self.written = 0;
+    }
+}
+
+impl<R> Drop for InitGuard<'_, R> {
+    fn drop(&mut self) {
+        for index in (0..self.written).rev() {
+            // SAFETY: `written` is incremented exactly once after each
+            // successful `slot.write`, so `0..written` are initialised and are
+            // dropped here exactly once (the outer vector is `MaybeUninit`).
+            unsafe { self.slots[index].assume_init_drop() };
+        }
+    }
+}
+
 /// Maps `f` over `items` in parallel, storing each result at its input index.
 ///
 /// The closure receives the item's index and a shared reference to the item.
-/// A temporary [`JobPool`] with `workers` threads (clamped to the item count)
-/// is created for the call; use [`par_map_in`] to reuse an existing pool.
+/// Work runs on a lazily created, process-wide [`JobPool`] (sized to the
+/// machine's available parallelism); `workers == 1` (or a single-core pool)
+/// takes the sequential path, and any larger value is a hint - the shared pool
+/// decides the actual chunking. Use [`par_map_in`] to run on a pool you own.
 ///
 /// # Determinism
 ///
@@ -39,12 +94,10 @@ where
     if items.is_empty() {
         return Vec::new();
     }
-    let workers = workers.max(1).min(items.len());
-    if workers == 1 {
+    if workers <= 1 {
         return map_sequential(items, &f);
     }
-    let pool = JobPool::new(workers);
-    par_map_in(&pool, items, f)
+    par_map_in(shared_pool(), items, f)
 }
 
 /// Like [`par_map_deterministic`], but reuses `pool` instead of spawning one.
@@ -82,19 +135,25 @@ where
         {
             let base = chunk_index * chunk_size;
             scope.spawn(move || {
-                for (offset, (item, slot)) in
-                    chunk_items.iter().zip(chunk_out.iter_mut()).enumerate()
-                {
-                    slot.write(f_ref(base + offset, item));
+                let mut guard = InitGuard::new(chunk_out);
+                // `chunk_items` and `chunk_out` come from `chunks`/`chunks_mut`
+                // over the same length, so they have equal length per chunk.
+                for (offset, item) in chunk_items.iter().enumerate() {
+                    let value = f_ref(base + offset, item);
+                    // Write first, then record: if `f` panics, `written` still
+                    // counts only fully initialised slots.
+                    guard.slots[offset].write(value);
+                    guard.written += 1;
                 }
+                guard.disarm();
             });
         }
     });
 
     // SAFETY: the chunks partition `0..items.len()` exactly once, and the scope
     // returned only after every slot was written. If a worker panicked, the
-    // scope propagated that panic instead of reaching this point (already
-    // written values are then leaked by `MaybeUninit`, never dropped twice).
+    // scope propagated that panic instead of reaching this point, and each
+    // chunk's `InitGuard` already dropped the values it had written.
     unsafe { out.into_iter().map(|slot| slot.assume_init()).collect() }
 }
 
@@ -121,15 +180,13 @@ where
     if items.is_empty() {
         return;
     }
-    let workers = workers.max(1).min(items.len());
-    if workers == 1 {
+    if workers <= 1 {
         for (index, item) in items.iter_mut().enumerate() {
             f(index, item);
         }
         return;
     }
-    let pool = JobPool::new(workers);
-    par_for_each_in(&pool, items, f);
+    par_for_each_in(shared_pool(), items, f);
 }
 
 /// Like [`par_for_each_deterministic`], but reuses `pool`.
@@ -161,4 +218,33 @@ where
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_pool_is_created_once() {
+        // Same instance on every call: no per-call thread spawning.
+        assert!(std::ptr::eq(shared_pool(), shared_pool()));
+    }
+
+    #[test]
+    fn repeated_maps_match_the_sequential_result() {
+        let items: Vec<u64> = (0..4096).collect();
+        let expected: Vec<u64> = items
+            .iter()
+            .enumerate()
+            .map(|(index, value)| index as u64 * 31 + value)
+            .collect();
+        // The first call creates the pool; later calls must reuse it and still
+        // produce the exact index-addressed result.
+        for workers in [2, 4, 8] {
+            assert_eq!(
+                par_map_deterministic(&items, workers, |index, value| index as u64 * 31 + value),
+                expected
+            );
+        }
+    }
 }

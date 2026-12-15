@@ -12,23 +12,33 @@
 //! full-recompute fallback.
 //!
 //! Layout:
-//! - `spatial`: the broadphase grid, ring search and query footprint.
 //! - `table`: generation-stamped dense replacements for per-tick maps/sets.
+//!
+//! The broadphase itself now lives in `notmacro_engine::spatial`; this module
+//! only defines the game's entry payload and keeps the index in [`Scratch`].
 
-mod spatial;
 mod table;
 
-use notmacro_engine::prelude::{EntityHandle as Entity, Position};
+use notmacro_engine::prelude::{EntityHandle as Entity, Grid, Position, SpatialIndex};
 
 use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};
 use super::{Order, StableId, Team, UnitKind};
 
-pub(crate) use spatial::{
-    cell_distance_fx_sq, cell_distance_sq, for_each_cell_in_ring, QueryRect, SpatialEntry,
-    SpatialGrid, GRID_CELLS, GRID_W, SPATIAL_CELL,
-};
 pub(crate) use table::{StampedTable, TileStamps};
+
+/// One broadphase entry: an attackable entity and the state targeting needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SpatialEntry {
+    /// Runtime handle of the entity.
+    pub entity: Entity,
+    /// Persistent identity used for deterministic tie-breaks.
+    pub stable: StableId,
+    /// Tile position at rebuild time.
+    pub pos: Position,
+    /// Owner team.
+    pub team: Team,
+}
 
 /// Row captured from the ECS before a movement pass.
 pub(crate) type MoveSnapshot = (Entity, StableId, Position, Order, UnitKind);
@@ -49,9 +59,8 @@ pub(crate) type ProjectileImpact = (Entity, i32, Position);
 /// Grouped by system. See the field docs for what each buffer is for.
 pub(crate) struct Scratch {
     // --- Spatial broadphase (combat target/projectile lookups) -------------
-    /// Dense uniform grid: one bucket per [`SPATIAL_CELL`] x [`SPATIAL_CELL`]
-    /// tile cell, indexed row-major.
-    pub spatial: SpatialGrid,
+    /// Dense uniform grid over the tile map, rebuilt from the ECS each tick.
+    pub spatial: SpatialIndex<SpatialEntry>,
 
     // --- Movement ----------------------------------------------------------
     /// Per-tile occupant (`None` when free) for O(1) collision checks.
@@ -139,7 +148,7 @@ impl Scratch {
     pub(crate) fn new() -> Self {
         let tiles = (MAP_W * MAP_H) as usize;
         Self {
-            spatial: SpatialGrid::new(GRID_CELLS),
+            spatial: SpatialIndex::new(Grid::new(MAP_W, MAP_H, 1)),
 
             occupancy: vec![None; tiles],
             unit_positions: StampedTable::new(),
@@ -176,16 +185,6 @@ impl Scratch {
             despawn: Vec::new(),
         }
     }
-
-    /// Row-major cell index for a tile coordinate, clamped to the grid.
-    pub(crate) fn cell_index(x: i32, y: i32) -> usize {
-        spatial::cell_index(x, y)
-    }
-
-    /// Cell coordinates for a tile coordinate, clamped to the grid.
-    pub(crate) fn cell_coords(x: i32, y: i32) -> (i32, i32) {
-        spatial::cell_coords(x, y)
-    }
 }
 
 #[cfg(test)]
@@ -193,18 +192,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grid_covers_the_map_without_gaps() {
-        assert_eq!(GRID_W * SPATIAL_CELL, MAP_W);
-        assert_eq!(spatial::GRID_H * SPATIAL_CELL, MAP_H);
-        assert_eq!(GRID_CELLS, 65536);
+    fn broadphase_grid_covers_the_map_without_gaps() {
+        let grid = Grid::new(MAP_W, MAP_H, 1);
+        assert_eq!(grid.cells_w(), MAP_W);
+        assert_eq!(grid.cells_h(), MAP_H);
+        assert_eq!(grid.cell_count(), (MAP_W * MAP_H) as usize);
         // Corners map to the first and last bucket.
-        assert_eq!(Scratch::cell_index(0, 0), 0);
-        assert_eq!(Scratch::cell_index(MAP_W - 1, MAP_H - 1), GRID_CELLS - 1);
+        assert_eq!(grid.cell_index(0, 0), 0);
+        assert_eq!(grid.cell_index(MAP_W - 1, MAP_H - 1), grid.cell_count() - 1);
         // A coordinate maps to its row-major cell.
-        assert_eq!(Scratch::cell_index(17, 3), (3 * GRID_W + 17) as usize);
+        assert_eq!(grid.cell_index(17, 3), (3 * MAP_W + 17) as usize);
         // Out-of-range coordinates clamp instead of panicking.
-        assert_eq!(Scratch::cell_index(-5, -5), 0);
-        assert_eq!(Scratch::cell_index(MAP_W + 5, MAP_H + 5), GRID_CELLS - 1);
+        assert_eq!(grid.cell_index(-5, -5), 0);
+        assert_eq!(grid.cell_index(MAP_W + 5, MAP_H + 5), grid.cell_count() - 1);
     }
 
     #[test]
@@ -230,88 +230,5 @@ mod tests {
         assert!(!stamps.insert(2), "already reserved this generation");
         stamps.begin();
         assert!(stamps.insert(2), "a new generation starts unreserved");
-    }
-
-    #[test]
-    fn ring_cells_are_the_chebyshev_square() {
-        let mut cells = Vec::new();
-        for ring in 0..=1 {
-            cells.clear();
-            for_each_cell_in_ring(10, 10, ring, |cell| cells.push(cell));
-            if ring == 0 {
-                assert_eq!(cells, [10 * GRID_W as usize + 10]);
-            } else {
-                assert_eq!(cells.len(), 8);
-                // Every ring cell is exactly one cell away on one axis.
-                for &cell in &cells {
-                    let x = (cell % GRID_W as usize) as i32;
-                    let y = (cell / GRID_W as usize) as i32;
-                    assert_eq!((x - 10).abs().max((y - 10).abs()), 1);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn cell_distance_is_zero_inside_and_exact_outside() {
-        let inside = Position::new(SPATIAL_CELL, SPATIAL_CELL);
-        assert_eq!(cell_distance_sq(inside, 1, 1), 0);
-        // The first tile of cell 1 is one tile right of cell 0's last tile.
-        assert_eq!(cell_distance_sq(inside, 0, 1), 1);
-        let far = Position::new(3 * SPATIAL_CELL, SPATIAL_CELL);
-        assert_eq!(
-            cell_distance_sq(far, 0, 1),
-            ((2 * SPATIAL_CELL + 1) as i64).pow(2)
-        );
-    }
-
-    #[test]
-    fn block_index_covers_every_occupied_cell_once() {
-        let mut ecs = notmacro_engine::prelude::Ecs::new();
-        let entity = ecs.spawn(());
-        let mut grid = SpatialGrid::new(GRID_CELLS);
-        let positions = [
-            (0, 0),
-            (15, 15),
-            (16, 0),
-            (0, 16),
-            (31, 17),
-            (255, 255),
-            (40, 40),
-        ];
-        grid.clear();
-        for (id, (x, y)) in positions.iter().enumerate() {
-            grid.push(
-                Scratch::cell_index(*x, *y),
-                SpatialEntry {
-                    entity,
-                    stable: StableId::new(id as u64),
-                    pos: Position::new(*x, *y),
-                    team: Team(0),
-                },
-            );
-        }
-        grid.finish();
-
-        let mut seen = Vec::new();
-        for by in 0..MAP_H / 16 {
-            for bx in 0..MAP_W / 16 {
-                seen.extend(grid.block(bx, by).iter().map(|entry| entry.stable.get()));
-            }
-        }
-        seen.sort_unstable();
-        let mut expected: Vec<u64> = (0..positions.len() as u64).collect();
-        expected.sort_unstable();
-        assert_eq!(seen, expected, "every entry appears in exactly one block");
-    }
-
-    #[test]
-    fn query_rect_is_the_legacy_3x3_block() {
-        let rect = QueryRect::around(Position::new(40, 40));
-        // 40 is in 16-tile cell 2, so the block spans tiles 16..=63.
-        assert!(rect.contains(16, 16));
-        assert!(rect.contains(63, 63));
-        assert!(!rect.contains(15, 40));
-        assert!(!rect.contains(64, 40));
     }
 }

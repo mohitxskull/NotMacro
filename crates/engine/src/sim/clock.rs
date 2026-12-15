@@ -15,9 +15,13 @@ impl FixedClock {
     pub const DT: f64 = 1.0 / 60.0;
     /// Ticks per simulated second.
     pub const TICKS_PER_SECOND: u64 = 60;
-    /// Upper bound on how much time a single `advance` call may catch up.
-    /// Prevents a "spiral of death" after a long stall and keeps tick counts
-    /// identical for identical inputs.
+    /// Upper bound on how much time a single [`Simulation::advance`] or
+    /// [`Simulation::step_due_ticks`] call may catch up.
+    ///
+    /// Applied by those two methods, which clamp their delta to this value
+    /// before accumulating. [`Simulation::accumulate`] itself does not clamp:
+    /// it is the raw primitive. The bound prevents a "spiral of death" after a
+    /// long stall and keeps tick counts identical for identical inputs.
     pub const MAX_FRAME_SECONDS: f64 = 0.25;
 }
 
@@ -29,6 +33,16 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 /// A tick is `1e9 / 60` nanoseconds; scaled by 60 that is exactly `1e9`, so a
 /// tick is an exact integer in accumulator units.
 const NANOS_PER_TICK_SCALED: u64 = NANOS_PER_SECOND;
+
+/// Largest accumulator value a well-behaved run can hold.
+///
+/// One clamped frame is exactly 15 ticks (`0.25 s * 60`), and at most one
+/// sub-tick remainder can be left over from earlier frames, so a healthy
+/// accumulator is always below 16 ticks. Larger values can only come from
+/// calling [`Simulation::accumulate`] with an enormous delta or from a
+/// corrupted snapshot; [`Simulation::restore`] rejects them so a damaged save
+/// cannot stall the clock for billions of ticks.
+pub(crate) const MAX_ACCUMULATOR_NS: u64 = 16 * NANOS_PER_TICK_SCALED;
 
 /// Converts seconds to whole nanoseconds, rounding to nearest.
 ///
@@ -118,16 +132,37 @@ impl Simulation {
         self.acc_ns / FixedClock::TICKS_PER_SECOND
     }
 
+    /// Presentation interpolation fraction, in `[0, 1]`.
+    ///
+    /// This is `accumulator / tick_length`: how far the clock has advanced
+    /// toward the next fixed tick. A renderer can draw
+    /// `previous * (1 - alpha) + current * alpha` to hide the fixed-step
+    /// staircase on high-refresh displays (144 Hz) while the simulation keeps
+    /// running in whole ticks.
+    ///
+    /// **Presentation only.** The value comes from wall-clock time, so it must
+    /// never be written into simulation state, consumed by the RNG, or folded
+    /// into a state checksum. The integer tick counter is the simulation's only
+    /// source of truth; the same tick sequence produces the same state for any
+    /// alpha. Returns `1.0` when a whole tick is pending (accumulated but not
+    /// consumed), and `0.0` for a NaN-free empty accumulator.
+    pub fn interpolation_alpha(&self) -> f32 {
+        let fraction = self.acc_ns as f64 / NANOS_PER_TICK_SCALED as f64;
+        fraction.clamp(0.0, 1.0) as f32
+    }
+
     /// Adds `dt_seconds` to the accumulator and returns how many ticks are due.
     ///
-    /// No clamping happens here: `advance(1.0, ..)` always means exactly 60
-    /// ticks. Frame loops should clamp their delta themselves (see
-    /// [`FixedClock::MAX_FRAME_SECONDS`]).
+    /// No clamping happens here: `accumulate(1.0)` means exactly 60 due ticks.
+    /// [`Simulation::advance`] and [`Simulation::step_due_ticks`] clamp to
+    /// [`FixedClock::MAX_FRAME_SECONDS`]; call those unless you are driving
+    /// [`Simulation::consume_tick`] yourself.
     ///
     /// The delta is converted to nanoseconds **once** (rounding to nearest);
     /// the accumulator itself is integer. The accumulator is not consumed;
-    /// call [`Simulation::consume_tick`].
-    pub fn accumulate(&mut self, dt_seconds: f64) -> u32 {
+    /// call [`Simulation::consume_tick`]. The due count is a `u64`, matching
+    /// the `u64` tick counter, so it cannot overflow the accumulator's range.
+    pub fn accumulate(&mut self, dt_seconds: f64) -> u64 {
         let nanos = seconds_to_nanos(dt_seconds);
         self.acc_ns = self
             .acc_ns
@@ -136,8 +171,8 @@ impl Simulation {
     }
 
     /// Number of whole ticks currently buffered (without consuming them).
-    fn due_ticks(&self) -> u32 {
-        (self.acc_ns / NANOS_PER_TICK_SCALED).min(u32::MAX as u64) as u32
+    fn due_ticks(&self) -> u64 {
+        self.acc_ns / NANOS_PER_TICK_SCALED
     }
 
     /// Consumes one fixed tick from the accumulator, advancing `tick`.
@@ -170,11 +205,22 @@ impl Simulation {
 
     /// Advances the clock by `dt_seconds` and returns the number of ticks run.
     ///
+    /// The delta is clamped to [`FixedClock::MAX_FRAME_SECONDS`] first, so a
+    /// stalled frame can never produce an unbounded catch-up burst. The count
+    /// is a `u64`, the same width as the tick counter, so it cannot overflow.
+    ///
     /// This is a convenience wrapper around [`Simulation::accumulate`] and
     /// [`Simulation::consume_tick`]; no gameplay code runs here.
-    pub fn step_due_ticks(&mut self, dt_seconds: f64) -> u32 {
-        let _due = self.accumulate(dt_seconds);
-        let mut ran = 0;
+    pub fn step_due_ticks(&mut self, dt_seconds: f64) -> u64 {
+        // `f64::min` returns the other operand for NaN, so handle it first:
+        // a NaN delta must stay "no time" rather than becoming a full frame.
+        let clamped = if dt_seconds.is_nan() {
+            0.0
+        } else {
+            dt_seconds.min(FixedClock::MAX_FRAME_SECONDS)
+        };
+        let _due = self.accumulate(clamped);
+        let mut ran = 0u64;
         while self.consume_tick() {
             ran += 1;
         }
@@ -183,8 +229,10 @@ impl Simulation {
 
     /// Runs `step` exactly once for every whole tick contained in `dt_seconds`.
     ///
-    /// The callback receives `&mut Self`, so it can draw from the seeded RNG
-    /// and read `tick` while keeping all state owned by the caller.
+    /// `dt_seconds` is clamped to [`FixedClock::MAX_FRAME_SECONDS`] (see
+    /// [`Simulation::step_due_ticks`]). The callback receives `&mut Self`, so it
+    /// can draw from the seeded RNG and read `tick` while keeping all state
+    /// owned by the caller.
     pub fn advance<F>(&mut self, dt_seconds: f64, mut step: F)
     where
         F: FnMut(&mut Self),

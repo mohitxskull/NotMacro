@@ -1,5 +1,6 @@
 //! The per-frame pipeline: timing, simulation, input dispatch, drawing and SFX.
 
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use notmacro_engine::prelude::{sfx, Engine, KeyCode, Vec2};
@@ -9,7 +10,17 @@ use notmacro_game::world::{BuildEvent, GameEvent, GameOutcome, PlayerCommand};
 use super::input::{self, FrameInput};
 use super::screen::Screen;
 use super::state::{finish_recording, push_command, queue_hotkey, start_replay, AppState, TILE};
-use super::{hud, overlays, persistence_ui, render};
+use super::{persistence_ui, render};
+
+mod draw;
+
+/// Record one replay checksum every this many simulation ticks.
+///
+/// A whole-state checksum costs about as much as a simulation tick (it queries
+/// the ECS, hashes the map and fog bitmaps and runs a parallel row pass), so
+/// sampling keeps replay verification meaningful without paying that cost 60
+/// times a second.
+const CHECKSUM_INTERVAL: u64 = 180;
 
 fn event_sfx(event: &GameEvent) -> (u8, f32, f32) {
     match *event {
@@ -41,15 +52,15 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     }
 
     // 2. Viewport.
-    let size = engine.context.window().inner_size();
+    let size = engine.context().window().inner_size();
     let w = size.width as f32;
     let h = size.height as f32;
     state.renderer.set_viewport(w, h);
 
     // 3. Input snapshot.
     let input: FrameInput = input::read_input(engine);
-    let focused = engine.context.input().focused;
-    let wheel = std::mem::take(&mut engine.scroll);
+    let focused = engine.context().input().focused;
+    let wheel = engine.take_scroll();
     let clicked = input.left && !state.prev_left;
     let mouse = Vec2::new(input.mouse_x, input.mouse_y);
 
@@ -67,18 +78,40 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         state.drag_start = None;
     }
 
+    // Profiling is only collected while the debug panel is visible; the
+    // schedule times every system unconditionally, so the switch lives here.
+    state.game.profiler().set_enabled(state.debug_overlay);
+
     // 5. Deterministic simulation: play, or replay a recorded command log.
     //    Advancing is paused while the window is unfocused.
     if focused {
         match state.screen {
             Screen::Playing => {
-                // One checksum per simulation tick, not one per rendered frame:
-                // a frame that catches up N ticks records N entries in order.
+                // Checksums are sampled inside the tick hook (one per
+                // `CHECKSUM_INTERVAL`, in tick order) rather than once per
+                // rendered frame, so a frame that catches up N ticks records
+                // the due samples of all N ticks.
                 state.game.advance_with_after_tick(
                     dt,
                     |_| Vec::new(),
                     |game| {
+                        // No recorder means nobody will ever read the
+                        // checksum, so do not pay for it. When recording, keep
+                        // one sample per interval instead of one per tick.
+                        if state.recorder.is_none() {
+                            return;
+                        }
                         let tick = game.sim().tick;
+                        if !tick.is_multiple_of(CHECKSUM_INTERVAL) {
+                            return;
+                        }
+                        // The checksum includes the pending-command inbox, and
+                        // playback schedules commands just in time, so only a
+                        // tick with an empty inbox is reproducible by the
+                        // replay. Sampling others would report false mismatches.
+                        if game.pending_commands().next().is_some() {
+                            return;
+                        }
                         let checksum = game.checksum();
                         if let Some(recorder) = state.recorder.as_mut() {
                             recorder.record_checksum(tick, checksum);
@@ -93,14 +126,46 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
                 }
             }
             Screen::Replay => {
-                if let Some(player) = state.playback.as_mut() {
-                    state.game.advance_with(dt, |tick| {
-                        player
-                            .commands_for_tick(tick)
-                            .into_iter()
-                            .filter_map(|bytes| PlayerCommand::from_bytes(&bytes).ok())
-                            .collect()
-                    });
+                if let Some(player) = state.playback.take() {
+                    // The command feed needs `&mut player` while the after-tick
+                    // hook needs `&player`; a `RefCell` lets both closures
+                    // capture it and only borrow while they actually run.
+                    let player = RefCell::new(player);
+                    let mismatch = Cell::new(None::<u64>);
+                    state.game.advance_with_after_tick(
+                        dt,
+                        |tick| {
+                            player
+                                .borrow_mut()
+                                .commands_for_tick(tick)
+                                .into_iter()
+                                .filter_map(|bytes| PlayerCommand::from_bytes(&bytes).ok())
+                                .collect()
+                        },
+                        |game| {
+                            let tick = game.sim().tick;
+                            let player = player.borrow();
+                            let recorded = player
+                                .replay()
+                                .checksums()
+                                .binary_search_by_key(&tick, |(recorded, _)| *recorded)
+                                .is_ok();
+                            // Only compute the (expensive) checksum on ticks
+                            // the recording actually sampled.
+                            if !recorded {
+                                return;
+                            }
+                            if player.verify_checksum(tick, game.checksum()) == Some(false)
+                                && mismatch.get().is_none()
+                            {
+                                mismatch.set(Some(tick));
+                            }
+                        },
+                    );
+                    state.playback = Some(player.into_inner());
+                    if let Some(tick) = mismatch.get() {
+                        eprintln!("replay checksum mismatch at tick {tick}");
+                    }
                 }
                 if state.game.outcome() != GameOutcome::Ongoing {
                     state.screen = Screen::GameOver(state.game.outcome());
@@ -184,130 +249,8 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         .audio
         .set_listener(state.camera.position().x, state.camera.position().y);
 
-    // 9. World draw commands (hidden behind the title screen).
-    if state.screen.shows_world() {
-        render::draw_terrain(
-            &state.game,
-            &mut state.renderer,
-            &state.assets,
-            &state.camera,
-            w,
-            h,
-        );
-        render::draw_entities(
-            &state.game,
-            &mut state.renderer,
-            &state.assets,
-            &state.camera,
-            &state.presentation,
-        );
-        render::draw_projectiles(&state.game, &mut state.renderer);
-        if state.particles_enabled {
-            render::draw_particles(&state.particles, &mut state.renderer);
-        }
-        if let Some(start) = state.drag_start {
-            render::draw_selection_box(&mut state.renderer, start, cursor_world);
-        }
-    }
-
-    // 10. Resolve the world through the light map and the post chain. The
-    //     off-screen targets track the window size.
-    let gl = engine.context.gl();
-    let pixel_w = size.width.max(1);
-    let pixel_h = size.height.max(1);
-    if state.post.size() != (pixel_w, pixel_h) {
-        state
-            .post
-            .resize(gl, &mut state.resources, pixel_w, pixel_h);
-    }
-    if state.lighting.size() != (pixel_w, pixel_h) {
-        state
-            .lighting
-            .resize(gl, &mut state.resources, pixel_w, pixel_h);
-    }
-    state.post.begin(gl);
-    // Only the world is in the queue at this point: draw it into the scene
-    // target, then multiply in the light map before compositing.
-    state.renderer.flush(gl, &state.resources);
-    if state.lighting.is_enabled() {
-        // Game policy lives in the game crate; the engine only accumulates.
-        let (lights, ambient) = render::scene_lights(&state.game);
-        let view_proj = state.camera.view_projection(w, h);
-        state.lighting.set_ambient(ambient);
-        state.lighting.clear(gl);
-        for light in lights {
-            state
-                .lighting
-                .add_light(gl, &state.resources, &view_proj, light);
-        }
-    }
-    match state.post.texture(&state.resources) {
-        Some(scene) => match state.lighting.apply(gl, &state.resources, scene) {
-            Some(lit) => {
-                state
-                    .post
-                    .end_and_apply_texture(gl, &state.resources, lit, pixel_w, pixel_h)
-            }
-            None => state
-                .post
-                .end_and_apply(gl, &state.resources, pixel_w, pixel_h),
-        },
-        None => state
-            .post
-            .end_and_apply(gl, &state.resources, pixel_w, pixel_h),
-    }
-
-    // 11. Screen UI, drawn over the resolved frame so lighting and the post
-    //     chain never darken or distort text.
-    match state.screen {
-        Screen::Menu => overlays::draw_menu(engine, state, w, h, mouse, clicked),
-        Screen::Playing | Screen::Replay => {
-            hud::draw_overlay(
-                &mut state.renderer,
-                &state.assets,
-                &state.camera,
-                Vec2::new(w, h),
-                hud::HudStats {
-                    fps: state.fps,
-                    units: state.game.unit_count(),
-                    tick: state.game.sim().tick,
-                    projectiles: state.game.projectile_count(),
-                    zoom: state.camera.zoom(),
-                },
-                &mut state.hud_cache,
-            );
-            if state.debug_overlay {
-                let samples = state.game.profiler().report();
-                hud::draw_profile(
-                    &mut state.renderer,
-                    &state.assets,
-                    &state.camera,
-                    w,
-                    h,
-                    &samples,
-                );
-            }
-            hud::draw_game_hud(
-                &state.game,
-                &mut state.renderer,
-                &state.assets,
-                &state.camera,
-                w,
-                h,
-                &mut state.hud_cache,
-            );
-            if matches!(state.screen, Screen::Replay) {
-                hud::draw_replay_banner(&mut state.renderer, &state.assets, &state.camera, w, h);
-            }
-        }
-        Screen::Paused => overlays::draw_pause(engine, state, w, h, mouse, clicked),
-        Screen::GameOver(outcome) => {
-            overlays::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
-        }
-    }
-    let gl = engine.context.gl();
-    state.renderer.flush(gl, &state.resources);
-    state.resources.flush_deletions(gl);
+    // 9-11. Draw the world, resolve it through lighting/post and draw the UI.
+    draw::present(engine, state, w, h, mouse, clicked, cursor_world);
 
     // 12. Game events -> procedural SFX (positions converted to world pixels).
     //     The queues were drained in 5c so particles could use them too.

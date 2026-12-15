@@ -10,14 +10,12 @@ use super::damage::{attack_cooldown, attack_damage, attack_range, unit_kind_code
 use crate::world::buildings::Building;
 use crate::world::events::GameEvent;
 use crate::world::identity::{take_stable_id, track_entity};
-use crate::world::scratch::{
-    cell_distance_fx_sq, for_each_cell_in_ring, QueryRect, Scratch, SpatialEntry, SPATIAL_CELL,
-};
+use crate::world::scratch::SpatialEntry;
 use crate::world::{AttackCooldown, Game, Order, Projectile, StableId, Team, UnitKind};
 
 mod targeting;
 
-use targeting::{integer_sqrt, nearest_enemy};
+use targeting::{integer_sqrt, nearest_enemy, QueryRect};
 
 const ACQUIRE_SIGHT: i32 = 24;
 /// Projectile speed in 1/16 tile units per tick (4 tiles/tick).
@@ -65,8 +63,8 @@ impl Game {
             .query::<(Entity, &StableId, &Position, &Team, &UnitKind)>()
             .iter()
         {
-            scratch.spatial.push(
-                Scratch::cell_index(pos.x, pos.y),
+            scratch.spatial.insert(
+                (pos.x, pos.y),
                 SpatialEntry {
                     entity,
                     stable: *stable,
@@ -79,8 +77,8 @@ impl Game {
             .query::<(Entity, &StableId, &Position, &Team, &Building)>()
             .iter()
         {
-            scratch.spatial.push(
-                Scratch::cell_index(pos.x, pos.y),
+            scratch.spatial.insert(
+                (pos.x, pos.y),
                 SpatialEntry {
                     entity,
                     stable: *stable,
@@ -271,45 +269,41 @@ impl Game {
             let new_pos = Position::new(projectile.fx >> 4, projectile.fy >> 4);
 
             let mut hit: Option<(i64, Entity)> = None;
+            let geometry = scratch.spatial.grid();
             let rect = QueryRect::around(new_pos);
-            let (cx, cy) = Scratch::cell_coords(new_pos.x, new_pos.y);
+            let (cx, cy) = geometry.cell_coords(new_pos.x, new_pos.y);
             let max_ring = rect.max_ring(cx, cy);
-            let grid_w = crate::world::scratch::GRID_W as usize;
             // Per-cell body shared by the sparse and dense traversals.
             let consider = |cell: usize, hit: &mut Option<(i64, Entity)>| {
-                let cell_x = (cell % grid_w) as i32;
-                let cell_y = (cell / grid_w) as i32;
+                let (cell_x, cell_y) = geometry.cell_xy(cell);
                 if !rect.contains(cell_x, cell_y) {
                     return;
                 }
                 let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
-                if cell_distance_fx_sq(projectile.fx, projectile.fy, cell_x, cell_y) > bound {
+                if geometry.cell_distance_fixed_sq(projectile.fx, projectile.fy, cell_x, cell_y)
+                    > bound
+                {
                     return;
                 }
-                for entry in scratch.spatial.bucket(cell) {
+                for entry in scratch.spatial.cell(cell) {
                     consider_hit_entry(entry, &projectile, hit);
                 }
             };
-            // Sparse grids: read the entries grouped by block. Dense grids:
-            // ring walk, which prunes whole cells by distance.
+            // Sparse grids: scan the occupied cells. Dense grids: ring walk,
+            // which prunes whole cells by distance.
             let ring_cells = (2 * max_ring + 1) as usize * (2 * max_ring + 1) as usize;
             if scratch.spatial.occupied().len() * 2 < ring_cells {
-                let (bx0, bx1, by0, by1) = rect.block_range();
-                for by in by0..=by1 {
-                    for bx in bx0..=bx1 {
-                        for entry in scratch.spatial.block(bx, by) {
-                            consider_hit_entry(entry, &projectile, &mut hit);
-                        }
-                    }
-                }
+                scratch.spatial.for_each_in_rect(rect.cell_rect(), |entry| {
+                    consider_hit_entry(entry, &projectile, &mut hit);
+                });
             } else {
                 for ring in 0..=max_ring {
-                    let lower = ((ring - 1).max(0) * SPATIAL_CELL * 16) as i64;
+                    let lower = ((ring - 1).max(0) * geometry.cell_size() * 16) as i64;
                     let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
                     if lower * lower > bound {
                         break;
                     }
-                    for_each_cell_in_ring(cx, cy, ring, |cell| consider(cell, &mut hit));
+                    geometry.for_each_cell_in_ring(cx, cy, ring, |cell| consider(cell, &mut hit));
                 }
             }
 

@@ -1,24 +1,43 @@
 [workspace]
 resolver = "2"
-members = ["crates/engine", "crates/game"]
+members = ["crates/engine", "crates/game", "xtask"]
+# cargo-fuzz keeps its own nightly-only crate out of the main workspace.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mohitxskull/NotMacro"
-rust-version = "1.87"
+rust-version = "1.89"
 
 [workspace.lints.rust]
-unsafe_op_in_unsafe_fn = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+# `jobs::pool` has loom model tests behind `cfg(loom)`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
+# `missing_docs = "deny"` is intentionally blocked until the public API in
+# crates/engine/src is fully documented (run `cargo clippy -- -W missing_docs`;
+# the gaps are mostly public struct fields plus the `context` module).
 
 [workspace.lints.clippy]
-module_inception = "warn"
-too_many_lines = "warn"
+module_inception = "deny"
+too_many_lines = "deny"
 dbg_macro = "deny"
-todo = "warn"
+todo = "deny"
+# `as_chunks` is available on the 1.89 MSRV, but the call sites deliberately
+# keep `chunks_exact` (the element size stays explicit); allow the style lint.
+chunks_exact_to_as_chunks = "allow"
+# `undocumented_unsafe_blocks = "deny"` is intentionally blocked until the
+# unsafe blocks in crates/engine/src (mostly GL call sites in renderer/*,
+# resources/* and runtime/*) carry `// SAFETY:` comments.
 
 [profile.release]
 lto = true
 codegen-units = 1
 opt-level = 3
+
+# Benchmarks keep the release optimisation level but skip full LTO: it adds
+# minutes of link time and peak memory without changing what is measured.
+[profile.bench]
+lto = false
+codegen-units = 16

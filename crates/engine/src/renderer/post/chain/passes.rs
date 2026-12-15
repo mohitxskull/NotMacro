@@ -1,13 +1,11 @@
 //! The bright-pass, separable blur and composite passes.
 
-// Keeps the deprecated legacy overlay wired up until it is removed.
-#![allow(deprecated)]
-
 use glow::HasContext;
 
+use crate::context::GlContext;
+use crate::renderer::gl_state::SavedGlState;
 use crate::resources::{RenderTarget, Resources, Texture2D};
 
-use super::super::settings::PostEffect;
 use super::target::BloomLevel;
 use super::PostProcess;
 
@@ -16,7 +14,7 @@ impl PostProcess {
     /// framebuffer at `screen` size.
     pub fn end_and_apply(
         &mut self,
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &Resources,
         screen_w: u32,
         screen_h: u32,
@@ -33,9 +31,15 @@ impl PostProcess {
     /// This lets a presentation pass (for example a light map multiply) write
     /// a modified scene to another target and still run the bloom/composite
     /// chain over it. `scene_texture` must have the same size as the chain.
+    ///
+    /// The composite is an opaque full-viewport write: blending is disabled
+    /// for the whole chain so the result cannot depend on (or be clipped by)
+    /// whatever blend state a previous pass left. The caller's blend state is
+    /// restored afterwards; the default framebuffer and the screen viewport
+    /// are left bound, ready for presentation.
     pub fn end_and_apply_texture(
         &mut self,
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &Resources,
         scene_texture: Texture2D,
         screen_w: u32,
@@ -44,6 +48,28 @@ impl PostProcess {
         let Some(scene_texture) = resources.get_texture(scene_texture) else {
             return;
         };
+        let gl = gl.glow();
+        let saved = unsafe { SavedGlState::capture(gl) };
+        unsafe { gl.disable(glow::BLEND) };
+        self.run_chain(
+            gl,
+            resources,
+            scene_texture,
+            screen_w.max(1),
+            screen_h.max(1),
+        );
+        unsafe { saved.restore_blend(gl) };
+    }
+
+    /// Bloom and composite. GL state is owned by the caller.
+    fn run_chain(
+        &mut self,
+        gl: &glow::Context,
+        resources: &Resources,
+        scene_texture: glow::Texture,
+        screen_w: u32,
+        screen_h: u32,
+    ) {
         let settings = self.settings;
 
         for level in &self.levels {
@@ -71,21 +97,24 @@ impl PostProcess {
             self.run_blur(gl, resources, ping_texture, level.pong, level, [0.0, 1.0]);
         }
 
-        let Some(bloom0) = self
+        let bloom0 = self
             .levels
             .first()
             .and_then(|level| resources.get_render_target(level.pong))
-            .and_then(|target| resources.get_texture(target.texture))
-        else {
-            return;
-        };
-        let Some(bloom1) = self
+            .and_then(|target| resources.get_texture(target.texture));
+        let bloom1 = self
             .levels
             .get(1)
             .and_then(|level| resources.get_render_target(level.pong))
-            .and_then(|target| resources.get_texture(target.texture))
-        else {
-            return;
+            .and_then(|target| resources.get_texture(target.texture));
+
+        // Degrade instead of aborting the frame: a missing bloom level must
+        // still present the scene, and a single level is reused for both
+        // weights so the bloom simply loses its second octave.
+        let (bloom0, bloom1, bloom_scale) = match (bloom0, bloom1) {
+            (Some(first), Some(second)) => (first, second, 1.0),
+            (Some(only), None) | (None, Some(only)) => (only, only, 1.0),
+            (None, None) => (scene_texture, scene_texture, 0.0),
         };
 
         self.run_composite(
@@ -94,7 +123,8 @@ impl PostProcess {
             scene_texture,
             bloom0,
             bloom1,
-            (screen_w.max(1), screen_h.max(1)),
+            (screen_w, screen_h),
+            bloom_scale,
         );
     }
 
@@ -169,6 +199,7 @@ impl PostProcess {
     }
 
     /// Composite the scene and both bloom levels to the default framebuffer.
+    #[allow(clippy::too_many_arguments)]
     fn run_composite(
         &self,
         gl: &glow::Context,
@@ -177,17 +208,12 @@ impl PostProcess {
         bloom0: glow::Texture,
         bloom1: glow::Texture,
         screen: (u32, u32),
+        bloom_scale: f32,
     ) {
         let Some(program) = resources.get_program(self.composite.shader) else {
             return;
         };
         let settings = self.settings.sanitized();
-        let (tint, palette_from, palette_to, strength) = match self.effect {
-            PostEffect::None => ([1.0; 4], [0.0; 3], [0.0; 3], 0.0),
-            PostEffect::Tint(color) => (color, [0.0; 3], [0.0; 3], 0.0),
-            PostEffect::Vignette { strength } => ([1.0; 4], [0.0; 3], [0.0; 3], strength),
-            PostEffect::PaletteSwap { from, to } => ([1.0; 4], from, to, 1.0),
-        };
 
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
@@ -206,7 +232,7 @@ impl PostProcess {
             gl.uniform_1_i32(self.composite.u_bloom1.as_ref(), 2);
             gl.uniform_1_f32(
                 self.composite.u_bloom_strength.as_ref(),
-                settings.bloom_strength(),
+                settings.bloom_strength() * bloom_scale,
             );
             gl.uniform_1_f32(self.composite.u_exposure.as_ref(), settings.exposure());
             gl.uniform_3_f32(
@@ -223,28 +249,6 @@ impl PostProcess {
                 screen.0 as f32,
                 screen.1 as f32,
             );
-            gl.uniform_1_i32(self.composite.u_effect.as_ref(), self.effect.code());
-            gl.uniform_4_f32(
-                self.composite.u_tint.as_ref(),
-                tint[0],
-                tint[1],
-                tint[2],
-                tint[3],
-            );
-            gl.uniform_3_f32(
-                self.composite.u_palette_from.as_ref(),
-                palette_from[0],
-                palette_from[1],
-                palette_from[2],
-            );
-            gl.uniform_3_f32(
-                self.composite.u_palette_to.as_ref(),
-                palette_to[0],
-                palette_to[1],
-                palette_to[2],
-            );
-            gl.uniform_1_f32(self.composite.u_strength.as_ref(), strength);
-
             self.draw_triangle(gl);
 
             gl.active_texture(glow::TEXTURE2);

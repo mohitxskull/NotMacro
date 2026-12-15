@@ -1,16 +1,16 @@
 //! Streaming reader for the sectioned container.
 
-use crate::persistence::codec::ByteReader;
+use crate::persistence::codec::{self, ByteReader};
 use crate::persistence::PersistenceError;
 
 use super::schema::{Schema, Section, SECTIONED_MAGIC, SECTIONED_VERSION};
 
 /// Walks the sections of an encoded [`SectionedSave`] one at a time.
 ///
-/// The reader validates the header up front, then hands out sections exactly as
-/// recorded. Because each section is length-prefixed, callers that reject a
-/// payload can simply ask for the next section: the reader has already consumed
-/// the recorded bytes.
+/// The reader validates the trailing checksum and the header up front, then
+/// hands out sections exactly as recorded. Because each section is
+/// length-prefixed, callers that reject a payload can simply ask for the next
+/// section: the reader has already consumed the recorded bytes.
 ///
 /// [`SectionedSave`]: super::SectionedSave
 pub struct SectionedReader<'a> {
@@ -20,13 +20,25 @@ pub struct SectionedReader<'a> {
     schema: Schema,
     remaining: u32,
     current_key: Option<u32>,
+    failure: Option<PersistenceError>,
 }
 
 impl<'a> SectionedReader<'a> {
-    /// Parses and validates the header of `bytes`.
+    /// Parses and validates `bytes` against [`Schema::CURRENT`].
     pub fn new(bytes: &'a [u8]) -> Result<Self, PersistenceError> {
-        let mut reader = ByteReader::new(bytes);
+        Self::new_with_schema(bytes, Schema::CURRENT)
+    }
+
+    /// Parses and validates `bytes` against the caller's `expected` schema.
+    ///
+    /// The stored tag must be compatible with `expected` (same id, not newer).
+    /// This is how a game reads back saves written under its own schema id
+    /// instead of the engine's [`Schema::CURRENT`].
+    pub fn new_with_schema(bytes: &'a [u8], expected: Schema) -> Result<Self, PersistenceError> {
+        let (body, stored) = codec::split_tail(bytes)?;
+        let mut reader = ByteReader::new(body);
         reader.magic(SECTIONED_MAGIC)?;
+        codec::verify_checksum(body, stored)?;
 
         let version = reader.u16()?;
         if version != SECTIONED_VERSION {
@@ -36,7 +48,7 @@ impl<'a> SectionedReader<'a> {
         let seed = reader.u64()?;
         let tick = reader.u64()?;
         let schema = Schema::new(reader.u32()?, reader.u16()?);
-        if !schema.is_compatible(Schema::CURRENT) {
+        if !schema.is_compatible(expected) {
             return Err(PersistenceError::UnsupportedSchema {
                 id: schema.id,
                 version: schema.version,
@@ -57,6 +69,7 @@ impl<'a> SectionedReader<'a> {
             schema,
             remaining,
             current_key: None,
+            failure: None,
         })
     }
 
@@ -95,8 +108,24 @@ impl<'a> SectionedReader<'a> {
     ///
     /// A payload whose length runs past the end of the input yields
     /// [`PersistenceError::Truncated`]; [`SectionedReader::current_key`] then
-    /// still reports the key that was read.
+    /// still reports the key that was read. After any error the reader is
+    /// poisoned: every later call returns the same error instead of misreading
+    /// the remaining bytes.
     pub fn next_section(&mut self) -> Result<Option<Section>, PersistenceError> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        match self.read_next_section() {
+            Ok(section) => Ok(section),
+            Err(error) => {
+                self.failure = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// The unchecked body of [`SectionedReader::next_section`].
+    fn read_next_section(&mut self) -> Result<Option<Section>, PersistenceError> {
         if self.remaining == 0 {
             return Ok(None);
         }

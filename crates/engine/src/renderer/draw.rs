@@ -7,10 +7,32 @@ use super::batch::{
 use super::sprite_shaders::{ARRAY_FRAGMENT_SHADER_SRC, FRAGMENT_SHADER_SRC, VERTEX_SHADER_SRC};
 use super::Camera2D;
 
+use std::marker::PhantomData;
+
 use glow::HasContext;
 
+use crate::context::GlContext;
 use crate::error::EngineError;
 use crate::resources::{FilterMode, Resources, Shader, Teardown, Texture2D};
+
+/// Reject contexts older than the OpenGL 3.3 core the shaders target.
+///
+/// The context itself is requested by the runtime; this is a cheap sanity
+/// check so an old driver produces a clear error instead of a shader log.
+fn ensure_gl_33(gl: &glow::Context) -> Result<(), EngineError> {
+    let version = unsafe { gl.get_parameter_string(glow::VERSION) };
+    let mut parts = version.split_whitespace().next().unwrap_or("").split('.');
+    let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+    if let (Some(major), Some(minor)) = (major, minor) {
+        if major < 3 || (major == 3 && minor < 3) {
+            return Err(EngineError::message(format!(
+                "OpenGL 3.3 core is required, but the driver reports {version}"
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Owns the instanced-draw pipeline and the pending command queue.
 pub struct Renderer {
@@ -28,13 +50,14 @@ pub struct Renderer {
     pub(super) instances: Vec<Instance>,
     /// Layer/texture bucketing state, reused across frames.
     pub(super) batcher: Batcher,
-    /// CPU-side instance data in draw order, reused across frames.
-    pub(super) packed: Vec<f32>,
-    /// Native-endian bytes of `packed`, reused across frames for upload.
+    /// Native-endian instance bytes in draw order, reused across frames for
+    /// upload (packed directly, with no intermediate `Vec<f32>`).
     pub(super) packed_bytes: Vec<u8>,
     pub(super) instance_capacity: usize,
     pub(super) camera: Camera2D,
     pub(super) viewport: (f32, f32),
+    /// Pins the renderer (which owns GL names) to the GL thread.
+    _gl_thread: PhantomData<*mut ()>,
 }
 
 impl Renderer {
@@ -43,7 +66,9 @@ impl Renderer {
     /// GPU objects created here are owned directly by the renderer except the
     /// program and the 1x1 white texture, which are registered in `resources`
     /// so their lifetimes are generational and centrally managed.
-    pub fn new(gl: &glow::Context, resources: &mut Resources) -> Result<Self, EngineError> {
+    pub fn new(gl: &GlContext<'_>, resources: &mut Resources) -> Result<Self, EngineError> {
+        ensure_gl_33(gl.glow())?;
+        let gl = gl.glow();
         let program = resources.create_program(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC)?;
         let gl_program = resources
             .get_program(program)
@@ -126,11 +151,11 @@ impl Renderer {
             u_array_texture,
             instances: Vec::new(),
             batcher: Batcher::default(),
-            packed: Vec::new(),
             packed_bytes: Vec::new(),
             instance_capacity: 256,
             camera: Camera2D::default(),
             viewport: (1280.0, 720.0),
+            _gl_thread: PhantomData,
         })
     }
 
@@ -157,6 +182,8 @@ impl Renderer {
     /// Discard all queued commands without drawing them.
     pub fn clear(&mut self) {
         self.instances.clear();
+        // Keep `last_batch_count` consistent with the now-empty queue.
+        self.batcher.discard();
     }
 
     /// Number of queued commands.
@@ -177,7 +204,8 @@ impl Renderer {
     ///
     /// Returns a [`Teardown`] token, which is `#[must_use]`.
     #[must_use = "keep the teardown token until the GL context is gone"]
-    pub fn destroy(self, gl: &glow::Context, resources: &mut Resources) -> Teardown {
+    pub fn destroy(self, gl: &GlContext<'_>, resources: &mut Resources) -> Teardown {
+        let gl = gl.glow();
         unsafe {
             gl.delete_vertex_array(self.vao);
             gl.delete_buffer(self.quad_vbo);

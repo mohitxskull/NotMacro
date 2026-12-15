@@ -1,7 +1,8 @@
 //! Light target allocation, resize and texture accessors.
 
+use crate::context::GlContext;
 use crate::error::EngineError;
-use crate::resources::{FilterMode, RenderTarget, Resources, Texture2D};
+use crate::resources::{FilterMode, RenderTarget, RenderTargetFormat, Resources, Texture2D};
 
 use super::LightMap;
 
@@ -11,8 +12,10 @@ pub(super) fn create_target(
     resources: &mut Resources,
     width: u32,
     height: u32,
+    format: RenderTargetFormat,
 ) -> Result<(RenderTarget, glow::Framebuffer), EngineError> {
-    let target = resources.create_render_target(gl, width, height, FilterMode::Linear)?;
+    let target =
+        resources.create_render_target_format(gl, width, height, FilterMode::Linear, format)?;
     match resources
         .get_render_target(target)
         .map(|object| object.framebuffer)
@@ -27,6 +30,19 @@ pub(super) fn create_target(
     }
 }
 
+/// Create the light-accumulation target in 16-bit float so additive light can
+/// exceed `1.0`, falling back to RGBA8 when the driver cannot render to
+/// half-float colour buffers.
+pub(super) fn create_light_target(
+    gl: &glow::Context,
+    resources: &mut Resources,
+    width: u32,
+    height: u32,
+) -> Result<(RenderTarget, glow::Framebuffer), EngineError> {
+    create_target(gl, resources, width, height, RenderTargetFormat::Rgba16F)
+        .or_else(|_| create_target(gl, resources, width, height, RenderTargetFormat::Rgba8))
+}
+
 impl LightMap {
     /// Reallocate both targets to `width` x `height` pixels.
     ///
@@ -34,21 +50,24 @@ impl LightMap {
     /// before the old ones are released, so a failure keeps the previous map.
     pub fn resize(
         &mut self,
-        gl: &glow::Context,
+        gl: &GlContext<'_>,
         resources: &mut Resources,
         width: u32,
         height: u32,
     ) {
+        let gl = gl.glow();
         let width = width.max(1);
         let height = height.max(1);
         if (width, height) == (self.width, self.height) {
             return;
         }
 
-        let Ok((target, framebuffer)) = create_target(gl, resources, width, height) else {
+        let Ok((target, framebuffer)) = create_light_target(gl, resources, width, height) else {
             return;
         };
-        let Ok((lit, lit_framebuffer)) = create_target(gl, resources, width, height) else {
+        let Ok((lit, lit_framebuffer)) =
+            create_target(gl, resources, width, height, RenderTargetFormat::Rgba8)
+        else {
             resources.remove_render_target(target);
             return;
         };

@@ -9,7 +9,9 @@ use super::super::texture_array::TextureArray;
 
 /// Instance record: 16 f32 (64 bytes), four vec4 attributes.
 pub(crate) const FLOATS_PER_INSTANCE: usize = 16;
-const INSTANCE_STRIDE: i32 = (FLOATS_PER_INSTANCE * std::mem::size_of::<f32>()) as i32;
+/// Size of one packed instance in bytes.
+pub(crate) const INSTANCE_BYTES: usize = FLOATS_PER_INSTANCE * std::mem::size_of::<f32>();
+const INSTANCE_STRIDE: i32 = INSTANCE_BYTES as i32;
 pub(crate) const QUAD_VERTICES: i32 = 6;
 
 /// A single batched draw command. `layer` is the Z sort key: use e.g.
@@ -138,10 +140,10 @@ impl Instance {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "bench"))]
 impl Instance {
-    /// Minimal instance for batching tests (no GL resources needed).
-    pub(super) fn for_test(layer: i32, texture_key: u64) -> Self {
+    /// Minimal instance for batching tests and benchmarks (no GL resources).
+    pub(super) fn synthetic(layer: i32, texture_key: u64) -> Self {
         Self {
             data: [0.0; FLOATS_PER_INSTANCE],
             layer,

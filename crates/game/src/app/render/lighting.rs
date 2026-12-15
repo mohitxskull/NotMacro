@@ -15,8 +15,10 @@ use super::team_color;
 /// nothing here touches simulation state.
 pub(crate) fn scene_lights(game: &Game) -> (Vec<PointLight>, [f32; 3]) {
     const AMBIENT: [f32; 3] = [0.5, 0.52, 0.62];
+    // Presentation-only fraction between the last two fixed ticks.
+    let alpha = game.interpolation_alpha();
     let mut lights = Vec::new();
-    game.for_each_building(|b| {
+    game.for_each_building_interpolated(alpha, |b| {
         let x = b.x * TILE + TILE * 0.5;
         let y = b.y * TILE + TILE * 0.5;
         let (radius, color, intensity) = match b.kind {
@@ -25,7 +27,7 @@ pub(crate) fn scene_lights(game: &Game) -> (Vec<PointLight>, [f32; 3]) {
         };
         lights.push(PointLight::new([x, y], radius, color, intensity));
     });
-    game.for_each_sprite(|s| {
+    game.for_each_sprite_interpolated(alpha, |s| {
         if !s.selected {
             return;
         }

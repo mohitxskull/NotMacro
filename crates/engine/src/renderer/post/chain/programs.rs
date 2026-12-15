@@ -35,11 +35,6 @@ pub(super) struct CompositeProgram {
     pub(super) u_contrast: Option<glow::UniformLocation>,
     pub(super) u_vignette: Option<glow::UniformLocation>,
     pub(super) u_screen: Option<glow::UniformLocation>,
-    pub(super) u_effect: Option<glow::UniformLocation>,
-    pub(super) u_tint: Option<glow::UniformLocation>,
-    pub(super) u_palette_from: Option<glow::UniformLocation>,
-    pub(super) u_palette_to: Option<glow::UniformLocation>,
-    pub(super) u_strength: Option<glow::UniformLocation>,
 }
 
 /// Create the bright-pass program and cache its uniform locations.
@@ -110,11 +105,6 @@ pub(super) fn create_composite_program(
         u_contrast,
         u_vignette,
         u_screen,
-        u_effect,
-        u_tint,
-        u_palette_from,
-        u_palette_to,
-        u_strength,
     ) = unsafe {
         (
             gl.get_uniform_location(program, "u_scene"),
@@ -127,11 +117,6 @@ pub(super) fn create_composite_program(
             gl.get_uniform_location(program, "u_contrast"),
             gl.get_uniform_location(program, "u_vignette"),
             gl.get_uniform_location(program, "u_screen"),
-            gl.get_uniform_location(program, "u_effect"),
-            gl.get_uniform_location(program, "u_tint"),
-            gl.get_uniform_location(program, "u_palette_from"),
-            gl.get_uniform_location(program, "u_palette_to"),
-            gl.get_uniform_location(program, "u_strength"),
         )
     };
     Ok(CompositeProgram {
@@ -146,10 +131,5 @@ pub(super) fn create_composite_program(
         u_contrast,
         u_vignette,
         u_screen,
-        u_effect,
-        u_tint,
-        u_palette_from,
-        u_palette_to,
-        u_strength,
     })
 }

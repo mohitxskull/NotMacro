@@ -56,7 +56,7 @@ pub(super) fn just_pressed(input: &FrameInput, previous: &KeySet, key: KeyCode) 
 }
 
 pub(super) fn read_input(engine: &Engine) -> FrameInput {
-    let input = &engine.context.input();
+    let input = &engine.context().input();
     let keys = &input.keys;
     let mut held = KeySet::default();
     for &key in keys {

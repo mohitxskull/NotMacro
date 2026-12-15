@@ -1,33 +1,5 @@
-#![allow(deprecated)]
-
 use super::shaders::level_size;
-use super::{
-    bright_pass, grade_color, luminance, tone_map, vignette_factor, PostEffect, PostSettings,
-};
-
-#[test]
-fn effect_codes_are_distinct() {
-    let codes = [
-        PostEffect::None.code(),
-        PostEffect::Tint([1.0; 4]).code(),
-        PostEffect::Vignette { strength: 0.5 }.code(),
-        PostEffect::PaletteSwap {
-            from: [0.0; 3],
-            to: [1.0; 3],
-        }
-        .code(),
-    ];
-    for (i, a) in codes.iter().enumerate() {
-        for b in &codes[i + 1..] {
-            assert_ne!(a, b);
-        }
-    }
-}
-
-#[test]
-fn default_effect_is_none() {
-    assert_eq!(PostEffect::default(), PostEffect::None);
-}
+use super::{bright_pass, grade_color, luminance, tone_map, vignette_factor, PostSettings};
 
 #[test]
 fn default_settings_are_already_sanitized() {

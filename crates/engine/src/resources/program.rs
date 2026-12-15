@@ -18,6 +18,10 @@ pub(crate) fn create_program(
     vertex_src: &str,
     fragment_src: &str,
 ) -> Result<glow::Program, EngineError> {
+    // SAFETY: callers reach this through `Resources` (which is `!Send + !Sync`)
+    // on the GL thread with its context current. The sources are valid Rust
+    // strings, and every GL object created here is deleted on each error path
+    // and handed to `Resources` for deletion on success.
     unsafe {
         let vertex = gl.create_shader(glow::VERTEX_SHADER)?;
         gl.shader_source(vertex, vertex_src);
@@ -30,7 +34,14 @@ pub(crate) fn create_program(
             )));
         }
 
-        let fragment = gl.create_shader(glow::FRAGMENT_SHADER)?;
+        let fragment = match gl.create_shader(glow::FRAGMENT_SHADER) {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                // Do not leak the already-compiled vertex shader.
+                gl.delete_shader(vertex);
+                return Err(error.into());
+            }
+        };
         gl.shader_source(fragment, fragment_src);
         gl.compile_shader(fragment);
         if !gl.get_shader_compile_status(fragment) {
@@ -42,7 +53,14 @@ pub(crate) fn create_program(
             )));
         }
 
-        let program = gl.create_program()?;
+        let program = match gl.create_program() {
+            Ok(program) => program,
+            Err(error) => {
+                gl.delete_shader(vertex);
+                gl.delete_shader(fragment);
+                return Err(error.into());
+            }
+        };
         gl.attach_shader(program, vertex);
         gl.attach_shader(program, fragment);
         gl.link_program(program);

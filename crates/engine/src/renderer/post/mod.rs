@@ -22,7 +22,7 @@
 //! # Layout
 //!
 //! - `shaders`: embedded GLSL sources and the CPU mirror of their maths.
-//! - `settings`: [`PostSettings`] and the legacy [`PostEffect`] overlay.
+//! - `settings`: [`PostSettings`], the tunable chain parameters.
 //! - `chain`: [`PostProcess`], its render targets and passes.
 
 mod chain;
@@ -33,6 +33,5 @@ mod shaders;
 mod tests;
 
 pub use chain::{PostProcess, BLOOM_LEVELS};
-#[allow(deprecated)]
-pub use settings::{PostEffect, PostSettings};
+pub use settings::PostSettings;
 pub use shaders::{bright_pass, grade_color, luminance, tone_map, vignette_factor};

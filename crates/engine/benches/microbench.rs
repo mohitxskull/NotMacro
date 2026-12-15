@@ -1,64 +1,74 @@
-//! Dependency-free microbenchmarks for the engine's hot, headless primitives.
+//! Criterion microbenchmarks for the engine's hot, headless primitives.
 //!
-//! Uses only `std::time::Instant` (no criterion): each case is warmed up, run
-//! for a fixed iteration count and reported as `name`, `iterations` and
-//! `ns/op`.
+//! This is dev-only tooling: `criterion` is a dev-dependency, so none of it
+//! reaches the library or its consumers. Keeping it out of `[dependencies]` is
+//! how the "dependency-free engine" ethos is preserved without giving up
+//! statistically meaningful measurements and regression tracking.
+//!
+//! The batching benchmark needs the non-default `bench` feature (it exposes one
+//! doc-hidden CPU entry point instead of making the batcher public):
 //!
 //! ```text
-//! cargo run --release --example microbench -p notmacro-engine
+//! cargo bench -p notmacro-engine --features bench
 //! ```
 //!
-//! Only publicly reachable primitives are measured. The renderer's internal
-//! `Batcher::rebuild` is crate-private (and needs GL setup), so it cannot be
-//! timed from an example; the batching cost it dominates is exercised by the
-//! windowed `bench` example instead.
+//! Criterion writes one `estimates.json` per benchmark under
+//! `target/criterion/`; `cargo xtask bench-check` compares them with the
+//! committed baseline and fails on a regression (see `xtask/README.md`).
 
 use std::hint::black_box;
-use std::time::Instant;
+
+use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 
 use notmacro_engine::anim::{AnimationClip, Animator};
 use notmacro_engine::jobs::par_map_deterministic;
 use notmacro_engine::persistence::SectionedSave;
 use notmacro_engine::procedural::UvRect;
 use notmacro_engine::renderer::DrawCommand;
-use notmacro_engine::sim::StateHash;
+use notmacro_engine::sim::{Simulation, StateHash};
 
-/// Times `op` for `iterations` runs (after a short warm-up) and prints one line.
-fn bench(name: &str, iterations: u64, mut op: impl FnMut()) {
-    for _ in 0..iterations.min(16) {
-        op();
-    }
-    let start = Instant::now();
-    for _ in 0..iterations {
-        op();
-    }
-    let elapsed = start.elapsed();
-    let ns_per_op = elapsed.as_nanos() as f64 / iterations as f64;
-    println!("{name:<22} {iterations:>9} iters {ns_per_op:>12.1} ns/op");
+/// Fixed-tick clock advance and the deterministic state checksum.
+fn sim_benches(c: &mut Criterion) {
+    let mut group = c.benchmark_group("engine.sim");
+
+    group.bench_function("tick", |b| {
+        let mut sim = Simulation::new(7);
+        b.iter(|| {
+            sim.step_due_ticks(1.0 / 60.0);
+            black_box(sim.tick);
+        });
+    });
+
+    let words: Vec<u64> = (0..8192).map(|i| i as u64 * 0x9E37_79B9).collect();
+    group.bench_function("state_hash", |b| {
+        b.iter(|| {
+            let mut hash = StateHash::new();
+            for &word in &words {
+                hash.add_u64(word);
+            }
+            black_box(hash.finish());
+        });
+    });
+
+    group.finish();
 }
 
-fn main() {
-    println!("NotMacro engine microbenchmarks (std::time only)");
-    println!("{:<22} {:>9}       {:>12}", "name", "iterations", "ns/op");
-
-    // Deterministic state hashing: the checksum primitive every game uses.
-    let words: Vec<u64> = (0..8192).map(|i| i as u64 * 0x9E37_79B9).collect();
-    bench("sim.state_hash", 2_000, || {
-        let mut hash = StateHash::new();
-        for &word in &words {
-            hash.add_u64(word);
-        }
-        black_box(hash.finish());
-    });
-
-    // Index-addressed parallel map: deterministic for any worker count.
+/// Index-addressed parallel map: deterministic for any worker count.
+fn jobs_benches(c: &mut Criterion) {
     let items: Vec<u64> = (0..4096).collect();
-    bench("jobs.par_map_4w", 500, || {
-        let out = par_map_deterministic(&items, 4, |index, value| index as u64 ^ value);
-        black_box(out.len());
+    let mut group = c.benchmark_group("engine.jobs");
+    group.throughput(Throughput::Elements(items.len() as u64));
+    group.bench_function("par_map_4w", |b| {
+        b.iter(|| {
+            let out = par_map_deterministic(&items, 4, |index, value| index as u64 ^ value);
+            black_box(out.len());
+        });
     });
+    group.finish();
+}
 
-    // Tick-driven animation frame selection.
+/// Tick-driven animation frame selection.
+fn anim_benches(c: &mut Criterion) {
     let clip = AnimationClip::new(
         (0..8)
             .map(|i| UvRect {
@@ -72,46 +82,89 @@ fn main() {
         true,
     );
     let mut animator = Animator::new(clip);
-    bench("anim.animator_update", 2_000_000, || {
-        animator.update();
-        black_box(animator.frame_index());
-    });
 
-    // Sectioned save encoding: 32 sections of 256 bytes.
+    let mut group = c.benchmark_group("engine.anim");
+    group.bench_function("animator_update", |b| {
+        b.iter(|| {
+            animator.update();
+            black_box(animator.frame_index());
+        });
+    });
+    group.finish();
+}
+
+/// Sectioned save encoding and decoding (32 sections of 256 bytes).
+fn persistence_benches(c: &mut Criterion) {
     let mut save = SectionedSave::new(0xDEAD_BEEF, 1234);
-    for key in 0..32 {
+    for key in 0..32u32 {
         save.insert(key, vec![key as u8; 256]);
     }
-    bench("persist.sectioned_encode", 2_000, || {
-        black_box(save.to_bytes().expect("encode").len());
-    });
-
     let encoded = save.to_bytes().expect("encode");
-    bench("persist.sectioned_decode", 2_000, || {
-        let decoded = SectionedSave::from_bytes(&encoded).expect("valid save");
-        black_box(decoded.len());
+
+    let mut group = c.benchmark_group("engine.persist");
+    group.bench_function("sectioned_encode", |b| {
+        b.iter(|| black_box(save.to_bytes().expect("encode").len()));
+    });
+    group.bench_function("sectioned_decode", |b| {
+        b.iter(|| {
+            let decoded = SectionedSave::from_bytes(&encoded).expect("valid save");
+            black_box(decoded.len());
+        });
+    });
+    group.finish();
+}
+
+/// CPU-side draw-command building and the batcher's bucket + radix sort.
+fn render_benches(c: &mut Criterion) {
+    let mut group = c.benchmark_group("engine.render");
+
+    group.throughput(Throughput::Elements(100_000));
+    group.bench_function("build_100k", |b| {
+        let mut commands: Vec<DrawCommand> = Vec::with_capacity(100_000);
+        b.iter(|| {
+            commands.clear();
+            for index in 0..100_000usize {
+                commands.push(DrawCommand::Rect {
+                    x: (index % 256) as f32,
+                    y: (index / 256) as f32,
+                    w: 8.0,
+                    h: 8.0,
+                    rotation: 0.0,
+                    color: [1.0; 4],
+                    layer: (index % 4) as i32,
+                });
+            }
+            black_box(commands.len());
+        });
     });
 
-    // CPU-side render command building: 100k `Rect`s into reserved capacity.
-    // `Renderer::submit` and `Batcher::rebuild` are crate-private and need a GL
-    // context, so the real batched path (CPU ordering + GPU draws) is measured
-    // by the windowed `instancing` example:
-    //   cargo run --release --example instancing -p notmacro-engine -- --entities 100000
-    // This case isolates the headless command-list cost.
-    let mut commands: Vec<DrawCommand> = Vec::with_capacity(100_000);
-    bench("render.build_100k", 50, || {
-        commands.clear();
-        for index in 0..100_000usize {
-            commands.push(DrawCommand::Rect {
-                x: (index % 256) as f32,
-                y: (index / 256) as f32,
-                w: 8.0,
-                h: 8.0,
-                rotation: 0.0,
-                color: [1.0; 4],
-                layer: (index % 4) as i32,
-            });
-        }
-        black_box(commands.len());
-    });
+    // Mixed layer/texture keys, the shape of a real sprite frame.
+    #[cfg(feature = "bench")]
+    {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let keys: Vec<(i32, u64)> = (0..10_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ((state % 64) as i32, (state >> 32) % 512)
+            })
+            .collect();
+        group.throughput(Throughput::Elements(keys.len() as u64));
+        group.bench_function("batcher_rebuild_10k", |b| {
+            b.iter(|| black_box(notmacro_engine::renderer::bench_rebuild(&keys)));
+        });
+    }
+
+    group.finish();
 }
+
+criterion_group!(
+    benches,
+    sim_benches,
+    jobs_benches,
+    anim_benches,
+    persistence_benches,
+    render_benches
+);
+criterion_main!(benches);

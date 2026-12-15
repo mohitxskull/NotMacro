@@ -1,8 +1,8 @@
 //! The [`SectionedSave`] container: encoding, decoding and tolerant loading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::persistence::codec::ByteWriter;
+use crate::persistence::codec::{self, ByteWriter};
 use crate::persistence::PersistenceError;
 
 use super::reader::SectionedReader;
@@ -23,6 +23,8 @@ pub struct SectionedSave {
     pub seed: u64,
     /// The tick the sections were captured at.
     pub tick: u64,
+    /// The schema tag the payloads follow (see [`SectionedSave::schema`]).
+    schema: Schema,
     /// Keyed payloads, one per key.
     sections: Vec<Section>,
     /// Canonical `key -> sections` position. Kept in sync by the methods.
@@ -33,21 +35,36 @@ pub struct SectionedSave {
 /// ordered sections. The cached `index` is derived state and never compared.
 impl PartialEq for SectionedSave {
     fn eq(&self, other: &Self) -> bool {
-        self.seed == other.seed && self.tick == other.tick && self.sections == other.sections
+        self.seed == other.seed
+            && self.tick == other.tick
+            && self.schema == other.schema
+            && self.sections == other.sections
     }
 }
 
 impl Eq for SectionedSave {}
 
 impl SectionedSave {
-    /// Creates an empty save for a simulation at `tick`.
+    /// Creates an empty save for a simulation at `tick`, tagged with
+    /// [`Schema::CURRENT`].
     pub fn new(seed: u64, tick: u64) -> Self {
+        Self::new_with_schema(seed, tick, Schema::CURRENT)
+    }
+
+    /// Creates an empty save tagged with an explicit schema.
+    pub fn new_with_schema(seed: u64, tick: u64, schema: Schema) -> Self {
         Self {
             seed,
             tick,
+            schema,
             sections: Vec::new(),
             index: BTreeMap::new(),
         }
+    }
+
+    /// The schema tag stored in the header.
+    pub fn schema(&self) -> Schema {
+        self.schema
     }
 
     /// Inserts `payload` under `key`, replacing the existing section if any.
@@ -99,24 +116,19 @@ impl SectionedSave {
         self.sections.is_empty()
     }
 
-    /// Encodes the save into the versioned binary container, tagged with
-    /// [`Schema::CURRENT`].
-    ///
-    /// This is exactly [`SectionedSave::to_bytes_with_schema`] with
-    /// `Schema::CURRENT`; use that method when writing data for a different
-    /// (but compatible) schema so the reader sees the tag the payloads
-    /// actually follow.
+    /// Encodes the save into the versioned binary container, tagged with the
+    /// schema this save carries.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PersistenceError> {
-        self.to_bytes_with_schema(Schema::CURRENT)
+        self.to_bytes_with_schema(self.schema)
     }
 
     /// Encodes the save into the versioned binary container with an explicit
     /// schema tag.
     ///
-    /// The [`SectionedReader`] only accepts tags compatible with
-    /// [`Schema::CURRENT`] (same id, version not newer), so `schema` is
-    /// typically the current tag or an older version of it. Everything else is
-    /// identical to [`SectionedSave::to_bytes`].
+    /// The [`SectionedReader`] only accepts tags compatible with the schema it
+    /// was given (same id, version not newer), so `schema` is typically the
+    /// save's own tag or an older version of it. Everything else is identical
+    /// to [`SectionedSave::to_bytes`].
     ///
     /// Layout (all integers little-endian):
     ///
@@ -132,33 +144,51 @@ impl SectionedSave {
     ///   len          u32
     ///   payload      [u8; len]
     /// ... repeated section_count times ...
+    /// checksum       u32      CRC-32 of every preceding byte
     /// ```
     pub fn to_bytes_with_schema(&self, schema: Schema) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
-        let mut writer = ByteWriter::new(&mut out);
-        writer.magic(SECTIONED_MAGIC);
-        writer.u16(SECTIONED_VERSION);
-        writer.u64(self.seed);
-        writer.u64(self.tick);
-        writer.u32(schema.id);
-        writer.u16(schema.version);
-        writer.len_u32(self.sections.len())?;
-        for section in &self.sections {
-            writer.u32(section.key);
-            writer.bytes(&section.payload)?;
+        {
+            let mut writer = ByteWriter::new(&mut out);
+            writer.magic(SECTIONED_MAGIC);
+            writer.u16(SECTIONED_VERSION);
+            writer.u64(self.seed);
+            writer.u64(self.tick);
+            writer.u32(schema.id);
+            writer.u16(schema.version);
+            writer.len_u32(self.sections.len())?;
+            for section in &self.sections {
+                writer.u32(section.key);
+                writer.bytes(&section.payload)?;
+            }
         }
+        codec::append_checksum(&mut out);
         Ok(out)
     }
 
     /// Decodes a save, rejecting bad magic, unknown versions, incompatible
-    /// schemas, truncation and trailing bytes.
+    /// schemas, a bad checksum, duplicate keys, truncation and trailing bytes.
     ///
-    /// Duplicate keys in the input are collapsed with last-one-wins semantics,
-    /// matching [`SectionedSave::insert`].
+    /// The header's schema tag is preserved on the returned save, so a later
+    /// [`SectionedSave::to_bytes`] writes the same tag back.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PersistenceError> {
-        let mut reader = SectionedReader::new(bytes)?;
-        let mut save = SectionedSave::new(reader.seed(), reader.tick());
+        Self::from_bytes_with_schema(bytes, Schema::CURRENT)
+    }
+
+    /// Decodes a save whose payloads follow the caller's `expected` schema.
+    ///
+    /// The stored tag must be compatible with `expected` (same id, not newer).
+    pub fn from_bytes_with_schema(
+        bytes: &[u8],
+        expected: Schema,
+    ) -> Result<Self, PersistenceError> {
+        let mut reader = SectionedReader::new_with_schema(bytes, expected)?;
+        let mut save =
+            SectionedSave::new_with_schema(reader.seed(), reader.tick(), reader.schema());
         while let Some(section) = reader.next_section()? {
+            if save.index.contains_key(&section.key) {
+                return Err(PersistenceError::DuplicateSection { key: section.key });
+            }
             save.insert(section.key, section.payload);
         }
         if !reader.is_empty() {
@@ -172,43 +202,73 @@ impl SectionedSave {
     /// Sections are merged into this save (same-key sections are replaced,
     /// other existing keys are kept), and unknown keys are loaded like any
     /// other. `on_error` is called for a section whose declared payload runs
-    /// past the end of the input; loading then stops because the recorded end
-    /// cannot be reached. Sections loaded before it remain in `self`.
+    /// past the end of the input, or for a duplicated key in the input; loading
+    /// then stops only for the truncated section, because the recorded end
+    /// cannot be reached.
     ///
-    /// Header errors (bad magic, unsupported container version or schema,
-    /// truncated header) and trailing bytes are returned as `Err`. A truncated
-    /// section is *not* returned as `Err`: it is reported through `on_error`
-    /// and the function succeeds with the sections that were complete.
+    /// `self` is only modified when this returns `Ok`: a header error or
+    /// trailing bytes leave it untouched, while the tolerant case (a truncated
+    /// section reported through `on_error`) commits the sections read before
+    /// it. A truncated section is *not* returned as `Err`.
     pub fn load_tolerant(
         &mut self,
         bytes: &[u8],
+        on_error: impl FnMut(u32, PersistenceError),
+    ) -> Result<(), PersistenceError> {
+        self.load_tolerant_with_schema(bytes, Schema::CURRENT, on_error)
+    }
+
+    /// [`SectionedSave::load_tolerant`] for a non-default `expected` schema.
+    pub fn load_tolerant_with_schema(
+        &mut self,
+        bytes: &[u8],
+        expected: Schema,
         mut on_error: impl FnMut(u32, PersistenceError),
     ) -> Result<(), PersistenceError> {
-        let mut reader = SectionedReader::new(bytes)?;
-        self.seed = reader.seed();
-        self.tick = reader.tick();
+        let mut reader = SectionedReader::new_with_schema(bytes, expected)?;
+        let seed = reader.seed();
+        let tick = reader.tick();
+        let schema = reader.schema();
+
+        // Stage everything first: the header and sections are committed only
+        // once the input is known to be loadable, so an error cannot leave the
+        // target half overwritten.
+        let mut loaded = Vec::new();
+        let mut seen = BTreeSet::new();
         loop {
-            let next = reader.next_section();
-            match next {
-                Ok(Some(section)) => self.insert(section.key, section.payload),
+            match reader.next_section() {
+                Ok(Some(section)) => {
+                    if !seen.insert(section.key) {
+                        on_error(
+                            section.key,
+                            PersistenceError::DuplicateSection { key: section.key },
+                        );
+                    }
+                    loaded.push(section);
+                }
                 Ok(None) => {
-                    return if reader.is_empty() {
-                        Ok(())
-                    } else {
-                        Err(PersistenceError::TrailingBytes)
-                    };
+                    if !reader.is_empty() {
+                        return Err(PersistenceError::TrailingBytes);
+                    }
+                    break;
                 }
-                Err(error) => {
-                    return match reader.current_key() {
-                        Some(key) => {
-                            on_error(key, error);
-                            Ok(())
-                        }
-                        None => Err(error),
-                    };
-                }
+                Err(error) => match reader.current_key() {
+                    Some(key) => {
+                        on_error(key, error);
+                        break;
+                    }
+                    None => return Err(error),
+                },
             }
         }
+
+        self.seed = seed;
+        self.tick = tick;
+        self.schema = schema;
+        for section in loaded {
+            self.insert(section.key, section.payload);
+        }
+        Ok(())
     }
 
     /// Calls `handler` for every section, collecting the failures.

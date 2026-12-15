@@ -59,8 +59,10 @@ struct StreamShared {
 /// Build an output stream for the device's sample format.
 ///
 /// The `build!` arm that runs owns `rx`, `engine`, and the listener atomics and
-/// moves them into the callback closure. Each callback only drains events,
-/// renders frames, and writes samples — it never allocates or blocks.
+/// moves them into the callback closure. Each callback drains events, renders
+/// frames and writes samples. It is wrapped in `catch_unwind`: a panic in the
+/// real-time callback must never unwind into cpal or across an FFI boundary, so
+/// on panic the callback goes silent for that block instead.
 fn build_stream_for_format(
     device: &Device,
     config: StreamConfig,
@@ -83,25 +85,46 @@ fn build_stream_for_format(
                 .build_output_stream::<$sample, _, _>(
                     config,
                     move |data: &mut [$sample], _: &cpal::OutputCallbackInfo| {
-                        let lx = f32::from_bits(listener_x.load(Ordering::Relaxed));
-                        let ly = f32::from_bits(listener_y.load(Ordering::Relaxed));
-                        engine.drain_events(&rx, lx, ly);
-                        // Cache per-voice spatial and bus gains once for the
-                        // whole callback block instead of once per sample.
-                        engine.begin_block(lx, ly);
-                        for frame in data.chunks_mut(channels) {
-                            let (left, right) = engine.render_frame();
-                            write_sample(&mut frame[0], left);
-                            if channels >= 2 {
-                                write_sample(&mut frame[1], right);
-                                // Any extra channels get a centered mono fold-down.
-                                for sample in frame.iter_mut().skip(2) {
-                                    write_sample(sample, (left + right) * 0.5);
+                        // AssertUnwindSafe is acceptable: the synth state is
+                        // reset/rebuilt per voice and the buffer is overwritten
+                        // with silence below on the error path.
+                        let rendered =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let lx = f32::from_bits(listener_x.load(Ordering::Relaxed));
+                                let ly = f32::from_bits(listener_y.load(Ordering::Relaxed));
+                                engine.drain_events(&rx, lx, ly);
+                                // Cache per-voice spatial and bus gains once for
+                                // the whole callback block, not once per sample.
+                                engine.begin_block(lx, ly);
+                                for frame in data.chunks_mut(channels) {
+                                    let (left, right) = engine.render_frame();
+                                    if let Some(sample) = frame.get_mut(0) {
+                                        write_sample(sample, left);
+                                    }
+                                    if channels >= 2 {
+                                        if let Some(sample) = frame.get_mut(1) {
+                                            write_sample(sample, right);
+                                        }
+                                        // Extra channels get a centred fold-down.
+                                        for sample in frame.iter_mut().skip(2) {
+                                            write_sample(sample, (left + right) * 0.5);
+                                        }
+                                    }
                                 }
+                            }));
+                        if rendered.is_err() {
+                            // A panic in the audio thread would otherwise kill
+                            // the stream or abort across FFI. Output silence.
+                            for sample in data.iter_mut() {
+                                *sample = <$sample as cpal::Sample>::EQUILIBRIUM;
                             }
                         }
                     },
-                    |err| log::warn!("NotMacro audio stream error: {err}"),
+                    |_err| {
+                        // No logging here: the error callback can run on the
+                        // audio thread, where allocation and locking are not
+                        // real-time safe.
+                    },
                     None,
                 )
                 .ok()
