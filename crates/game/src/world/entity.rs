@@ -11,6 +11,32 @@ use super::StableId;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Team(pub u8);
 
+impl Team {
+    /// Dense index into per-team tables, or `None` for an unknown team.
+    ///
+    /// Every `[_; TEAM_COUNT]` indexing must go through this (or an explicit
+    /// range check): a corrupt save or network byte must never index out of
+    /// bounds.
+    #[inline]
+    pub fn index(self) -> Option<usize> {
+        let index = self.0 as usize;
+        (index < super::TEAM_COUNT).then_some(index)
+    }
+
+    /// Validates a raw team byte, returning it on error.
+    ///
+    /// Used at deserialisation boundaries (saves, commands) so an invalid team
+    /// becomes a decode error instead of a live [`Team`].
+    #[inline]
+    pub fn try_new(value: u8) -> Result<Self, u8> {
+        let team = Self(value);
+        match team.index() {
+            Some(_) => Ok(team),
+            None => Err(value),
+        }
+    }
+}
+
 /// The two unit types in the vertical slice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum UnitKind {

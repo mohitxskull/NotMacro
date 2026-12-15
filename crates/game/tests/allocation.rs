@@ -37,17 +37,24 @@ fn delta(before: AllocCounters, after: AllocCounters) -> (usize, usize) {
 /// which is what allocated), and the per-tick sorts are unstable, which does
 /// not allocate.
 const MEASURED_TICKS: usize = 120;
-/// Warm-up ticks: long enough for the AI, path cache, event queues and every
-/// scratch vector to reach their steady-state capacity.
-const WARMUP_TICKS: usize = 600;
+/// Warm-up ticks: long enough for the AI, path cache, event queues, ECS entity
+/// allocator and every scratch vector to reach their steady-state capacity at
+/// the 3,000-unit slice.
+const WARMUP_TICKS: usize = 1_500;
 
 #[test]
 fn steady_state_ticking_and_draw_commands_do_not_allocate() {
     let mut game = Game::new(0x000A_110C);
+    // Reusable event buffers, exactly like the app frame: drain every tick
+    // without giving the queue's capacity away.
+    let mut events = Vec::new();
+    let mut build_events = Vec::new();
     {
         let _warmup = scope("warmup");
         for _ in 0..WARMUP_TICKS {
             game.tick();
+            game.drain_events_into(&mut events);
+            game.drain_build_events_into(&mut build_events);
         }
     }
     let units = game.unit_count();
@@ -59,6 +66,8 @@ fn steady_state_ticking_and_draw_commands_do_not_allocate() {
     for _ in 0..MEASURED_TICKS {
         let start = counters();
         game.tick();
+        game.drain_events_into(&mut events);
+        game.drain_build_events_into(&mut build_events);
         per_tick.push(delta(start, counters()));
     }
     let after = counters();

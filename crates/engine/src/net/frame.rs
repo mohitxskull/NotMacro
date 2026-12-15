@@ -20,20 +20,28 @@ const HELLO: u8 = 0;
 const INPUT: u8 = 1;
 const CHECKSUM: u8 = 2;
 
-/// Writes the handshake announcing `local` to the peer.
-pub(crate) fn write_hello(stream: &mut TcpStream, local: PlayerId) -> io::Result<()> {
+/// Writes the handshake announcing `local` and its connection `sequence`.
+///
+/// The sequence is monotonic per sender, so the receiver can order a
+/// reconnecting peer's connections even if the OS delivers them out of order.
+pub(crate) fn write_hello(
+    stream: &mut TcpStream,
+    local: PlayerId,
+    sequence: u64,
+) -> io::Result<()> {
     let mut body = Vec::new();
     let mut writer = ByteWriter::new(&mut body);
     writer.u8(HELLO);
     writer.u16(local.get());
+    writer.u64(sequence);
     write_frame(stream, &body)
 }
 
-/// Reads the peer's handshake and returns its player id.
+/// Reads the peer's handshake and returns its player id and sequence.
 ///
 /// Uses the blocking path: the caller sets a handshake read timeout, and any
 /// timeout aborts the connection (there is no in-progress frame to preserve).
-pub(crate) fn read_hello(stream: &mut TcpStream) -> io::Result<PlayerId> {
+pub(crate) fn read_hello(stream: &mut TcpStream) -> io::Result<(PlayerId, u64)> {
     let body = read_frame_once(stream)?;
     let mut reader = ByteReader::new(&body);
     let tag = codec(reader.u8())?;
@@ -41,8 +49,9 @@ pub(crate) fn read_hello(stream: &mut TcpStream) -> io::Result<PlayerId> {
         return Err(protocol("expected a hello frame"));
     }
     let player = codec(reader.u16())?;
+    let sequence = codec(reader.u64())?;
     codec(reader.finish())?;
-    Ok(PlayerId::new(player))
+    Ok((PlayerId::new(player), sequence))
 }
 
 /// Writes one lockstep message.
@@ -75,9 +84,13 @@ pub(crate) fn write_message(stream: &mut TcpStream, message: &Message) -> io::Re
 ///
 /// `shutdown` is polled between short reads so a blocked reader can exit
 /// promptly instead of waiting for the OS to unblock the socket.
-pub(crate) fn read_message(stream: &mut TcpStream, shutdown: &AtomicBool) -> io::Result<Message> {
-    let body = read_frame(stream, shutdown)?;
-    let mut reader = ByteReader::new(&body);
+pub(crate) fn read_message(
+    stream: &mut TcpStream,
+    shutdown: &AtomicBool,
+    buffer: &mut Vec<u8>,
+) -> io::Result<Message> {
+    read_frame_into(stream, shutdown, buffer)?;
+    let mut reader = ByteReader::new(buffer);
     let tag = codec(reader.u8())?;
     let message = match tag {
         INPUT => {
@@ -127,16 +140,21 @@ fn read_frame_once(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     Ok(body)
 }
 
-fn read_frame(stream: &mut TcpStream, shutdown: &AtomicBool) -> io::Result<Vec<u8>> {
+/// Reads one frame into `buffer`, reusing its capacity across messages.
+fn read_frame_into(
+    stream: &mut TcpStream,
+    shutdown: &AtomicBool,
+    buffer: &mut Vec<u8>,
+) -> io::Result<()> {
     let mut length = [0u8; 4];
     read_exact_polling(stream, &mut length, shutdown)?;
     let length = u32::from_le_bytes(length) as usize;
     if length == 0 || length > MAX_FRAME_BYTES {
         return Err(protocol("invalid incoming frame length"));
     }
-    let mut body = vec![0u8; length];
-    read_exact_polling(stream, &mut body, shutdown)?;
-    Ok(body)
+    buffer.clear();
+    buffer.resize(length, 0);
+    read_exact_polling(stream, buffer, shutdown)
 }
 
 /// Fills `buffer` completely, retrying through read timeouts.

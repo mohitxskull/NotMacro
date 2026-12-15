@@ -327,9 +327,9 @@ impl Resources {
                 if let Some(tex) = self.textures.remove(texture) {
                     self.pending_textures.push(tex);
                 }
-                return Err(EngineError::message(format!(
-                    "framebuffer incomplete (status 0x{status:X})"
-                )));
+                // Structured so callers can tell "this format is not
+                // colour-renderable" apart from genuine allocation failures.
+                return Err(EngineError::FramebufferIncomplete { status });
             }
             fb
         };

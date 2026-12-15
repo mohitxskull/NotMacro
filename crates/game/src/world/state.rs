@@ -15,7 +15,7 @@ impl Game {
             ecs: Ecs::new(),
             identity: IdentityState {
                 next_id: 0,
-                index: identity::StableIndex::default(),
+                index: identity::StableIndex::with_capacity(identity::ID_SLOT_RESERVE),
             },
             world: WorldState {
                 tiles,

@@ -34,8 +34,15 @@ struct Slot<T> {
 /// # Determinism
 ///
 /// Cells are visited in ascending row-major order and entries inside a cell
-/// keep insertion order, so iteration is fully determined by the sequence of
-/// index operations.
+/// follow their handle slot index, so iteration is fully determined by the
+/// sequence of index operations.
+///
+/// Slots are recycled: after a [`SpatialIndex::remove`], the freed slot is
+/// handed to the next [`SpatialIndex::insert`]. A cell's order is therefore
+/// insertion order only until something is removed - a recycled slot sorts at
+/// its old (low) index, ahead of entries inserted after it. This is
+/// deterministic, but callers that need strict insertion order must key on
+/// their own sequence number rather than relying on iteration order.
 pub struct SpatialIndex<T> {
     grid: Grid,
     /// Generation of the current grouping; bumped by every [`Self::finish`].
@@ -266,9 +273,10 @@ impl<T> SpatialIndex<T> {
         }
     }
 
-    /// Live entries in `cell`, in insertion order.
+    /// Live entries in `cell`, in handle-slot order.
     ///
-    /// Requires a preceding [`SpatialIndex::finish`].
+    /// This is insertion order until a slot is recycled; see the type-level
+    /// determinism notes. Requires a preceding [`SpatialIndex::finish`].
     pub fn cell(&self, cell: usize) -> impl Iterator<Item = &T> {
         debug_assert!(!self.dirty, "call finish() before querying");
         let (start, len) = if cell < self.stamps.len() && self.stamps[cell] == self.epoch {
@@ -328,24 +336,32 @@ impl<T> SpatialIndex<T> {
     pub fn for_each_in_circle(&self, center: (i32, i32), radius: i32, mut f: impl FnMut(&T)) {
         debug_assert!(!self.dirty, "call finish() before querying");
         let radius = radius.max(0);
-        let limit = radius as i64 * radius as i64;
-        let cell_size = self.grid.cell_size() as i64;
+        let limit = i64::from(radius) * i64::from(radius);
+        let cell_size = i64::from(self.grid.cell_size());
         let (cx, cy) = self.grid.cell_coords(center.0, center.1);
-        let max_ring = (radius as i64 / cell_size) as i32 + 2;
+        // Rings past the grid's own reach emit no cells, so clamp there: a
+        // huge radius must not turn into a multi-billion iteration loop.
+        let reach = i64::from(
+            cx.max(self.grid.cells_w() - 1 - cx)
+                .max(cy.max(self.grid.cells_h() - 1 - cy))
+                .max(0),
+        ) + 1;
+        let max_ring = (i64::from(radius) / cell_size + 2).min(reach);
         for ring in 0..=max_ring {
             // Any cell of this ring is at least (ring - 1) cells away.
-            let lower = ((ring - 1).max(0) as i64) * cell_size;
-            if lower * lower > limit {
+            let lower = (ring - 1).max(0) * cell_size;
+            if lower.saturating_mul(lower) > limit {
                 break;
             }
-            self.grid.for_each_cell_in_ring(cx, cy, ring, |cell| {
-                let (x, y) = self.grid.cell_xy(cell);
-                if self.grid.cell_distance_sq(center, x, y) <= limit {
-                    for value in self.cell(cell) {
-                        f(value);
+            self.grid
+                .for_each_cell_in_ring(cx, cy, ring as i32, |cell| {
+                    let (x, y) = self.grid.cell_xy(cell);
+                    if self.grid.cell_distance_sq(center, x, y) <= limit {
+                        for value in self.cell(cell) {
+                            f(value);
+                        }
                     }
-                }
-            });
+                });
         }
     }
 

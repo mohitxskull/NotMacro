@@ -259,10 +259,13 @@ impl InputBuffer {
                 .next_back()
                 .map(|(_, payload)| payload.clone())
         } else {
+            // Each player keeps its own last-known value: the newest remote
+            // frame may belong to another player entirely, so scan backwards
+            // until this player appears.
             self.remote
                 .range(..=tick)
-                .next_back()
-                .and_then(|(_, frame)| frame.inputs.get(&player))
+                .rev()
+                .find_map(|(_, frame)| frame.inputs.get(&player))
                 .cloned()
         }
     }
@@ -306,6 +309,24 @@ mod tests {
             &[9],
             "remote input is predicted"
         );
+    }
+
+    #[test]
+    fn prediction_keeps_each_players_last_confirmed_input() {
+        // Regression: the newest remote frame belongs to p2, but p1's last
+        // confirmed input is older and must still be predicted.
+        let players = [PlayerId::new(0), PlayerId::new(1), PlayerId::new(2)];
+        let mut buffer = InputBuffer::new(PlayerId::new(0), players).unwrap();
+        buffer.submit_remote(0, PlayerId::new(1), [11u8]).unwrap();
+        buffer.submit_remote(5, PlayerId::new(2), [22u8]).unwrap();
+
+        let frame = buffer.inputs_for(6);
+        assert_eq!(
+            frame.get(PlayerId::new(1)),
+            &[11],
+            "p1 repeats its tick-0 input even though tick 5 is newer"
+        );
+        assert_eq!(frame.get(PlayerId::new(2)), &[22]);
     }
 
     #[test]

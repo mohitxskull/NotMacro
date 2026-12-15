@@ -35,12 +35,34 @@ pub enum BuildEvent {
 
 impl Game {
     /// Takes all queued audio events. The queue is empty afterwards.
+    ///
+    /// Allocates on the next event: prefer [`Game::drain_events_into`] in a
+    /// per-frame loop.
     pub fn drain_events(&mut self) -> Vec<GameEvent> {
         std::mem::take(&mut self.events)
     }
 
+    /// Moves all queued audio events into `out`, keeping one reusable buffer.
+    ///
+    /// `out` is cleared and swapped with the queue, so the queue keeps `out`'s
+    /// previous capacity: a caller that reuses `out` every frame never
+    /// allocates for events.
+    pub fn drain_events_into(&mut self, out: &mut Vec<GameEvent>) {
+        out.clear();
+        std::mem::swap(out, &mut self.events);
+    }
+
     /// Takes all queued build/production events. The queue is empty afterwards.
+    ///
+    /// Allocates on the next event: prefer [`Game::drain_build_events_into`].
     pub fn drain_build_events(&mut self) -> Vec<BuildEvent> {
         std::mem::take(&mut self.build_events)
+    }
+
+    /// Moves all queued build/production events into `out`, keeping one
+    /// reusable buffer (see [`Game::drain_events_into`]).
+    pub fn drain_build_events_into(&mut self, out: &mut Vec<BuildEvent>) {
+        out.clear();
+        std::mem::swap(out, &mut self.build_events);
     }
 }

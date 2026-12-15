@@ -31,16 +31,31 @@ pub(super) fn create_target(
 }
 
 /// Create the light-accumulation target in 16-bit float so additive light can
-/// exceed `1.0`, falling back to RGBA8 when the driver cannot render to
-/// half-float colour buffers.
+/// exceed `1.0`, falling back to RGBA8 only when the driver reports the format
+/// as not colour-renderable.
+///
+/// Returns the format actually allocated so [`LightMap`] can expose it.
+/// Allocation failures (out of memory, driver errors) propagate instead of
+/// being masked by a second attempt.
 pub(super) fn create_light_target(
     gl: &glow::Context,
     resources: &mut Resources,
     width: u32,
     height: u32,
-) -> Result<(RenderTarget, glow::Framebuffer), EngineError> {
-    create_target(gl, resources, width, height, RenderTargetFormat::Rgba16F)
-        .or_else(|_| create_target(gl, resources, width, height, RenderTargetFormat::Rgba8))
+) -> Result<(RenderTarget, glow::Framebuffer, RenderTargetFormat), EngineError> {
+    match create_target(gl, resources, width, height, RenderTargetFormat::Rgba16F) {
+        Ok((target, framebuffer)) => Ok((target, framebuffer, RenderTargetFormat::Rgba16F)),
+        Err(EngineError::FramebufferIncomplete { status }) => {
+            log::warn!(
+                "RGBA16F light target is not colour-renderable (framebuffer status \
+                 0x{status:X}); falling back to RGBA8, light values clamp to 1.0"
+            );
+            let (target, framebuffer) =
+                create_target(gl, resources, width, height, RenderTargetFormat::Rgba8)?;
+            Ok((target, framebuffer, RenderTargetFormat::Rgba8))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 impl LightMap {
@@ -61,8 +76,14 @@ impl LightMap {
         if (width, height) == (self.width, self.height) {
             return;
         }
+        // A snapshot taken before a light pass may still reference the targets
+        // being replaced. Put the caller's state back before deleting them.
+        if let Some(saved) = self.saved.take() {
+            unsafe { saved.restore(gl) };
+        }
 
-        let Ok((target, framebuffer)) = create_light_target(gl, resources, width, height) else {
+        let Ok((target, framebuffer, format)) = create_light_target(gl, resources, width, height)
+        else {
             return;
         };
         let Ok((lit, lit_framebuffer)) =
@@ -76,6 +97,7 @@ impl LightMap {
         resources.remove_render_target(self.lit);
         self.target = target;
         self.framebuffer = framebuffer;
+        self.format = format;
         self.lit = lit;
         self.lit_framebuffer = lit_framebuffer;
         self.width = width;

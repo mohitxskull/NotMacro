@@ -3,11 +3,8 @@
 use notmacro_engine::prelude::{CellRect, Position, SpatialIndex};
 
 use crate::world::map::{MAP_H, MAP_W};
-use crate::world::scratch::SpatialEntry;
-use crate::world::{StableId, Team};
-
-/// Side of the legacy broadphase block, in tiles.
-const QUERY_CELL: i32 = 16;
+use crate::world::scratch::{SpatialEntry, QUERY_CELL, SPATIAL_BLOCKS_H, SPATIAL_BLOCKS_W};
+use crate::world::{StableId, Team, TEAM_COUNT};
 
 /// The legacy 3x3-block query footprint that defines combat behaviour.
 ///
@@ -25,16 +22,8 @@ pub(super) struct QueryRect {
 impl QueryRect {
     /// The footprint around `pos`, clamped to the map, in grid cells.
     pub(super) fn around(pos: Position) -> Self {
-        let bx = pos
-            .x
-            .div_euclid(QUERY_CELL)
-            .clamp(0, MAP_W / QUERY_CELL - 1)
-            * QUERY_CELL;
-        let by = pos
-            .y
-            .div_euclid(QUERY_CELL)
-            .clamp(0, MAP_H / QUERY_CELL - 1)
-            * QUERY_CELL;
+        let bx = pos.x.div_euclid(QUERY_CELL).clamp(0, SPATIAL_BLOCKS_W - 1) * QUERY_CELL;
+        let by = pos.y.div_euclid(QUERY_CELL).clamp(0, SPATIAL_BLOCKS_H - 1) * QUERY_CELL;
         Self {
             min_cx: (bx - QUERY_CELL).max(0),
             max_cx: (bx + 2 * QUERY_CELL - 1).min(MAP_W - 1),
@@ -59,6 +48,36 @@ impl QueryRect {
             .max(self.max_cx - cx)
             .max(cy - self.min_cy)
             .max(self.max_cy - cy)
+    }
+
+    /// The legacy block range `(min_x, max_x, min_y, max_y)` covered.
+    fn block_range(&self) -> (i32, i32, i32, i32) {
+        (
+            self.min_cx / QUERY_CELL,
+            self.max_cx / QUERY_CELL,
+            self.min_cy / QUERY_CELL,
+            self.max_cy / QUERY_CELL,
+        )
+    }
+
+    /// Whether any entry of a team other than `team` lives in the blocks the
+    /// rectangle covers.
+    ///
+    /// The search only ever considers entries inside this rectangle, so when
+    /// this returns false the answer is `None` without touching the grid.
+    fn has_enemy(&self, team_blocks: &[u32], team: Team) -> bool {
+        let (bx0, bx1, by0, by1) = self.block_range();
+        for by in by0..=by1 {
+            for bx in bx0..=bx1 {
+                let base = (by as usize * SPATIAL_BLOCKS_W as usize + bx as usize) * TEAM_COUNT;
+                for other in 0..TEAM_COUNT {
+                    if other != team.0 as usize && team_blocks[base + other] > 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 }
 
@@ -101,11 +120,19 @@ pub(super) fn nearest_enemy(
     pos: Position,
     team: Team,
     grid: &SpatialIndex<SpatialEntry>,
+    team_blocks: &[u32],
     range: i32,
 ) -> Option<StableId> {
     let limit = range as i64 * range as i64;
     let geometry = grid.grid();
     let rect = QueryRect::around(pos);
+    // Coarse rejection: the search is confined to the rectangle, so if no
+    // enemy is in its blocks there is nothing to find. This is the common case
+    // for most units while the armies are apart, and it turns a full ring walk
+    // into nine block lookups.
+    if !rect.has_enemy(team_blocks, team) {
+        return None;
+    }
     let (cx, cy) = geometry.cell_coords(pos.x, pos.y);
     let max_ring = rect.max_ring(cx, cy);
     let mut best: Option<(i64, StableId)> = None;
@@ -166,7 +193,7 @@ pub(super) fn integer_sqrt(value: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::scratch::SpatialEntry;
+    use crate::world::scratch::{block_index, SpatialEntry, SPATIAL_BLOCKS};
     use notmacro_engine::prelude::{Ecs, Grid};
 
     const RANGE: i32 = 24;
@@ -237,7 +264,9 @@ mod tests {
         let mut ecs = Ecs::new();
         let entity = ecs.spawn(());
 
-        let mut grid = SpatialIndex::new(Grid::new(MAP_W, MAP_H, 1));
+        let mut grid =
+            SpatialIndex::new(Grid::new(MAP_W, MAP_H, 1).expect("map fits a spatial grid"));
+        let mut team_blocks = vec![0u32; SPATIAL_BLOCKS * TEAM_COUNT];
         let mut state = 0x1234_5678_9ABC_DEF0u64;
         let mut next = move || {
             state ^= state << 13;
@@ -249,15 +278,17 @@ mod tests {
             // Cluster around the middle so cells hold several entries.
             let x = 80 + (next() % 96) as i32;
             let y = 80 + (next() % 96) as i32;
+            let team = Team((id % 2) as u8);
             grid.insert(
                 (x, y),
                 SpatialEntry {
                     entity,
                     stable: StableId::new(id),
                     pos: Position::new(x, y),
-                    team: Team((id % 2) as u8),
+                    team,
                 },
             );
+            team_blocks[block_index(x, y) * TEAM_COUNT + team.0 as usize] += 1;
         }
         grid.finish();
 
@@ -266,7 +297,7 @@ mod tests {
                 let pos = Position::new(x, y);
                 for team in [Team(0), Team(1)] {
                     assert_eq!(
-                        nearest_enemy(pos, team, &grid, RANGE),
+                        nearest_enemy(pos, team, &grid, &team_blocks, RANGE),
                         brute_force(pos, team, &grid),
                         "search diverged at ({x}, {y}) for team {} ({count} entries)",
                         team.0

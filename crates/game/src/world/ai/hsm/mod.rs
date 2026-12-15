@@ -122,7 +122,7 @@ impl AiManager {
 
     /// Runs one decision cycle against `game`.
     ///
-    /// This builds a disjoint-field [`AiWorld`] view; inside the game's own
+    /// This builds a disjoint-field `AiWorld` view; inside the game's own
     /// tick the manager is borrowed separately from the rest of the state.
     pub fn update(&mut self, game: &mut Game) -> AiState {
         let mut world = game.ai_world();
@@ -184,7 +184,7 @@ impl Game {
 
     /// Runs one AI decision cycle through the disjoint-field split.
     ///
-    /// This is the ergonomic wrapper over [`Game::ai_world`]: the manager and
+    /// This is the ergonomic wrapper over `Game::ai_world`: the manager and
     /// the world state it touches are borrowed separately, instead of
     /// [`AiManager::update`] re-borrowing the whole game.
     pub fn run_ai(&mut self) -> AiState {

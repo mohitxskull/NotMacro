@@ -15,8 +15,11 @@ pub const PLAYER_TEAM: u8 = 0;
 const INFANTRY_HEALTH: i32 = 60;
 /// Hit points of a fresh tank unit.
 const TANK_HEALTH: i32 = 160;
-const PER_TEAM_INFANTRY: i32 = 75;
-const PER_TEAM_TANKS: i32 = 75;
+/// Units of each kind per team: 1,500 per team puts the slice at 3,000 units,
+/// the first rung of the scale ladder. The rally area is unchanged, so the
+/// slice is also ten times denser than the 300-unit one.
+const PER_TEAM_INFANTRY: i32 = 750;
+const PER_TEAM_TANKS: i32 = 750;
 
 /// Maximum spawn offset (in tiles) from a team's rally centre, on each axis.
 const SPAWN_SPREAD: i32 = 28;

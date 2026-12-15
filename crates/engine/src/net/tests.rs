@@ -60,6 +60,40 @@ fn checksums_and_large_payloads_round_trip() {
 }
 
 #[test]
+fn reconnecting_peer_stays_in_order() {
+    let mut a = TcpTransport::bind(PlayerId::new(0)).unwrap();
+    let mut b = TcpTransport::bind(PlayerId::new(1)).unwrap();
+    let address = b.local_addr().unwrap();
+
+    a.connect(b.local(), address).unwrap();
+    b.accept_pending().unwrap();
+    // Queue enough work on the first connection that its reader is very
+    // unlikely to finish before the replacement connection is accepted.
+    const OLD: u64 = 128;
+    for tick in 0..OLD {
+        a.send(
+            b.local(),
+            Message::input(tick, a.local(), vec![tick as u8; 4096]),
+        );
+    }
+    a.connect(b.local(), address).unwrap();
+    b.accept_pending().unwrap();
+    for tick in OLD..OLD + 8 {
+        a.send(b.local(), Message::input(tick, a.local(), vec![tick as u8]));
+    }
+
+    for tick in 0..OLD + 8 {
+        let (from, message) = recv(&mut b, TIMEOUT).expect("message arrives");
+        assert_eq!(from, a.local());
+        assert_eq!(
+            message.tick(),
+            tick,
+            "the old connection must drain before the new generation delivers"
+        );
+    }
+}
+
+#[test]
 fn messages_sent_before_connect_are_flushed() {
     let mut a = TcpTransport::bind(PlayerId::new(0)).unwrap();
     let mut b = TcpTransport::bind(PlayerId::new(1)).unwrap();

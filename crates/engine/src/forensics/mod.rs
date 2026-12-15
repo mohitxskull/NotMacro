@@ -80,7 +80,9 @@ pub struct Divergence {
 
 /// Finds the first divergence between two tick-sorted checksum logs.
 ///
-/// The logs are walked together by tick, so entries may be missing on either
+/// Both slices must be sorted ascending by tick; [`parse_checksum_log`]
+/// guarantees that for text logs. The logs are walked together by tick, so
+/// entries may be missing on either
 /// side (that is reported as [`DivergenceKind::MissingActual`] or
 /// [`DivergenceKind::MissingExpected`]). If a log repeats a tick, the first
 /// entry for that tick is the one compared. Returns `None` when every tick

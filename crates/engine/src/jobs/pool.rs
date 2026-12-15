@@ -50,8 +50,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+mod depth;
+mod scope;
+
+use depth::{job_depth, JobDepthGuard};
+
+/// Shared FIFO queue plus the number of jobs currently executing.
+///
+/// `running` is only read or written while holding `PoolInner::queue`'s mutex,
+/// so a helper deciding whether it may run a job cannot race a worker starting
+/// one.
+struct Queue {
+    jobs: VecDeque<Job>,
+    running: usize,
+}
+
 struct PoolInner {
-    queue: Mutex<VecDeque<Job>>,
+    queue: Mutex<Queue>,
     /// Workers wait here for new jobs.
     ready: Condvar,
     /// Scope bodies wait here for completions (or newly queued work they may
@@ -125,7 +140,10 @@ impl JobPool {
     pub fn try_new(workers: usize) -> std::io::Result<Self> {
         let workers = workers.max(1);
         let inner = Arc::new(PoolInner {
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(Queue {
+                jobs: VecDeque::new(),
+                running: 0,
+            }),
             ready: Condvar::new(),
             progress: Condvar::new(),
             shutdown: AtomicBool::new(false),
@@ -136,7 +154,7 @@ impl JobPool {
             let worker_inner = Arc::clone(&inner);
             let spawned = thread::Builder::new()
                 .name(format!("notmacro-job-{index}"))
-                .spawn(move || worker_loop(&worker_inner));
+                .spawn(move || worker_loop(&worker_inner, workers));
             match spawned {
                 Ok(handle) => handles.push(handle),
                 Err(error) => {
@@ -190,6 +208,13 @@ impl JobPool {
     /// scopes), so the call returns only once the whole descendant tree has
     /// completed. The first panic from the scope body or from a job is resumed
     /// on the caller after all jobs have finished.
+    ///
+    /// While waiting, the caller helps run queued jobs. A top-level caller does
+    /// so only while fewer than `workers` jobs are executing, so helping never
+    /// raises real parallelism above the pool size. A caller that is itself
+    /// inside a job (a nested scope) may exceed that count by one, because its
+    /// own job occupies a slot while it is blocked here; without that a
+    /// one-worker pool could deadlock.
     pub fn scope<'scope, F, R>(&self, f: F) -> R
     where
         F: FnOnce(&Scope<'scope>) -> R,
@@ -215,9 +240,22 @@ impl JobPool {
         // signals it, so there is no lost wakeup and no timeout is needed.
         loop {
             let mut queue = lock(&self.inner.queue);
-            if let Some(job) = queue.pop_front() {
+            // A top-level caller only helps when a worker slot is free:
+            // helping must not raise real parallelism above `workers`. A
+            // thread already inside a job (nested scope) must always be
+            // allowed to help, because its own job occupies a slot while it
+            // is blocked here.
+            let may_help = queue.running < self.workers || job_depth() > 0;
+            let job = if may_help {
+                queue.jobs.pop_front()
+            } else {
+                None
+            };
+            if let Some(job) = job {
+                queue.running += 1;
                 drop(queue);
                 run_job(&self.inner, job);
+                finish_job(&self.inner);
                 continue;
             }
             let mut pending = lock(&state.pending);
@@ -272,61 +310,9 @@ pub struct Scope<'scope> {
     marker: PhantomData<&'scope mut &'scope ()>,
 }
 
-impl<'scope> Clone for Scope<'scope> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-            state: Arc::clone(&self.state),
-            marker: PhantomData,
-        }
-    }
-}
-
-impl<'scope> Scope<'scope> {
-    /// Queues `job`, which may borrow data living at least as long as `'scope`.
-    pub fn spawn<F>(&self, job: F)
-    where
-        F: FnOnce() + Send + 'scope,
-    {
-        {
-            let mut pending = lock(&self.state.pending);
-            assert!(*pending != CLOSED, "cannot spawn into a finished scope");
-            *pending += 1;
-        }
-        let wrapper_state = Arc::clone(&self.state);
-        let wrapper_inner = Arc::clone(&self.inner);
-        // SAFETY: `Scope` is invariant in `'scope`, and `JobPool::scope`
-        // closes the counter (sets it to `CLOSED`) only after `pending` reached
-        // zero, refusing any later spawn. Every job increments `pending` before
-        // it is queued and a `JobCompletion` guard decrements it after it
-        // finishes (even on unwind), and a descendant increments it before its
-        // parent decrements, so the counter cannot reach zero while any job that
-        // borrows `'scope` data can still run. The `scope` body also waits on the
-        // panic path, so borrowed data is alive for every use even when a job
-        // unwinds. The erased lifetime is never observed by the job itself.
-        let job: Job =
-            unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'scope>, Job>(Box::new(job)) };
-        push(
-            &self.inner,
-            Box::new(move || {
-                let _completion = JobCompletion {
-                    state: Arc::clone(&wrapper_state),
-                    inner: Arc::clone(&wrapper_inner),
-                };
-                if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
-                    let mut slot = lock(&wrapper_state.panic);
-                    if slot.is_none() {
-                        *slot = Some(payload);
-                    }
-                }
-            }),
-        );
-    }
-}
-
 fn push(inner: &PoolInner, job: Job) {
     let mut queue = lock(&inner.queue);
-    queue.push_back(job);
+    queue.jobs.push_back(job);
     inner.ready.notify_one();
     // Wake scope bodies: one of them may have to run this job itself when the
     // pool is small (or every worker is busy waiting in a nested scope).
@@ -336,12 +322,23 @@ fn push(inner: &PoolInner, job: Job) {
     drop(queue);
 }
 
+/// Releases the execution slot taken when a job was popped.
+fn finish_job(inner: &PoolInner) {
+    let mut queue = lock(&inner.queue);
+    debug_assert!(queue.running > 0, "a job finished without a slot");
+    queue.running -= 1;
+    // A slot is free now: workers and waiting scopes may start more work.
+    inner.ready.notify_all();
+    inner.progress.notify_all();
+}
+
 /// Runs one job, containing any panic that escaped the job wrapper.
 ///
 /// User panics are already caught inside the wrapper; this outer guard covers
 /// the wrapper's own bookkeeping so it can never unwind into the pool (or into
 /// a scope body) and strand reservations.
 fn run_job(inner: &PoolInner, job: Job) {
+    let _depth = JobDepthGuard::enter();
     if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
         let mut slot = lock(&inner.worker_panic);
         if slot.is_none() {
@@ -350,13 +347,19 @@ fn run_job(inner: &PoolInner, job: Job) {
     }
 }
 
-fn next_job(inner: &PoolInner) -> Option<Job> {
+fn next_job(inner: &PoolInner, workers: usize) -> Option<Job> {
     let mut queue = lock(&inner.queue);
     loop {
-        if let Some(job) = queue.pop_front() {
-            return Some(job);
+        // Workers respect the same execution cap as top-level helpers: a
+        // helper may already hold a slot, and letting a worker start on top of
+        // it would push real parallelism past `workers`.
+        if queue.running < workers {
+            if let Some(job) = queue.jobs.pop_front() {
+                queue.running += 1;
+                return Some(job);
+            }
         }
-        if inner.shutdown.load(Ordering::SeqCst) {
+        if inner.shutdown.load(Ordering::SeqCst) && queue.jobs.is_empty() {
             return None;
         }
         queue = inner
@@ -366,9 +369,10 @@ fn next_job(inner: &PoolInner) -> Option<Job> {
     }
 }
 
-fn worker_loop(inner: &PoolInner) {
-    while let Some(job) = next_job(inner) {
+fn worker_loop(inner: &PoolInner, workers: usize) {
+    while let Some(job) = next_job(inner, workers) {
         run_job(inner, job);
+        finish_job(inner);
     }
 }
 

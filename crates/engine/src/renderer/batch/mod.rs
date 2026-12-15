@@ -145,8 +145,10 @@ impl Renderer {
     /// Upload and draw all queued commands, then clear the queue.
     ///
     /// Commands are bucketed by `layer` (counting sort) and then stably sorted
-    /// by texture, so painter's order is correct and equal-texture runs collapse
-    /// into a single instanced draw call. The number of produced runs is
+    /// by texture inside each layer, so equal-texture runs collapse into a
+    /// single instanced draw call. `layer` is the only ordering key across
+    /// different textures: overlapping transparent content must use distinct
+    /// layers (see the `sort` module). The number of produced runs is
     /// available from [`Renderer::last_batch_count`] after the call.
     pub fn flush(&mut self, gl: &glow::Context, resources: &Resources) {
         if self.instances.is_empty() {

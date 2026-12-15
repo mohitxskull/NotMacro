@@ -4,13 +4,14 @@ use notmacro_engine::prelude::Health;
 #[test]
 fn combat_produces_events_and_casualties() {
     let mut game = Game::new(7);
+    let initial = game.unit_count();
     let mut events = 0usize;
     for _ in 0..240 {
         game.tick();
         events += game.drain_events().len();
     }
     assert!(events > 0, "no combat events were generated");
-    assert!(game.unit_count() < 300, "no unit died in the match");
+    assert!(game.unit_count() < initial, "no unit died in the match");
 }
 
 fn zero_buildings(game: &mut Game, team: u8, kind: BuildingKind) {

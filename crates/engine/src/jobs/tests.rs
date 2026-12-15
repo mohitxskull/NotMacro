@@ -2,7 +2,7 @@
 
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 const SIZES: [usize; 5] = [0, 1, 2, 7, 1000];
 const WORKER_COUNTS: [usize; 4] = [1, 2, 3, 8];
@@ -217,9 +217,34 @@ fn pooled_map_is_identical_across_repeated_runs() {
 
 #[test]
 fn pool_never_runs_more_jobs_at_once_than_workers() {
-    let pool = JobPool::new(3);
+    const WORKERS: usize = 3;
+    let pool = JobPool::new(WORKERS);
     let active = AtomicUsize::new(0);
     let peak = AtomicUsize::new(0);
+
+    // Exactly `WORKERS` jobs that cannot all finish unless every worker slot is
+    // used at once: the barrier makes `peak == WORKERS` deterministic instead
+    // of a scheduling accident.
+    let barrier = Barrier::new(WORKERS);
+    pool.scope(|scope| {
+        for _ in 0..WORKERS {
+            scope.spawn(|| {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                barrier.wait();
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        WORKERS,
+        "every worker slot is usable"
+    );
+
+    // More jobs than workers: the helping caller must not raise real
+    // parallelism above the worker count.
+    peak.store(0, Ordering::SeqCst);
     pool.scope(|scope| {
         for _ in 0..12 {
             scope.spawn(|| {
@@ -230,7 +255,7 @@ fn pool_never_runs_more_jobs_at_once_than_workers() {
             });
         }
     });
-    assert!(peak.load(Ordering::SeqCst) <= 3);
+    assert!(peak.load(Ordering::SeqCst) <= WORKERS);
     assert!(peak.load(Ordering::SeqCst) >= 1);
 }
 

@@ -1,20 +1,48 @@
+use std::fs;
+use std::path::Path;
+
 use super::{Camera2D, DrawCommand};
 use glam::{Vec2, Vec4};
 
-/// Every embedded GLSL stage, for the structural checks below.
-const ALL_SHADERS: &[&str] = &[
-    include_str!("../../shaders/sprite.vert.glsl"),
-    include_str!("../../shaders/sprite.frag.glsl"),
-    include_str!("../../shaders/array.frag.glsl"),
-    include_str!("../../shaders/light.vert.glsl"),
-    include_str!("../../shaders/light.frag.glsl"),
-    include_str!("../../shaders/apply.vert.glsl"),
-    include_str!("../../shaders/apply.frag.glsl"),
-    include_str!("../../shaders/post.vert.glsl"),
-    include_str!("../../shaders/bright.frag.glsl"),
-    include_str!("../../shaders/blur.frag.glsl"),
-    include_str!("../../shaders/composite.frag.glsl"),
-];
+/// Every `.glsl` file under `crates/engine/shaders`, sorted by name.
+///
+/// Scanned from disk rather than listed by hand, so a newly added shader
+/// cannot silently escape validation.
+fn all_shaders() -> Vec<(String, String)> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+    let mut paths: Vec<_> = fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()))
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "glsl")
+        })
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no shader sources found");
+    paths
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .expect("shader path has a file name")
+                .to_string_lossy()
+                .into_owned();
+            let source = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            (name, source)
+        })
+        .collect()
+}
+
+/// The source of the shader file called `name`.
+fn shader(name: &str) -> String {
+    all_shaders()
+        .into_iter()
+        .find_map(|(candidate, source)| (candidate == name).then_some(source))
+        .unwrap_or_else(|| panic!("shader {name} is missing"))
+}
 
 /// `(type, name)` pairs of one declaration keyword (`in`, `out`, `uniform`).
 ///
@@ -70,90 +98,85 @@ fn quoted_arguments(source: &str, call: &str) -> Vec<String> {
     arguments
 }
 
-/// Every uniform the Rust side asks for must be declared in one of `shaders`.
-fn assert_uniforms_declared(rust_source: &str, shaders: &[&str]) {
+/// Rust and GLSL must agree on the uniform set, in both directions.
+///
+/// Rust asking for a name the shader does not declare is a typo; a shader
+/// declaring a uniform Rust never sets is worse, because it silently defaults
+/// to zero. The scanner is also asserted to find something, so a refactor that
+/// changes the call spelling cannot turn this test into a no-op.
+fn assert_uniforms_declared(rust_source: &str, shaders: &[String]) {
+    let requested = quoted_arguments(rust_source, "get_uniform_location(");
+    assert!(
+        !requested.is_empty(),
+        "uniform scanner found no `get_uniform_location` calls; it no longer matches the Rust source"
+    );
     let declared: Vec<String> = shaders
         .iter()
         .flat_map(|source| declarations(source, "uniform"))
         .map(|(_, name)| name)
         .collect();
-    for name in quoted_arguments(rust_source, "get_uniform_location(") {
+    for name in &requested {
         assert!(
-            declared.contains(&name),
+            declared.contains(name),
             "Rust asks for uniform `{name}` but no paired shader declares it"
+        );
+    }
+    for name in &declared {
+        assert!(
+            requested.contains(name),
+            "shader declares uniform `{name}` but Rust never sets it (it would silently default to 0)"
         );
     }
 }
 
 #[test]
 fn shader_sources_are_versioned_and_have_an_entry_point() {
-    for source in ALL_SHADERS {
+    for (name, source) in all_shaders() {
         assert!(
             source.trim_start().starts_with("#version 330 core"),
-            "shader does not target GLSL 330 core"
+            "{name} does not target GLSL 330 core"
         );
-        assert!(source.contains("void main()"), "shader has no main()");
+        assert!(source.contains("void main()"), "{name} has no main()");
     }
 }
 
 #[test]
 fn shader_varyings_match_between_stages() {
-    assert_varyings_match(
-        include_str!("../../shaders/sprite.vert.glsl"),
-        include_str!("../../shaders/sprite.frag.glsl"),
-    );
-    assert_varyings_match(
-        include_str!("../../shaders/sprite.vert.glsl"),
-        include_str!("../../shaders/array.frag.glsl"),
-    );
-    assert_varyings_match(
-        include_str!("../../shaders/light.vert.glsl"),
-        include_str!("../../shaders/light.frag.glsl"),
-    );
-    assert_varyings_match(
-        include_str!("../../shaders/apply.vert.glsl"),
-        include_str!("../../shaders/apply.frag.glsl"),
-    );
-    assert_varyings_match(
-        include_str!("../../shaders/post.vert.glsl"),
-        include_str!("../../shaders/bright.frag.glsl"),
-    );
-    assert_varyings_match(
-        include_str!("../../shaders/post.vert.glsl"),
-        include_str!("../../shaders/blur.frag.glsl"),
-    );
-    assert_varyings_match(
-        include_str!("../../shaders/post.vert.glsl"),
-        include_str!("../../shaders/composite.frag.glsl"),
-    );
+    assert_varyings_match(&shader("sprite.vert.glsl"), &shader("sprite.frag.glsl"));
+    assert_varyings_match(&shader("sprite.vert.glsl"), &shader("array.frag.glsl"));
+    assert_varyings_match(&shader("light.vert.glsl"), &shader("light.frag.glsl"));
+    assert_varyings_match(&shader("apply.vert.glsl"), &shader("apply.frag.glsl"));
+    for fragment in ["bright.frag.glsl", "blur.frag.glsl", "composite.frag.glsl"] {
+        assert_varyings_match(&shader("post.vert.glsl"), &shader(fragment));
+    }
 }
 
 #[test]
-fn rust_uniform_names_exist_in_the_shaders() {
+fn rust_uniform_names_match_the_shaders() {
     assert_uniforms_declared(
         include_str!("draw.rs"),
         &[
-            include_str!("../../shaders/sprite.vert.glsl"),
-            include_str!("../../shaders/sprite.frag.glsl"),
-            include_str!("../../shaders/array.frag.glsl"),
+            shader("sprite.vert.glsl"),
+            shader("sprite.frag.glsl"),
+            shader("array.frag.glsl"),
         ],
     );
     assert_uniforms_declared(
         include_str!("lighting/passes.rs"),
         &[
-            include_str!("../../shaders/light.vert.glsl"),
-            include_str!("../../shaders/light.frag.glsl"),
-            include_str!("../../shaders/apply.vert.glsl"),
-            include_str!("../../shaders/apply.frag.glsl"),
+            shader("light.vert.glsl"),
+            shader("light.frag.glsl"),
+            shader("apply.vert.glsl"),
+            shader("apply.frag.glsl"),
         ],
     );
     assert_uniforms_declared(
         include_str!("post/chain/programs.rs"),
         &[
-            include_str!("../../shaders/post.vert.glsl"),
-            include_str!("../../shaders/bright.frag.glsl"),
-            include_str!("../../shaders/blur.frag.glsl"),
-            include_str!("../../shaders/composite.frag.glsl"),
+            shader("post.vert.glsl"),
+            shader("bright.frag.glsl"),
+            shader("blur.frag.glsl"),
+            shader("composite.frag.glsl"),
         ],
     );
 }

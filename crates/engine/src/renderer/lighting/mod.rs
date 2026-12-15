@@ -43,12 +43,13 @@ mod tests;
 use std::marker::PhantomData;
 
 use crate::renderer::gl_state::SavedGlState;
-use crate::resources::RenderTarget;
+use crate::resources::{RenderTarget, RenderTargetFormat};
 
 use self::passes::{ApplyProgram, LightProgram};
 
 pub use falloff::{
-    attenuation, clamp_ambient, light_contribution, sample_lights, PointLight, MAX_LIGHT,
+    attenuation, clamp_ambient, light_contribution, max_light_for, sample_lights, PointLight,
+    MAX_LIGHT,
 };
 
 /// Owns the light target, the lit output target, the two programs and the
@@ -64,6 +65,8 @@ pub struct LightMap {
     vbo: glow::Buffer,
     width: u32,
     height: u32,
+    /// Colour format actually allocated for the light accumulation target.
+    format: RenderTargetFormat,
     ambient: [f32; 3],
     enabled: bool,
     /// GL state captured before the first light-pass call of this frame.
@@ -98,5 +101,23 @@ impl LightMap {
     /// Whether the light pass is enabled.
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// The colour format actually allocated for the light accumulation target.
+    ///
+    /// [`RenderTargetFormat::Rgba16F`] is the HDR path;
+    /// [`RenderTargetFormat::Rgba8`] means the driver could not render to
+    /// half-float, so light values saturate at `1.0` (a warning is logged when
+    /// that happens).
+    pub fn format(&self) -> RenderTargetFormat {
+        self.format
+    }
+
+    /// Largest light channel the current target can represent.
+    ///
+    /// [`MAX_LIGHT`] on the HDR path and `1.0` on the RGBA8 fallback; use it
+    /// when comparing GPU output with [`sample_lights`].
+    pub fn max_light(&self) -> f32 {
+        max_light_for(self.format)
     }
 }

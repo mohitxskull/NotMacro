@@ -25,7 +25,7 @@ pub enum PlayerCommand {
     Stop,
     /// Place a building for the player team at a tile.
     ///
-    /// `kind` is [`BUILD_HQ`] or [`BUILD_BARRACKS`]. The command is ignored when
+    /// `kind` is `BUILD_HQ` or `BUILD_BARRACKS`. The command is ignored when
     /// the player cannot afford it.
     Build { x: i32, y: i32, kind: u8 },
 }

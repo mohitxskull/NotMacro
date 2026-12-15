@@ -75,7 +75,8 @@ pub use batch::DrawCommand;
 pub use camera::Camera2D;
 pub use draw::Renderer;
 pub use lighting::{
-    attenuation, clamp_ambient, light_contribution, sample_lights, LightMap, PointLight, MAX_LIGHT,
+    attenuation, clamp_ambient, light_contribution, max_light_for, sample_lights, LightMap,
+    PointLight, MAX_LIGHT,
 };
 pub use post::{
     bright_pass, grade_color, luminance, tone_map, vignette_factor, PostProcess, PostSettings,

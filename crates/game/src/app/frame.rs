@@ -184,11 +184,11 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     // 5c. Presentation events are drained once and shared by particles and
     //     audio below. Particles are cosmetic: they use the frame delta and a
     //     presentation RNG, never the simulation clock or RNG.
-    let events = state.game.drain_events();
-    let build_events = state.game.drain_build_events();
+    state.game.drain_events_into(&mut state.events);
+    state.game.drain_build_events_into(&mut state.build_events);
     if state.particles_enabled {
-        render::spawn_event_particles(&mut state.particles, &events);
-        render::spawn_build_particles(&mut state.particles, &build_events);
+        render::spawn_event_particles(&mut state.particles, &state.events);
+        render::spawn_build_particles(&mut state.particles, &state.build_events);
     }
     state.particles.update(dtf);
 
@@ -254,11 +254,11 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
 
     // 12. Game events -> procedural SFX (positions converted to world pixels).
     //     The queues were drained in 5c so particles could use them too.
-    for event in events {
+    for event in state.events.drain(..) {
         let (id, x, y) = event_sfx(&event);
         state.audio.play_sfx(id, x * TILE, y * TILE);
     }
-    for event in build_events {
+    for event in state.build_events.drain(..) {
         match event {
             BuildEvent::UnitProduced { x, y, .. } => {
                 state.audio.play_sfx(sfx::BLIP, x * TILE, y * TILE);

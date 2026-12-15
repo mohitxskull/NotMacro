@@ -23,9 +23,27 @@ use notmacro_engine::prelude::{EntityHandle as Entity, Grid, Position, SpatialIn
 
 use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};
-use super::{Order, StableId, Team, UnitKind};
+use super::{Order, StableId, Team, UnitKind, TEAM_COUNT};
 
 pub(crate) use table::{StampedTable, TileStamps};
+
+/// Side of the legacy broadphase block, in tiles.
+pub(crate) const QUERY_CELL: i32 = 16;
+// Rounded up so a map whose size is not a multiple of `QUERY_CELL` still has a
+// block covering its last tiles (the counts are indexed by clamped blocks).
+/// Legacy blocks along the X axis.
+pub(crate) const SPATIAL_BLOCKS_W: i32 = MAP_W.saturating_add(QUERY_CELL - 1) / QUERY_CELL;
+/// Legacy blocks along the Y axis.
+pub(crate) const SPATIAL_BLOCKS_H: i32 = MAP_H.saturating_add(QUERY_CELL - 1) / QUERY_CELL;
+/// Total legacy blocks.
+pub(crate) const SPATIAL_BLOCKS: usize = SPATIAL_BLOCKS_W as usize * SPATIAL_BLOCKS_H as usize;
+
+/// Legacy block containing tile `(x, y)`, clamped to the map.
+pub(crate) fn block_index(x: i32, y: i32) -> usize {
+    let bx = x.div_euclid(QUERY_CELL).clamp(0, SPATIAL_BLOCKS_W - 1);
+    let by = y.div_euclid(QUERY_CELL).clamp(0, SPATIAL_BLOCKS_H - 1);
+    (by * SPATIAL_BLOCKS_W + bx) as usize
+}
 
 /// One broadphase entry: an attackable entity and the state targeting needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +79,11 @@ pub(crate) struct Scratch {
     // --- Spatial broadphase (combat target/projectile lookups) -------------
     /// Dense uniform grid over the tile map, rebuilt from the ECS each tick.
     pub spatial: SpatialIndex<SpatialEntry>,
+    /// Per-(legacy block, team) entry counts, indexed `block * TEAM_COUNT + team`.
+    ///
+    /// Rebuilt with the spatial grid. Target acquisition uses it to skip its
+    /// whole search when a unit's 3x3 block footprint holds no enemy.
+    pub spatial_team_blocks: Vec<u32>,
 
     // --- Movement ----------------------------------------------------------
     /// Per-tile occupant (`None` when free) for O(1) collision checks.
@@ -148,7 +171,10 @@ impl Scratch {
     pub(crate) fn new() -> Self {
         let tiles = (MAP_W * MAP_H) as usize;
         Self {
-            spatial: SpatialIndex::new(Grid::new(MAP_W, MAP_H, 1)),
+            spatial: SpatialIndex::new(
+                Grid::new(MAP_W, MAP_H, 1).expect("map fits a spatial grid"),
+            ),
+            spatial_team_blocks: vec![0; SPATIAL_BLOCKS * TEAM_COUNT],
 
             occupancy: vec![None; tiles],
             unit_positions: StampedTable::new(),
@@ -193,7 +219,7 @@ mod tests {
 
     #[test]
     fn broadphase_grid_covers_the_map_without_gaps() {
-        let grid = Grid::new(MAP_W, MAP_H, 1);
+        let grid = Grid::new(MAP_W, MAP_H, 1).expect("map fits a spatial grid");
         assert_eq!(grid.cells_w(), MAP_W);
         assert_eq!(grid.cells_h(), MAP_H);
         assert_eq!(grid.cell_count(), (MAP_W * MAP_H) as usize);

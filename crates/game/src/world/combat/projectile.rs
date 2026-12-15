@@ -10,8 +10,8 @@ use super::damage::{attack_cooldown, attack_damage, attack_range, unit_kind_code
 use crate::world::buildings::Building;
 use crate::world::events::GameEvent;
 use crate::world::identity::{take_stable_id, track_entity};
-use crate::world::scratch::SpatialEntry;
-use crate::world::{AttackCooldown, Game, Order, Projectile, StableId, Team, UnitKind};
+use crate::world::scratch::{block_index, SpatialEntry};
+use crate::world::{AttackCooldown, Game, Order, Projectile, StableId, Team, UnitKind, TEAM_COUNT};
 
 mod targeting;
 
@@ -59,10 +59,18 @@ impl Game {
     pub(crate) fn build_spatial_grid(&mut self) {
         let Self { ecs, scratch, .. } = self;
         scratch.spatial.clear();
+        scratch.spatial_team_blocks.fill(0);
         for (entity, stable, pos, team, _) in ecs
             .query::<(Entity, &StableId, &Position, &Team, &UnitKind)>()
             .iter()
         {
+            // A team byte that survived a corrupt save must never index the
+            // per-team table out of bounds; the load path rejects it, and this
+            // checked lookup makes the runtime safe even if one slips in.
+            let Some(team_index) = team.index() else {
+                debug_assert!(false, "unknown team {team:?} in spatial grid");
+                continue;
+            };
             scratch.spatial.insert(
                 (pos.x, pos.y),
                 SpatialEntry {
@@ -72,11 +80,16 @@ impl Game {
                     team: *team,
                 },
             );
+            scratch.spatial_team_blocks[block_index(pos.x, pos.y) * TEAM_COUNT + team_index] += 1;
         }
         for (entity, stable, pos, team, _) in ecs
             .query::<(Entity, &StableId, &Position, &Team, &Building)>()
             .iter()
         {
+            let Some(team_index) = team.index() else {
+                debug_assert!(false, "unknown team {team:?} in spatial grid");
+                continue;
+            };
             scratch.spatial.insert(
                 (pos.x, pos.y),
                 SpatialEntry {
@@ -86,6 +99,7 @@ impl Game {
                     team: *team,
                 },
             );
+            scratch.spatial_team_blocks[block_index(pos.x, pos.y) * TEAM_COUNT + team_index] += 1;
         }
         scratch.spatial.finish();
     }
@@ -162,9 +176,13 @@ impl Game {
                         }
                     }
                     Order::Idle | Order::MoveTo { .. } => {
-                        if let Some(target) =
-                            nearest_enemy(*pos, *team, &scratch.spatial, ACQUIRE_SIGHT)
-                        {
+                        if let Some(target) = nearest_enemy(
+                            *pos,
+                            *team,
+                            &scratch.spatial,
+                            &scratch.spatial_team_blocks,
+                            ACQUIRE_SIGHT,
+                        ) {
                             scratch
                                 .new_orders
                                 .push((entity, Order::Attack { entity: target }));

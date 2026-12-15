@@ -26,6 +26,13 @@
 //! link error drops the queued messages for that peer (the session then stalls
 //! rather than silently diverging) - `Transport::send` has no error channel.
 //!
+//! On reconnect the previous connection is allowed to drain first so its
+//! messages keep their place in the sender's order. If it is still open after
+//! the drain grace period its reader is evicted: unread bytes on that
+//! connection are dropped and the session must resync, but a zombie connection
+//! can never withhold the new generation forever. See `connection` for the
+//! generation bookkeeping.
+//!
 //! # Threading
 //!
 //! Sending is synchronous on the caller's thread. Receiving is thread-backed:
@@ -36,14 +43,18 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::lockstep::{Message, PlayerId, Transport};
 
+use connection::Shared;
+use reader::reader_loop;
+
+mod connection;
 mod frame;
+mod reader;
 
 #[cfg(test)]
 mod tests;
@@ -57,22 +68,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// it notices shutdown promptly instead of waiting for the OS to unblock it.
 const READ_POLL: Duration = Duration::from_millis(100);
 
-/// State shared with the reader threads.
-struct Shared {
-    inbox: Mutex<VecDeque<(PlayerId, Message)>>,
-    shutdown: AtomicBool,
-}
-
-impl Shared {
-    fn push(&self, from: PlayerId, message: Message) {
-        let mut inbox = self
-            .inbox
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        inbox.push_back((from, message));
-    }
-}
-
 /// A TCP lockstep transport endpoint for one [`PlayerId`].
 ///
 /// See the module documentation for the reliability contract and threading
@@ -84,6 +79,8 @@ pub struct TcpTransport {
     inbound: HashMap<PlayerId, TcpStream>,
     outbox: VecDeque<(PlayerId, Message)>,
     readers: Vec<JoinHandle<()>>,
+    /// Monotonic handshake sequence for this endpoint's outgoing connections.
+    next_sequence: u64,
     shared: Arc<Shared>,
 }
 
@@ -105,10 +102,8 @@ impl TcpTransport {
             inbound: HashMap::new(),
             outbox: VecDeque::new(),
             readers: Vec::new(),
-            shared: Arc::new(Shared {
-                inbox: Mutex::new(VecDeque::new()),
-                shutdown: AtomicBool::new(false),
-            }),
+            next_sequence: 0,
+            shared: Arc::new(Shared::new()),
         })
     }
 
@@ -129,7 +124,9 @@ impl TcpTransport {
     pub fn connect(&mut self, peer: PlayerId, address: impl ToSocketAddrs) -> io::Result<()> {
         let mut stream = TcpStream::connect(address)?;
         stream.set_nodelay(true)?;
-        frame::write_hello(&mut stream, self.local)?;
+        let sequence = self.next_sequence;
+        self.next_sequence = self.next_sequence.wrapping_add(1);
+        frame::write_hello(&mut stream, self.local, sequence)?;
         self.outbound.insert(peer, stream);
         self.flush_outbox();
         Ok(())
@@ -138,8 +135,10 @@ impl TcpTransport {
     /// Accepts every pending inbound connection and starts its reader thread.
     ///
     /// Returns how many connections were accepted. The handshake identifies
-    /// the remote [`PlayerId`]; a second connection from the same peer replaces
-    /// the first.
+    /// the remote [`PlayerId`]. A second connection from the same peer is
+    /// ordered *behind* the first: its messages are delivered only after the
+    /// previous connection's reader has drained and exited, so a reconnect can
+    /// never reorder that peer's inputs.
     pub fn accept_pending(&mut self) -> io::Result<usize> {
         let mut accepted = 0;
         loop {
@@ -159,36 +158,34 @@ impl TcpTransport {
         stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        let sender = frame::read_hello(&mut stream)?;
+        let (sender, sequence) = frame::read_hello(&mut stream)?;
         stream.set_read_timeout(Some(READ_POLL))?;
 
         let reader = stream.try_clone()?;
-        if let Some(old) = self.inbound.insert(sender, stream) {
-            let _ = old.shutdown(Shutdown::Both);
-        }
+        // Keep the previous connection's reader alive: it drains what the peer
+        // already sent and only then lets this generation deliver. Replacing
+        // the map entry drops our handle, not the reader's clone.
+        self.inbound.insert(sender, stream);
+        let generation = self.shared.open(sender, sequence);
         let shared = Arc::clone(&self.shared);
         let handle = thread::Builder::new()
             .name(format!("lockstep-tcp-{}", sender.get()))
-            .spawn(move || reader_loop(reader, sender, shared))?;
+            .spawn(move || reader_loop(reader, sender, generation, shared))?;
         self.readers.push(handle);
         Ok(())
     }
 
-    /// Queued messages: outbox entries not yet sent plus undrained inbox.
+    /// Queued messages: outbox entries not yet sent plus undelivered inbox
+    /// entries (including messages held back behind an older connection).
     pub fn pending(&self) -> usize {
-        let inbox = self
-            .shared
-            .inbox
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        inbox.len() + self.outbox.len()
+        self.shared.queued() + self.outbox.len()
     }
 
     /// Closes every connection and joins the reader threads.
     ///
     /// Idempotent; also called by `Drop`.
     pub fn shutdown(&mut self) {
-        self.shared.shutdown.store(true, Ordering::SeqCst);
+        self.shared.request_shutdown();
         for stream in self.inbound.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -238,21 +235,6 @@ impl Transport for TcpTransport {
 
     fn receive(&mut self) -> Option<(PlayerId, Message)> {
         self.flush_outbox();
-        let mut inbox = self
-            .shared
-            .inbox
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        inbox.pop_front()
-    }
-}
-
-/// Decodes frames from one connection until EOF, error or shutdown.
-fn reader_loop(mut stream: TcpStream, sender: PlayerId, shared: Arc<Shared>) {
-    while !shared.shutdown.load(Ordering::Relaxed) {
-        match frame::read_message(&mut stream, &shared.shutdown) {
-            Ok(message) => shared.push(sender, message),
-            Err(_) => break,
-        }
+        self.shared.receive()
     }
 }

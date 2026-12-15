@@ -93,9 +93,14 @@ pub(super) fn present(
                 .post
                 .end_and_apply(&gl, &state.resources, pixel_w, pixel_h),
         },
-        None => state
-            .post
-            .end_and_apply(&gl, &state.resources, pixel_w, pixel_h),
+        None => {
+            // The light pass may already have started; `apply` will not run,
+            // so put the caller's GL state back explicitly.
+            state.lighting.restore_state(&gl);
+            state
+                .post
+                .end_and_apply(&gl, &state.resources, pixel_w, pixel_h)
+        }
     }
 
     // Screen UI, drawn over the resolved frame so lighting and the post chain

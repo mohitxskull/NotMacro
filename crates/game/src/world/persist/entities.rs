@@ -129,6 +129,11 @@ pub(super) struct SavedEntity {
     projectile: Option<Projectile>,
 }
 
+/// Rejects a team byte from a save that no live team corresponds to.
+fn valid_team(value: u8) -> Result<Team, PersistenceError> {
+    Team::try_new(value).map_err(|tag| PersistenceError::InvalidTag { tag })
+}
+
 impl SavedEntity {
     fn mask(&self) -> u32 {
         let mut mask = 0;
@@ -227,7 +232,7 @@ impl SavedEntity {
             UNIT_MASK => {
                 let velocity = self.velocity.ok_or(PersistenceError::Truncated)?;
                 let health = self.health.ok_or(PersistenceError::Truncated)?;
-                let team = self.team.ok_or(PersistenceError::Truncated)?;
+                let team = valid_team(self.team.ok_or(PersistenceError::Truncated)?)?;
                 let kind = match self.unit_kind.ok_or(PersistenceError::Truncated)? {
                     0 => UnitKind::Infantry,
                     1 => UnitKind::Tank,
@@ -240,7 +245,7 @@ impl SavedEntity {
                     position,
                     velocity,
                     health,
-                    Team(team),
+                    team,
                     kind,
                     Selected(selected),
                     order,
@@ -250,24 +255,26 @@ impl SavedEntity {
             }
             BUILDING_MASK => {
                 let health = self.health.ok_or(PersistenceError::Truncated)?;
-                let team = self.team.ok_or(PersistenceError::Truncated)?;
+                let team = valid_team(self.team.ok_or(PersistenceError::Truncated)?)?;
                 let (kind, building_team) = self.building.ok_or(PersistenceError::Truncated)?;
                 let kind = match kind {
                     0 => BuildingKind::Hq,
                     1 => BuildingKind::Barracks,
                     tag => return Err(PersistenceError::InvalidTag { tag }),
                 };
+                let building_team = valid_team(building_team)?;
                 Ok(ecs.spawn((
                     position,
                     health,
-                    Team(team),
-                    Building::new(kind, building_team),
+                    team,
+                    Building::new(kind, building_team.0),
                     self.stable,
                 )))
             }
             PROJECTILE_MASK => {
                 let velocity = self.velocity.ok_or(PersistenceError::Truncated)?;
                 let projectile = self.projectile.ok_or(PersistenceError::Truncated)?;
+                valid_team(projectile.team.0)?;
                 Ok(ecs.spawn((position, velocity, projectile, self.stable)))
             }
             _ => Err(PersistenceError::UnsupportedSchema {
@@ -275,5 +282,75 @@ impl SavedEntity {
                 version: FORMAT_VERSION,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
+
+    use crate::world::TEAM_COUNT;
+
+    fn unit(team: u8) -> SavedEntity {
+        SavedEntity {
+            stable: StableId::new(1),
+            position: Some(Position::new(1, 2)),
+            velocity: Some(Velocity::default()),
+            health: Some(Health::new(10)),
+            team: Some(team),
+            unit_kind: Some(0),
+            selected: Some(false),
+            order: Some(Order::Idle),
+            cooldown: Some(0),
+            ..SavedEntity::default()
+        }
+    }
+
+    fn building(team: u8, building_team: u8) -> SavedEntity {
+        SavedEntity {
+            stable: StableId::new(2),
+            position: Some(Position::new(3, 4)),
+            health: Some(Health::new(10)),
+            team: Some(team),
+            building: Some((0, building_team)),
+            ..SavedEntity::default()
+        }
+    }
+
+    fn projectile(team: u8) -> SavedEntity {
+        SavedEntity {
+            stable: StableId::new(3),
+            position: Some(Position::new(5, 6)),
+            velocity: Some(Velocity::default()),
+            projectile: Some(Projectile {
+                damage: 1,
+                team: Team(team),
+                ttl: 1,
+                target: StableId::new(9),
+                fx: 0,
+                fy: 0,
+            }),
+            ..SavedEntity::default()
+        }
+    }
+
+    #[test]
+    fn out_of_range_team_bytes_are_rejected_on_restore() {
+        let bad = TEAM_COUNT as u8;
+        let mut ecs = Ecs::new();
+
+        for saved in [unit(bad), building(0, bad), projectile(bad)] {
+            let error = saved.spawn_into(&mut ecs).expect_err("invalid team");
+            assert!(
+                matches!(error, PersistenceError::InvalidTag { tag } if tag == bad),
+                "unexpected error {error:?}"
+            );
+        }
+
+        // Valid teams still restore.
+        assert!(unit(0).spawn_into(&mut ecs).is_ok());
+        assert!(building(1, 1).spawn_into(&mut ecs).is_ok());
+        assert!(projectile(1).spawn_into(&mut ecs).is_ok());
     }
 }

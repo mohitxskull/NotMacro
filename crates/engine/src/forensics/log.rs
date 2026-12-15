@@ -24,10 +24,12 @@ impl fmt::Display for ChecksumLogError {
 
 impl std::error::Error for ChecksumLogError {}
 
-/// Parses a checksum log into `(tick, checksum)` entries, in file order.
+/// Parses a checksum log into `(tick, checksum)` entries, sorted by tick.
 ///
-/// Entries are not sorted or de-duplicated: [`first_divergence`] deliberately
-/// handles repeated and missing ticks itself.
+/// The sort is stable, so repeated ticks keep their file order, and entries are
+/// not de-duplicated: [`first_divergence`] requires tick-ordered input and
+/// handles repeated and missing ticks itself. Sorting here means a log merged
+/// from several sources (or written out of order) is still compared correctly.
 ///
 /// [`first_divergence`]: super::first_divergence
 pub fn parse_checksum_log(source: &str) -> Result<Vec<Checksum>, ChecksumLogError> {
@@ -56,6 +58,7 @@ pub fn parse_checksum_log(source: &str) -> Result<Vec<Checksum>, ChecksumLogErro
             .map_err(|_| error(format!("bad tick {tick:?}")))?;
         entries.push((tick, parse_checksum(checksum).map_err(error)?));
     }
+    entries.sort_by_key(|(tick, _)| *tick);
     Ok(entries)
 }
 

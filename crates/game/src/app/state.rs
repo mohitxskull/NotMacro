@@ -6,7 +6,7 @@ use notmacro_engine::prelude::{
     Audio, Camera2D, Engine, LightMap, Particles, PostProcess, Renderer, Replay, ReplayPlayer,
     ReplayRecorder, Resources, Vec2,
 };
-use notmacro_game::world::UnitKind;
+use notmacro_game::world::{BuildEvent, GameEvent, UnitKind};
 use notmacro_game::world::{Game, PlayerCommand};
 
 use super::assets::Assets;
@@ -76,6 +76,9 @@ pub(crate) struct AppState {
     pub(super) replay: Option<Replay>,
     /// Active playback cursor while `Screen::Replay` is shown.
     pub(super) playback: Option<ReplayPlayer>,
+    /// Reusable buffers for the events drained each frame.
+    pub(super) events: Vec<GameEvent>,
+    pub(super) build_events: Vec<BuildEvent>,
 }
 
 impl AppState {

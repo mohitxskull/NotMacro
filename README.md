@@ -2,7 +2,7 @@
 
 NotMacro is a **desktop-only, deterministic, high-entity-count, procedural 2D
 simulation engine** written in Rust. The included game is a playable RTS
-vertical slice: 300 units fight, you select them and issue move orders, and
+vertical slice: 3,000 units fight, you select them and issue move orders, and
 everything you see and hear is generated at runtime.
 
 There are no runtime asset files: nothing is loaded from disk. Sprites, terrain
@@ -43,7 +43,7 @@ and the output reproducible.
 
 ```sh
 cargo run -p notmacro-game            # debug build (slower; use release for smooth play)
-cargo run -p notmacro-game --release  # recommended: 300 units + instanced rendering
+cargo run -p notmacro-game --release  # recommended: 3,000 units + instanced rendering
 ```
 
 A 1280x720 window opens, generates the atlas and map, and starts the match.

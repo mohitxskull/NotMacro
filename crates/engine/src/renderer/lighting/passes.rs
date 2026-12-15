@@ -106,7 +106,8 @@ impl LightMap {
             }
         };
 
-        let (target, framebuffer) = match create_light_target(gl, resources, width, height) {
+        let (target, framebuffer, format) = match create_light_target(gl, resources, width, height)
+        {
             Ok(target) => target,
             Err(error) => {
                 resources.remove_program(light.shader);
@@ -158,6 +159,7 @@ impl LightMap {
             vbo,
             width,
             height,
+            format,
             ambient: [0.0; 3],
             enabled: true,
             saved: None,
@@ -253,18 +255,34 @@ impl LightMap {
         scene: Texture2D,
     ) -> Option<Texture2D> {
         if !self.enabled {
+            // A pass may have been started before lighting was disabled: put
+            // the caller's GL state back before returning the scene as-is.
+            self.restore_state(gl);
             return Some(scene);
         }
-        let gl = gl.glow();
-        // Snapshot is normally taken by `clear`/`add_light`; if neither ran,
-        // capture now so the state this call changes is still put back.
-        let restore = self
-            .saved
-            .take()
-            .unwrap_or_else(|| unsafe { SavedGlState::capture(gl) });
-        let output = self.apply_to_lit(gl, resources, scene);
-        unsafe { restore.restore(gl) };
+        let output = {
+            let raw = gl.glow();
+            // Snapshot is normally taken by `clear`/`add_light`; if neither
+            // ran, capture now so the state this call changes is put back.
+            if self.saved.is_none() {
+                self.saved = Some(unsafe { SavedGlState::capture(raw) });
+            }
+            self.apply_to_lit(raw, resources, scene)
+        };
+        self.restore_state(gl);
         output
+    }
+
+    /// Put back the GL state captured before the light pass, if any, without
+    /// drawing.
+    ///
+    /// Call this when a light pass was started (`clear`/`add_light`) but will
+    /// not be resolved by [`LightMap::apply`] (for example the scene texture is
+    /// unavailable).
+    pub fn restore_state(&mut self, gl: &GlContext<'_>) {
+        if let Some(saved) = self.saved.take() {
+            unsafe { saved.restore(gl.glow()) };
+        }
     }
 
     /// The actual multiply pass. Leaves GL state dirty for [`LightMap::apply`].

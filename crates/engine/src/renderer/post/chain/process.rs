@@ -161,8 +161,12 @@ impl PostProcess {
     /// Draw the scene between this call and [`PostProcess::end_and_apply`].
     ///
     /// The target persists between frames, so it is cleared to transparent
-    /// black: uncovered pixels stay transparent and the composite blends them
-    /// over whatever the default framebuffer already holds.
+    /// black. The resolve is **opaque**: the composite replaces every pixel of
+    /// the default framebuffer (blending is disabled for the chain and the
+    /// shader writes alpha `1.0`), so anything that should sit behind the
+    /// scene must be drawn into the scene target, not the default framebuffer.
+    /// The opaque resolve is what lets the bloom extend past the scene's own
+    /// alpha coverage.
     pub fn begin(&mut self, gl: &GlContext<'_>) {
         let gl = gl.glow();
         unsafe {

@@ -33,6 +33,13 @@ impl StableId {
     }
 }
 
+/// Dense id slots reserved for a whole match.
+///
+/// Ids are monotonic and never reused, so the slot vector only ever grows.
+/// Reserving for a match up front keeps reallocation (and the copy of the live
+/// table) out of combat; growing past it is still correct, just slower.
+pub(super) const ID_SLOT_RESERVE: usize = 65_536;
+
 /// Dense resolution index from persistent identity to runtime handle.
 ///
 /// Ids are handed out monotonically, so a `Vec` slot per id is both compact and
@@ -46,6 +53,14 @@ pub(super) struct StableIndex {
 }
 
 impl StableIndex {
+    /// An empty index with room for `capacity` ids before it reallocates.
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            slots: Vec::with_capacity(capacity),
+            live: 0,
+        }
+    }
+
     /// Records `entity` under `id`.
     pub(super) fn insert(&mut self, id: StableId, entity: Entity) {
         let index = id.get() as usize;

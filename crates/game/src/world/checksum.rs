@@ -66,7 +66,7 @@ impl Game {
     /// [`Game::checksum`] with an explicit worker hint.
     ///
     /// The row transform runs through
-    /// [`par_map_deterministic`](notmacro_engine::prelude::par_map_deterministic),
+    /// [`par_map_deterministic`],
     /// which stores results by input index, so the returned hash is independent
     /// of the worker count (and of scheduling). Exposed so tests and soak runs
     /// can assert exactly that across worker counts.

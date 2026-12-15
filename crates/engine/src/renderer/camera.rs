@@ -16,7 +16,8 @@ pub struct Camera2D {
     zoom: f32,
     /// View rotation in radians (counter-clockwise in world space).
     rotation: f32,
-    /// Round zoom and camera position to whole units for crisp pixel art.
+    /// Round zoom to whole pixels-per-unit and snap the camera centre to the
+    /// device-pixel grid for crisp pixel art.
     integer_scaling: bool,
 }
 
@@ -41,7 +42,7 @@ impl Camera2D {
     pub fn new(position: Vec2, zoom: f32) -> Self {
         Self {
             position,
-            zoom,
+            zoom: zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM),
             ..Self::default()
         }
     }

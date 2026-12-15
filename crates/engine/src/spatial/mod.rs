@@ -11,15 +11,16 @@
 //!
 //! The index owns every buffer it needs and retains them across
 //! [`SpatialIndex::clear`], so a per-tick rebuild does not allocate once warm.
-//! It is deterministic: entries are grouped by cell and, inside a cell, by
-//! insertion order, and every query visits cells in ascending order.
+//! It is deterministic: entries are grouped by cell in ascending order and,
+//! inside a cell, by handle slot (see [`SpatialIndex`] for the recycling
+//! caveat). [`Grid::new`] rejects grids too large to address.
 //!
 //! # Example
 //!
 //! ```
 //! use notmacro_engine::spatial::{Grid, SpatialIndex};
 //!
-//! let grid = Grid::new(256, 256, 1);
+//! let grid = Grid::new(256, 256, 1).expect("map-sized grid fits");
 //! let mut index = SpatialIndex::new(grid);
 //! let handle = index.insert((10, 10), "unit a");
 //! index.insert((11, 12), "unit b");
@@ -39,7 +40,7 @@
 mod grid;
 mod index;
 
-pub use grid::{CellRect, Grid, SUBTILE};
+pub use grid::{CellRect, Grid, GridError, MAX_CELLS, SUBTILE};
 pub use index::{Handle, SpatialIndex};
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 //! Geometry and index behaviour driven through the public `spatial` surface.
 
-use super::{CellRect, Grid, SpatialIndex};
+use super::{CellRect, Grid, SpatialIndex, MAX_CELLS};
 
 fn grid() -> Grid {
-    Grid::new(64, 48, 2)
+    Grid::new(64, 48, 2).expect("small grid")
 }
 
 #[test]
@@ -22,6 +22,26 @@ fn cell_mapping_is_row_major_and_clamped() {
         let (cx, cy) = grid.cell_xy(cell);
         assert_eq!(grid.cell_offset(cx, cy), cell);
     }
+}
+
+#[test]
+fn oversized_grids_are_rejected_and_max_grids_stay_addressable() {
+    // The whole-point worst case: i32::MAX squared cells cannot be addressed.
+    assert!(Grid::new(i32::MAX, i32::MAX, 1).is_err());
+    // A grid right at the addressable limit is accepted, and every index fits.
+    let max = Grid::new(i32::MAX, 1, 1).expect("i32::MAX cells is the limit");
+    assert_eq!(max.cell_count(), MAX_CELLS);
+    assert_eq!(max.cell_index(i32::MAX - 1, 0), MAX_CELLS - 1);
+    assert_eq!(max.cell_xy(MAX_CELLS - 1), (i32::MAX - 1, 0));
+    // Out-of-range indices clamp instead of truncating through i32.
+    assert_eq!(max.cell_xy(usize::MAX), (i32::MAX - 1, 0));
+    // Degenerate inputs still produce a usable 1x1 grid.
+    let tiny = Grid::new(0, 0, 0).expect("clamped to 1x1");
+    assert_eq!(
+        (tiny.cells_w(), tiny.cells_h(), tiny.cell_count()),
+        (1, 1, 1)
+    );
+    assert!(Grid::new(i32::MAX, i32::MAX, i32::MAX).is_ok());
 }
 
 #[test]
@@ -210,6 +230,46 @@ fn circle_query_finds_everything_within_radius() {
             "far entry {x},{y} was yielded"
         );
     }
+}
+
+#[test]
+fn an_absurd_ring_is_skipped_instead_of_looping() {
+    let grid = grid();
+    let mut visited = 0;
+    grid.for_each_cell_in_ring(10, 10, i32::MAX, |_| visited += 1);
+    assert_eq!(visited, 0, "no cell can be i32::MAX rings away");
+}
+
+#[test]
+fn a_huge_radius_circle_query_terminates_and_finds_entries() {
+    let mut index = SpatialIndex::new(grid());
+    index.insert((10, 10), 1u32);
+    index.insert((11, 11), 2u32);
+    index.finish();
+
+    let mut found = Vec::new();
+    index.for_each_in_circle((10, 10), i32::MAX, |value| found.push(*value));
+    found.sort_unstable();
+    assert_eq!(found, [1, 2]);
+}
+
+#[test]
+fn a_recycled_slot_sorts_at_its_slot_index_not_insertion_time() {
+    let mut index = SpatialIndex::new(grid());
+    let a = index.insert((0, 0), 'a');
+    let b = index.insert((0, 0), 'b');
+    index.finish();
+    assert_eq!(index.cell(0).copied().collect::<Vec<_>>(), ['a', 'b']);
+
+    assert_eq!(index.remove(a), Some('a'));
+    let c = index.insert((0, 0), 'c');
+    index.finish();
+    // Slot 0 was recycled, so `c` sorts before the older `b`: deterministic
+    // slot order, not insertion order.
+    assert_eq!(index.cell(0).copied().collect::<Vec<_>>(), ['c', 'b']);
+    assert_eq!(index.get(a), None);
+    assert_eq!(index.get(b), Some(&'b'));
+    assert_eq!(index.get(c), Some(&'c'));
 }
 
 #[test]

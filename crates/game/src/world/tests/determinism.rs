@@ -43,7 +43,7 @@ fn manual_tick_and_advance_drive_the_same_clock() {
 #[test]
 fn selection_and_move_orders_are_deterministic() {
     let mut game = Game::new(99);
-    assert_eq!(game.unit_count(), 300);
+    assert_eq!(game.unit_count(), 3_000);
     let selected = game.select_in_rect(80, 110, 120, 146);
     assert!(selected > 0);
     assert_eq!(game.issue_move(128, 128), selected);

@@ -36,6 +36,19 @@ fn identical_logs_have_no_divergence() {
 }
 
 #[test]
+fn out_of_order_logs_are_sorted_before_comparison() {
+    // Both logs describe the same ticks, but one is written newest-first.
+    let expected = parse_checksum_log("5 0xaa\n1 0xbb\n0 0xcc\n").unwrap();
+    let actual = parse_checksum_log("0 0xcc\n1 0xbb\n5 0xaa\n").unwrap();
+    assert_eq!(expected, vec![(0, 0xcc), (1, 0xbb), (5, 0xaa)]);
+    assert_eq!(
+        first_divergence(&expected, &actual),
+        None,
+        "unsorted file order must not fabricate a divergence"
+    );
+}
+
+#[test]
 fn minimises_to_a_small_witness() {
     let commands: Vec<u32> = (0..20).collect();
     let result = minimise(&commands, |candidate| {

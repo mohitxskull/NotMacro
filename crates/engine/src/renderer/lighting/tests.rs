@@ -1,4 +1,8 @@
-use super::{attenuation, clamp_ambient, light_contribution, sample_lights, PointLight, MAX_LIGHT};
+use super::{
+    attenuation, clamp_ambient, light_contribution, max_light_for, sample_lights, PointLight,
+    MAX_LIGHT,
+};
+use crate::resources::RenderTargetFormat;
 
 fn lamp(x: f32) -> PointLight {
     PointLight::new([x, 0.0], 10.0, [1.0, 0.5, 0.25], 1.0)
@@ -84,6 +88,13 @@ fn accumulation_clamps_to_the_maximum() {
         assert!(channel <= MAX_LIGHT);
     }
     assert_eq!(sum[0], MAX_LIGHT);
+}
+
+#[test]
+fn max_light_follows_the_allocated_format() {
+    // The CPU mirror's ceiling must match what the GPU target can store.
+    assert_eq!(max_light_for(RenderTargetFormat::Rgba16F), MAX_LIGHT);
+    assert_eq!(max_light_for(RenderTargetFormat::Rgba8), 1.0);
 }
 
 #[test]

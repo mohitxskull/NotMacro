@@ -13,6 +13,18 @@
 /// keep extreme stacks of lights finite and predictable.
 pub const MAX_LIGHT: f32 = 4.0;
 
+/// Largest light channel the GPU target can represent, given its format.
+///
+/// The HDR path stores [`MAX_LIGHT`]; the RGBA8 fallback saturates at `1.0`.
+/// [`LightMap::max_light`](super::LightMap::max_light) applies this to the
+/// format actually allocated at runtime.
+pub fn max_light_for(format: crate::resources::RenderTargetFormat) -> f32 {
+    match format {
+        crate::resources::RenderTargetFormat::Rgba16F => MAX_LIGHT,
+        crate::resources::RenderTargetFormat::Rgba8 => 1.0,
+    }
+}
+
 /// A radial light in world space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointLight {
