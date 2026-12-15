@@ -1,6 +1,6 @@
 //! Nearest-enemy selection and integer square root.
 
-use notmacro_engine::prelude::{CellRect, Position, SpatialIndex};
+use notmacro_engine::prelude::{Position, SpatialIndex};
 
 use crate::world::map::{MAP_H, MAP_W};
 use crate::world::scratch::{SpatialEntry, QUERY_CELL, SPATIAL_BLOCKS_H, SPATIAL_BLOCKS_W};
@@ -37,11 +37,6 @@ impl QueryRect {
         cx >= self.min_cx && cx <= self.max_cx && cy >= self.min_cy && cy <= self.max_cy
     }
 
-    /// The footprint as an engine [`CellRect`].
-    pub(super) fn cell_rect(&self) -> CellRect {
-        CellRect::new(self.min_cx, self.min_cy, self.max_cx, self.max_cy)
-    }
-
     /// The largest ring around `(cx, cy)` that can still intersect the rect.
     pub(super) fn max_ring(&self, cx: i32, cy: i32) -> i32 {
         (cx - self.min_cx)
@@ -60,24 +55,43 @@ impl QueryRect {
         )
     }
 
-    /// Whether any entry of a team other than `team` lives in the blocks the
-    /// rectangle covers.
+    /// Chebyshev distance from `pos` to the nearest block (inside this
+    /// rectangle) holding an enemy, or `None` when the rectangle has none.
     ///
-    /// The search only ever considers entries inside this rectangle, so when
-    /// this returns false the answer is `None` without touching the grid.
-    fn has_enemy(&self, team_blocks: &[u32], team: Team) -> bool {
+    /// Chebyshev distance is a lower bound on Euclidean distance, so a value
+    /// above the sight range proves there is no candidate, and the value minus
+    /// one bounds the first ring that can contain one.
+    fn nearest_enemy_block(&self, team_blocks: &[u32], pos: Position, team: Team) -> Option<i32> {
         let (bx0, bx1, by0, by1) = self.block_range();
+        let mut best: Option<i32> = None;
         for by in by0..=by1 {
             for bx in bx0..=bx1 {
                 let base = (by as usize * SPATIAL_BLOCKS_W as usize + bx as usize) * TEAM_COUNT;
-                for other in 0..TEAM_COUNT {
-                    if other != team.0 as usize && team_blocks[base + other] > 0 {
-                        return true;
-                    }
+                let has_enemy = (0..TEAM_COUNT)
+                    .any(|other| other != team.0 as usize && team_blocks[base + other] > 0);
+                if !has_enemy {
+                    continue;
                 }
+                let left = bx * QUERY_CELL;
+                let top = by * QUERY_CELL;
+                let dx = axis_distance(pos.x, left, left + QUERY_CELL - 1);
+                let dy = axis_distance(pos.y, top, top + QUERY_CELL - 1);
+                let distance = dx.max(dy);
+                best = Some(best.map_or(distance, |current: i32| current.min(distance)));
             }
         }
-        false
+        best
+    }
+}
+
+/// Distance from `value` to the inclusive interval `[lo, hi]`.
+fn axis_distance(value: i32, lo: i32, hi: i32) -> i32 {
+    if value < lo {
+        lo - value
+    } else if value > hi {
+        value - hi
+    } else {
+        0
     }
 }
 
@@ -126,47 +140,41 @@ pub(super) fn nearest_enemy(
     let limit = range as i64 * range as i64;
     let geometry = grid.grid();
     let rect = QueryRect::around(pos);
-    // Coarse rejection: the search is confined to the rectangle, so if no
-    // enemy is in its blocks there is nothing to find. This is the common case
-    // for most units while the armies are apart, and it turns a full ring walk
-    // into nine block lookups.
-    if !rect.has_enemy(team_blocks, team) {
+
+    // Chebyshev distance to the nearest enemy block is a lower bound on
+    // Euclidean distance to any enemy in the rectangle. It rejects the common
+    // "nothing in range yet" query in nine block reads, and skips the rings
+    // that provably cannot hold an enemy.
+    let nearest_block = rect.nearest_enemy_block(team_blocks, pos, team)?;
+    if nearest_block > range {
         return None;
     }
+
     let (cx, cy) = geometry.cell_coords(pos.x, pos.y);
     let max_ring = rect.max_ring(cx, cy);
     let mut best: Option<(i64, StableId)> = None;
+    let start_ring = (nearest_block - 1).max(0) / geometry.cell_size();
 
-    // At low density the query rectangle is almost all empty cells, so scanning
-    // the occupied cells is cheaper than walking every fine cell by ring. At
-    // high density the ring walk wins because it prunes by distance.
-    let ring_cells = (2 * max_ring + 1) as usize * (2 * max_ring + 1) as usize;
-    if grid.occupied().len() * 2 < ring_cells {
-        grid.for_each_in_rect(rect.cell_rect(), |entry| {
-            consider_entry(entry, pos, team, limit, &mut best);
-        });
-    } else {
-        for ring in 0..=max_ring {
-            // Any cell in this ring is at least `(ring - 1) * cell_size` away.
-            let lower = ((ring - 1).max(0) * geometry.cell_size()) as i64;
-            let bound = best.map_or(limit, |(distance, _)| distance);
-            if lower * lower > bound {
-                break;
-            }
-            geometry.for_each_cell_in_ring(cx, cy, ring, |cell| {
-                let (cell_x, cell_y) = geometry.cell_xy(cell);
-                if !rect.contains(cell_x, cell_y) {
-                    return;
-                }
-                let bound = best.map_or(limit, |(distance, _)| distance);
-                if geometry.cell_distance_sq((pos.x, pos.y), cell_x, cell_y) > bound {
-                    return;
-                }
-                for entry in grid.cell(cell) {
-                    consider_entry(entry, pos, team, limit, &mut best);
-                }
-            });
+    for ring in start_ring..=max_ring {
+        // Any cell in this ring is at least `(ring - 1) * cell_size` away.
+        let lower = ((ring - 1).max(0) * geometry.cell_size()) as i64;
+        let bound = best.map_or(limit, |(distance, _)| distance);
+        if lower * lower > bound {
+            break;
         }
+        geometry.for_each_cell_in_ring(cx, cy, ring, |cell| {
+            let (cell_x, cell_y) = geometry.cell_xy(cell);
+            if !rect.contains(cell_x, cell_y) {
+                return;
+            }
+            let bound = best.map_or(limit, |(distance, _)| distance);
+            if geometry.cell_distance_sq((pos.x, pos.y), cell_x, cell_y) > bound {
+                return;
+            }
+            for entry in grid.cell(cell) {
+                consider_entry(entry, pos, team, limit, &mut best);
+            }
+        });
     }
 
     best.map(|(_, stable)| stable)

@@ -1,26 +1,27 @@
 # NotMacro deterministic golden checksums
 # seed: 7
 # ticks: 600
+# commands: submitted at fixed ticks via push_local_command (see golden_checksums.rs)
 # format: tick checksum_hex
 # regenerate: NOTMACRO_UPDATE_GOLDEN=1 cargo test -p notmacro-game --test golden_checksums
 0 0x31a245ca3851fe68
-30 0x50f25b56b092232c
-60 0x396b2e3b64742d22
-90 0x788c78309365c27e
-120 0x0308fd06afabea53
-150 0x748be1d97e12696b
-180 0x437ce43eac86ccd9
-210 0x48d6aedfbbfc8d70
-240 0xe7e9844898bc7d61
-270 0xb40a2d8117b5b35e
-300 0x02bbda11f7ec800f
-330 0x7a8ed31330a332a3
-360 0xcfb26d52b79ae63c
-390 0xae053e4cb1611de0
-420 0xe6ecf0bb6eebb1f3
-450 0xf92afe87b679afdb
-480 0x4e7ade52ed57bc01
-510 0x6e12f50d71387458
-540 0xea4a066b8dfaa143
-570 0x7d291347abeb93d9
-600 0xa6754d67e70f7c3f
+30 0x6969d89f1ecf37d6
+60 0x443a8d9bc3bdb086
+90 0xd4b074f998c531f2
+120 0x9b125c1382a17d19
+150 0xa5e6b67ea9504629
+180 0xe36d8c53415e6556
+210 0x1526299071b17aa0
+240 0xf4c57d7c0e1c7d11
+270 0xbac6e62972f5904e
+300 0x67d13ca6b68bad47
+330 0x0788ea271ae44f03
+360 0xc7a0834b1911dde8
+390 0x1a454de639058df1
+420 0xc3e452cd3733aece
+450 0x25c3913b3e2eef28
+480 0xcbfa7d0028728577
+510 0xa8d3539ca1880c89
+540 0x89661f538466d9bc
+570 0x95adbbb2fdfdb74a
+600 0x1fff66d09e97736a

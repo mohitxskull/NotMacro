@@ -12,8 +12,13 @@ use super::pool::JobPool;
 /// creation than in actual work. The pool is created on first use, sized to the
 /// machine's available parallelism, and lives for the rest of the process.
 ///
-/// Callers that need a specific worker count or lifetime can still create
-/// their own pool and use [`par_map_in`] / [`par_for_each_in`].
+/// That lifetime is deliberate: a `OnceLock` has no teardown hook, the workers
+/// are idle on a condvar between calls, and the OS reclaims the threads at
+/// process exit. A caller that needs a bounded pool lifetime should own a
+/// [`JobPool`] and use [`par_map_in`] / [`par_for_each_in`].
+///
+/// The shared pool's width decides chunking; a caller that needs a specific
+/// chunk count should own a [`JobPool`] and use the `*_in` helpers.
 fn shared_pool() -> &'static JobPool {
     static POOL: OnceLock<JobPool> = OnceLock::new();
     POOL.get_or_init(|| {
@@ -33,6 +38,16 @@ where
         .enumerate()
         .map(|(index, item)| f(index, item))
         .collect()
+}
+
+/// Items per job when splitting `len` items across `workers` lanes.
+///
+/// The `*_in` helpers derive `workers` from the pool width, so owning pools of
+/// different widths exercises different chunk boundaries (and therefore
+/// different job sizes and scheduling) while the index-addressed results stay
+/// identical.
+fn chunk_size(len: usize, workers: usize) -> usize {
+    len.div_ceil(workers.max(1)).max(1)
 }
 
 /// Drops the `R` values already written into one chunk if its job unwinds.
@@ -72,9 +87,9 @@ impl<R> Drop for InitGuard<'_, R> {
 ///
 /// The closure receives the item's index and a shared reference to the item.
 /// Work runs on a lazily created, process-wide [`JobPool`] (sized to the
-/// machine's available parallelism); `workers == 1` (or a single-core pool)
-/// takes the sequential path, and any larger value is a hint - the shared pool
-/// decides the actual chunking. Use [`par_map_in`] to run on a pool you own.
+/// machine's available parallelism); `workers == 1` takes the sequential path.
+/// Any larger value runs on the shared pool, whose width decides the chunking;
+/// use [`par_map_in`] with a pool you own to control the chunk count.
 ///
 /// # Determinism
 ///
@@ -100,7 +115,7 @@ where
     par_map_in(shared_pool(), items, f)
 }
 
-/// Like [`par_map_deterministic`], but reuses `pool` instead of spawning one.
+/// Like [`par_map_deterministic`], but reuses `pool` instead of the shared one.
 ///
 /// The pool's worker count decides the chunking (clamped to the item count);
 /// the result is still indexed by input position and independent of it.
@@ -110,15 +125,25 @@ where
     R: Send,
     F: Fn(usize, &T) -> R + Sync,
 {
+    par_map_chunked(pool, items, pool.workers(), f)
+}
+
+/// Shared implementation: chunk `items` into `workers` lanes on `pool`.
+fn par_map_chunked<T, R, F>(pool: &JobPool, items: &[T], workers: usize, f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(usize, &T) -> R + Sync,
+{
     if items.is_empty() {
         return Vec::new();
     }
-    let workers = pool.workers().min(items.len());
+    let workers = workers.max(1).min(items.len());
     if workers <= 1 {
         return map_sequential(items, &f);
     }
 
-    let chunk_size = items.len().div_ceil(workers);
+    let chunk_size = chunk_size(items.len(), workers);
     // Write results straight into their final index-addressed slots. Compared
     // to `Vec<Option<R>>` this removes the per-item discriminant write/read and
     // the `expect` unwrap pass; the only remaining allocation is the returned
@@ -195,10 +220,19 @@ where
     T: Send,
     F: Fn(usize, &mut T) + Sync,
 {
+    par_for_each_chunked(pool, items, pool.workers(), f)
+}
+
+/// Shared implementation: chunk `items` into `workers` lanes on `pool`.
+fn par_for_each_chunked<T, F>(pool: &JobPool, items: &mut [T], workers: usize, f: F)
+where
+    T: Send,
+    F: Fn(usize, &mut T) + Sync,
+{
     if items.is_empty() {
         return;
     }
-    let workers = pool.workers().min(items.len());
+    let workers = workers.max(1).min(items.len());
     if workers <= 1 {
         for (index, item) in items.iter_mut().enumerate() {
             f(index, item);
@@ -206,7 +240,7 @@ where
         return;
     }
 
-    let chunk_size = items.len().div_ceil(workers);
+    let chunk_size = chunk_size(items.len(), workers);
     pool.scope(|scope| {
         let f_ref = &f;
         for (chunk_index, chunk) in items.chunks_mut(chunk_size).enumerate() {
@@ -228,6 +262,21 @@ mod tests {
     fn shared_pool_is_created_once() {
         // Same instance on every call: no per-call thread spawning.
         assert!(std::ptr::eq(shared_pool(), shared_pool()));
+    }
+
+    #[test]
+    fn requested_workers_change_the_chunking() {
+        // The worker count must be observable in the chunk boundaries again,
+        // otherwise "identical for every worker count" tests prove nothing.
+        assert_eq!(chunk_size(100, 1), 100);
+        assert_eq!(chunk_size(100, 4), 25);
+        assert_eq!(chunk_size(100, 8), 13);
+        assert_eq!(chunk_size(100, 16), 7);
+        assert_ne!(chunk_size(100, 4), chunk_size(100, 8));
+        // Uneven splits still cover every item exactly once.
+        let size = chunk_size(257, 5);
+        assert_eq!(size, 52);
+        assert!(size * 4 < 257 && size * 5 >= 257);
     }
 
     #[test]

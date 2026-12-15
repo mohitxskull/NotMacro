@@ -32,6 +32,23 @@ fn par_map_preserves_order_and_sees_correct_indices() {
 }
 
 #[test]
+fn par_map_matches_sequential_for_uneven_chunks() {
+    // 257 is prime, so every pool width produces uneven chunks. Owning the
+    // pool makes the width (and therefore the chunking) explicit, which the
+    // shared-pool convenience path deliberately does not.
+    let items: Vec<usize> = (0..257).collect();
+    let expected: Vec<usize> = items.iter().enumerate().map(|(i, x)| i * 7 + x).collect();
+    for width in [1, 2, 3, 4, 5, 7, 8, 16, 31, 257] {
+        let pool = JobPool::new(width);
+        assert_eq!(
+            par_map_in(&pool, &items, |i, x| i * 7 + x),
+            expected,
+            "pool width {width}"
+        );
+    }
+}
+
+#[test]
 fn par_map_is_identical_across_repeated_runs() {
     let items: Vec<u64> = (0..100).map(|x| x * 7).collect();
     let reference = par_map_deterministic(&items, 1, |i, x| (i as u64, x * x));

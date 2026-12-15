@@ -13,36 +13,16 @@ use crate::world::identity::{take_stable_id, track_entity};
 use crate::world::scratch::{block_index, SpatialEntry};
 use crate::world::{AttackCooldown, Game, Order, Projectile, StableId, Team, UnitKind, TEAM_COUNT};
 
+mod hit;
 mod targeting;
 
+use hit::nearest_hit;
 use targeting::{integer_sqrt, nearest_enemy, QueryRect};
 
 const ACQUIRE_SIGHT: i32 = 24;
 /// Projectile speed in 1/16 tile units per tick (4 tiles/tick).
 const PROJECTILE_SPEED_FX: i64 = 64;
 const PROJECTILE_TTL: u32 = 32;
-/// Impact radius in 1/16 tile units.
-const HIT_RADIUS_FX: i64 = 14;
-
-/// Folds one candidate entry into the running nearest-hit minimum.
-fn consider_hit_entry(
-    entry: &SpatialEntry,
-    projectile: &Projectile,
-    hit: &mut Option<(i64, Entity)>,
-) {
-    if entry.team == projectile.team {
-        return;
-    }
-    let dx = entry.pos.x as i64 * 16 - projectile.fx as i64;
-    let dy = entry.pos.y as i64 * 16 - projectile.fy as i64;
-    let dist_sq = dx * dx + dy * dy;
-    if dist_sq <= HIT_RADIUS_FX * HIT_RADIUS_FX {
-        let candidate = (dist_sq, entry.entity);
-        if hit.is_none_or(|current| candidate < current) {
-            *hit = Some(candidate);
-        }
-    }
-}
 
 impl Game {
     /// Number of live projectiles.
@@ -286,44 +266,8 @@ impl Game {
             projectile.fy = projectile.fy.wrapping_add(velocity.dy);
             let new_pos = Position::new(projectile.fx >> 4, projectile.fy >> 4);
 
-            let mut hit: Option<(i64, Entity)> = None;
-            let geometry = scratch.spatial.grid();
             let rect = QueryRect::around(new_pos);
-            let (cx, cy) = geometry.cell_coords(new_pos.x, new_pos.y);
-            let max_ring = rect.max_ring(cx, cy);
-            // Per-cell body shared by the sparse and dense traversals.
-            let consider = |cell: usize, hit: &mut Option<(i64, Entity)>| {
-                let (cell_x, cell_y) = geometry.cell_xy(cell);
-                if !rect.contains(cell_x, cell_y) {
-                    return;
-                }
-                let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
-                if geometry.cell_distance_fixed_sq(projectile.fx, projectile.fy, cell_x, cell_y)
-                    > bound
-                {
-                    return;
-                }
-                for entry in scratch.spatial.cell(cell) {
-                    consider_hit_entry(entry, &projectile, hit);
-                }
-            };
-            // Sparse grids: scan the occupied cells. Dense grids: ring walk,
-            // which prunes whole cells by distance.
-            let ring_cells = (2 * max_ring + 1) as usize * (2 * max_ring + 1) as usize;
-            if scratch.spatial.occupied().len() * 2 < ring_cells {
-                scratch.spatial.for_each_in_rect(rect.cell_rect(), |entry| {
-                    consider_hit_entry(entry, &projectile, &mut hit);
-                });
-            } else {
-                for ring in 0..=max_ring {
-                    let lower = ((ring - 1).max(0) * geometry.cell_size() * 16) as i64;
-                    let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
-                    if lower * lower > bound {
-                        break;
-                    }
-                    geometry.for_each_cell_in_ring(cx, cy, ring, |cell| consider(cell, &mut hit));
-                }
-            }
+            let hit = nearest_hit(&scratch.spatial, rect, &projectile);
 
             if let Some((_, target)) = hit {
                 scratch.impacts.push((target, projectile.damage, new_pos));

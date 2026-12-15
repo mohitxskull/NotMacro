@@ -25,20 +25,16 @@ type BuildingRow = (u64, i32, i32, i32, i32, u8, u8);
 /// input slice is `Sync` and the closure needs no borrow of the ECS.
 type UnitInput = (u64, i32, i32, i32, i32, u8, u8, bool, Order, i32);
 
-/// Upper bound on checksum worker threads.
-///
-/// Threads are spawned per call, so the count is capped: past a handful of
-/// workers the spawn cost outweighs the tiny row transform.
-const MAX_CHECKSUM_WORKERS: usize = 4;
-
 /// Worker hint used by [`Game::checksum`] unless overridden.
 ///
-/// The checksum is identical for every value.
+/// `1` takes the sequential path; any larger value runs the row transform on
+/// the engine's shared job pool, whose width is the machine's parallelism, so
+/// there are no per-call threads to cap. The checksum is identical for every
+/// value.
 pub(super) fn default_workers() -> usize {
     std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
-        .min(MAX_CHECKSUM_WORKERS)
 }
 
 /// Reusable buffers for [`Game::checksum`].

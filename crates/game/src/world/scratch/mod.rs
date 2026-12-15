@@ -30,7 +30,7 @@ pub(crate) use table::{StampedTable, TileStamps};
 /// Side of the legacy broadphase block, in tiles.
 pub(crate) const QUERY_CELL: i32 = 16;
 // Rounded up so a map whose size is not a multiple of `QUERY_CELL` still has a
-// block covering its last tiles (the counts are indexed by clamped blocks).
+// block covering its last tiles (the bounds are clamped below).
 /// Legacy blocks along the X axis.
 pub(crate) const SPATIAL_BLOCKS_W: i32 = MAP_W.saturating_add(QUERY_CELL - 1) / QUERY_CELL;
 /// Legacy blocks along the Y axis.
@@ -79,10 +79,11 @@ pub(crate) struct Scratch {
     // --- Spatial broadphase (combat target/projectile lookups) -------------
     /// Dense uniform grid over the tile map, rebuilt from the ECS each tick.
     pub spatial: SpatialIndex<SpatialEntry>,
-    /// Per-(legacy block, team) entry counts, indexed `block * TEAM_COUNT + team`.
+    /// Per-(legacy block, team) entry counts, indexed
+    /// `block * TEAM_COUNT + team`.
     ///
     /// Rebuilt with the spatial grid. Target acquisition uses it to skip its
-    /// whole search when a unit's 3x3 block footprint holds no enemy.
+    /// whole search when the query rectangle holds no enemy.
     pub spatial_team_blocks: Vec<u32>,
 
     // --- Movement ----------------------------------------------------------
