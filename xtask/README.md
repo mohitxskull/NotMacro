@@ -17,10 +17,12 @@ under `target/criterion/`; `bench-save` stores their medians (nanoseconds) in
 than `--threshold` percent slower (default 15, also settable with
 `BENCH_MAX_REGRESSION_PERCENT`).
 
-The baseline is committed so regressions are visible in review, but absolute
-timings depend on the machine (and on its load). **CI must capture its own
-baseline on its runner**: comparing an `ubuntu-latest` run against numbers from
-a developer machine is meaningless. When the runner image or hardware changes:
+The baseline is committed so regressions are visible in review, but it is
+**machine-specific**: the numbers in `xtask/bench-baseline.json` come from one
+serial run on `windows-x86_64` and depend on the machine and its load (it was
+last refreshed after the 30k-rung/perf wave). **CI must capture its own baseline
+on its runner**: comparing an `ubuntu-latest` run against a developer machine's
+numbers is meaningless. When the runner image or hardware changes:
 
 ```sh
 cargo bench

@@ -1,17 +1,18 @@
 {
   "benchmarks": {
-    "engine.anim/animator_update": 15.657975835337222,
-    "engine.jobs/par_map_4w": 111931.4037814038,
-    "engine.persist/sectioned_decode": 41156.415117926495,
-    "engine.persist/sectioned_encode": 41478.61253233688,
-    "engine.render/batcher_rebuild_10k": 2785562.5,
-    "engine.render/build_100k": 3201368.4210526315,
-    "engine.sim/state_hash": 279286.6155469004,
-    "engine.sim/tick": 11.966850140040336,
-    "game.world/checksum": 1799850.8568738229,
-    "game.world/find_path": 319428.1788793104,
-    "game.world/flow_field": 14609800.0,
-    "game.world/tick": 843383.3333333333
+    "engine.anim/animator_update": 14.810440960036228,
+    "engine.jobs/par_map_4w": 120908.90909090907,
+    "engine.persist/sectioned_decode": 40317.05732539066,
+    "engine.persist/sectioned_encode": 41069.55305745629,
+    "engine.render/batcher_rebuild_10k": 2556833.333333333,
+    "engine.render/build_100k": 2579420.0,
+    "engine.sim/state_hash": 267614.93055555556,
+    "engine.sim/tick": 11.480618740510216,
+    "game.fog/moving_army_tick": 11014516.666666666,
+    "game.world/checksum": 2549585.7142857146,
+    "game.world/find_path": 316810.6060606061,
+    "game.world/flow_field": 14706150.0,
+    "game.world/tick": 5267583.333333334
   },
   "note": "Medians in ns from `cargo bench`. Refresh with `cargo xtask bench-save` on the CI runner: absolute timings differ across machines.",
   "platform": "windows-x86_64"

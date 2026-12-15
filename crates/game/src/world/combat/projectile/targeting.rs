@@ -1,6 +1,6 @@
 //! Nearest-enemy selection and integer square root.
 
-use notmacro_engine::prelude::{Position, SpatialIndex};
+use notmacro_engine::prelude::{Grid, Position, SpatialIndex};
 
 use crate::world::map::{MAP_H, MAP_W};
 use crate::world::scratch::{SpatialEntry, QUERY_CELL, SPATIAL_BLOCKS_H, SPATIAL_BLOCKS_W};
@@ -155,6 +155,9 @@ pub(super) fn nearest_enemy(
     let mut best: Option<(i64, StableId)> = None;
     let start_ring = (nearest_block - 1).max(0) / geometry.cell_size();
 
+    let (min_cx, max_cx) = (rect.min_cx, rect.max_cx);
+    let (min_cy, max_cy) = (rect.min_cy, rect.max_cy);
+
     for ring in start_ring..=max_ring {
         // Any cell in this ring is at least `(ring - 1) * cell_size` away.
         let lower = ((ring - 1).max(0) * geometry.cell_size()) as i64;
@@ -162,22 +165,57 @@ pub(super) fn nearest_enemy(
         if lower * lower > bound {
             break;
         }
-        geometry.for_each_cell_in_ring(cx, cy, ring, |cell| {
-            let (cell_x, cell_y) = geometry.cell_xy(cell);
-            if !rect.contains(cell_x, cell_y) {
-                return;
+        if ring == 0 {
+            scan_cell(geometry, grid, pos, team, limit, cx, cy, &mut best);
+            continue;
+        }
+        // Walk the ring in coordinates: no per-cell `cell_xy` divisions, and
+        // the spans are clamped to the query rectangle up front.
+        for edge_y in [cy - ring, cy + ring] {
+            if edge_y < min_cy || edge_y > max_cy {
+                continue;
             }
-            let bound = best.map_or(limit, |(distance, _)| distance);
-            if geometry.cell_distance_sq((pos.x, pos.y), cell_x, cell_y) > bound {
-                return;
+            let from = (-ring).max(min_cx - cx);
+            let to = ring.min(max_cx - cx);
+            for dx in from..=to {
+                scan_cell(geometry, grid, pos, team, limit, cx + dx, edge_y, &mut best);
             }
-            for entry in grid.cell_contiguous(cell) {
-                consider_entry(entry, pos, team, limit, &mut best);
+        }
+        for edge_x in [cx - ring, cx + ring] {
+            if edge_x < min_cx || edge_x > max_cx {
+                continue;
             }
-        });
+            let from = (-ring + 1).max(min_cy - cy);
+            let to = (ring - 1).min(max_cy - cy);
+            for dy in from..=to {
+                scan_cell(geometry, grid, pos, team, limit, edge_x, cy + dy, &mut best);
+            }
+        }
     }
 
     best.map(|(_, stable)| stable)
+}
+
+/// Visits one cell of the acquisition ring, keeping the running minimum.
+#[allow(clippy::too_many_arguments)]
+fn scan_cell(
+    geometry: Grid,
+    grid: &SpatialIndex<SpatialEntry>,
+    pos: Position,
+    team: Team,
+    limit: i64,
+    cell_x: i32,
+    cell_y: i32,
+    best: &mut Option<(i64, StableId)>,
+) {
+    let bound = best.map_or(limit, |(distance, _)| distance);
+    if geometry.cell_distance_sq((pos.x, pos.y), cell_x, cell_y) > bound {
+        return;
+    }
+    let cell = geometry.cell_offset(cell_x, cell_y);
+    for entry in grid.cell_contiguous(cell) {
+        consider_entry(entry, pos, team, limit, best);
+    }
 }
 
 /// Integer square root (floor). No floating point.
