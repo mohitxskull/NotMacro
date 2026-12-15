@@ -58,6 +58,17 @@ pub(crate) struct SpatialEntry {
     pub team: Team,
 }
 
+/// One cached fog visible-tile list, keyed by eye position.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FogCacheEntry {
+    /// Cache generation the entry belongs to; `0` means never written.
+    pub stamp: u32,
+    /// Start of the list in [`Scratch::fog_cache_tiles`].
+    pub start: u32,
+    /// Number of tiles in the list.
+    pub len: u32,
+}
+
 /// Row captured from the ECS before a movement pass.
 pub(crate) type MoveSnapshot = (Entity, StableId, Position, Order, UnitKind);
 /// A pending movement change, applied after every unit has been decided.
@@ -146,6 +157,15 @@ pub(crate) struct Scratch {
     /// Second visibility buffer used by the full [`Game::rebuild_fog`] fallback
     /// (filled, stamped, then swapped into `visible`).
     pub fog_visible_next: Vec<bool>,
+    /// Cached visible-tile list per eye position, indexed by tile.
+    ///
+    /// Lets a moved eye's old disc be removed without shadowcasting it again;
+    /// invalidated as a whole when occluders change.
+    pub fog_cache: Vec<FogCacheEntry>,
+    /// Flat arena backing `fog_cache` (tile indices).
+    pub fog_cache_tiles: Vec<u16>,
+    /// Generation of the cache; bumped whenever occluders are rebuilt.
+    pub fog_cache_epoch: u32,
 
     // --- Production spawn placement ---------------------------------------
     /// Dense occupied-tile flags for `free_spawn_near`.
@@ -200,6 +220,9 @@ impl Scratch {
             fog_buildings_prev: Vec::new(),
             fog_visible_tiles: Vec::new(),
             fog_visible_next: vec![false; tiles],
+            fog_cache: vec![FogCacheEntry::default(); tiles],
+            fog_cache_tiles: Vec::new(),
+            fog_cache_epoch: 1,
 
             spawn_occupied: vec![false; tiles],
             spawn_touched: Vec::new(),

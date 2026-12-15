@@ -11,13 +11,24 @@ use notmacro_engine::prelude::SpatialIndex;
 /// Impact radius in 1/16 tile units.
 const HIT_RADIUS_FX: i64 = 14;
 
+/// Fixed-point units per world tile (`fx >> 4` is a world position).
+const FX_PER_TILE: i32 = 16;
+
 /// Folds one candidate entry into the running nearest-hit minimum.
 fn consider_entry(entry: &SpatialEntry, projectile: &Projectile, hit: &mut Option<(i64, Entity)>) {
     if entry.team == projectile.team {
         return;
     }
     let dx = entry.pos.x as i64 * 16 - projectile.fx as i64;
+    // Per-axis rejection before squaring: |dx| > radius already proves the
+    // squared distance is out of range (same result, two cheap compares).
+    if dx.abs() > HIT_RADIUS_FX {
+        return;
+    }
     let dy = entry.pos.y as i64 * 16 - projectile.fy as i64;
+    if dy.abs() > HIT_RADIUS_FX {
+        return;
+    }
     let dist_sq = dx * dx + dy * dy;
     if dist_sq <= HIT_RADIUS_FX * HIT_RADIUS_FX {
         let candidate = (dist_sq, entry.entity);
@@ -34,31 +45,66 @@ fn consider_entry(entry: &SpatialEntry, projectile: &Projectile, hit: &mut Optio
 /// cell two Chebyshev rings out is at least one tile (`cell_size` world units)
 /// away, which is already more than the sub-tile hit radius, so the 3x3 cell
 /// neighbourhood around the projectile is sufficient for every cell size. The
-/// per-cell distance check is kept anyway, and the legacy query rectangle is
-/// still honoured because it may clip the neighbourhood at a block edge.
+/// legacy query rectangle is still honoured because it may clip the
+/// neighbourhood at a block edge.
+///
+/// Cells are visited nearest-first by their lower-bound distance. Once a hit
+/// is found, every remaining cell whose nearest point is farther is skipped,
+/// so the scan usually touches one cell instead of nine. The `(distance,
+/// stable id)` tie-break is a total order, so visit order cannot change the
+/// result.
 pub(super) fn nearest_hit(
     grid: &SpatialIndex<SpatialEntry>,
     rect: QueryRect,
     projectile: &Projectile,
 ) -> Option<(i64, Entity)> {
     let geometry = grid.grid();
-    let (cx, cy) = geometry.cell_coords(projectile.fx >> 4, projectile.fy >> 4);
-    let mut hit: Option<(i64, Entity)> = None;
-    for oy in -1..=1 {
-        for ox in -1..=1 {
-            let cell_x = cx + ox;
-            let cell_y = cy + oy;
+    // The hit radius (14/16 tile) is smaller than one cell (at least one
+    // tile), so only cells intersecting the radius box can pass the distance
+    // test below. Deriving that box directly skips the seven dead cells of the
+    // old fixed 3x3 scan; the remaining distance check keeps the result
+    // exactly the same as scanning the full neighbourhood.
+    let cell_size_fx = i64::from(geometry.cell_size()) * i64::from(FX_PER_TILE);
+    let fx = i64::from(projectile.fx);
+    let fy = i64::from(projectile.fy);
+    let cell_of = |value: i64| {
+        value
+            .div_euclid(cell_size_fx)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    let min_cx = cell_of(fx - HIT_RADIUS_FX);
+    let max_cx = cell_of(fx + HIT_RADIUS_FX);
+    let min_cy = cell_of(fy - HIT_RADIUS_FX);
+    let max_cy = cell_of(fy + HIT_RADIUS_FX);
+
+    // The radius box spans at most 3x3 cells (radius < one tile).
+    let mut candidates = [(0i64, 0i32, 0i32); 9];
+    let mut count = 0usize;
+    for cell_y in min_cy..=max_cy {
+        for cell_x in min_cx..=max_cx {
             if !rect.contains(cell_x, cell_y) {
                 continue;
             }
-            let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
-            if geometry.cell_distance_fixed_sq(projectile.fx, projectile.fy, cell_x, cell_y) > bound
-            {
+            let lower =
+                geometry.cell_distance_fixed_sq(projectile.fx, projectile.fy, cell_x, cell_y);
+            if lower > HIT_RADIUS_FX * HIT_RADIUS_FX {
                 continue;
             }
-            for entry in grid.cell(geometry.cell_offset(cell_x, cell_y)) {
-                consider_entry(entry, projectile, &mut hit);
-            }
+            candidates[count] = (lower, cell_x, cell_y);
+            count += 1;
+        }
+    }
+    // Deterministic nearest-first order (distance, then cell coordinates).
+    candidates[..count].sort_unstable_by_key(|&(lower, cell_x, cell_y)| (lower, cell_x, cell_y));
+
+    let mut hit: Option<(i64, Entity)> = None;
+    for &(lower, cell_x, cell_y) in &candidates[..count] {
+        let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
+        if lower > bound {
+            break;
+        }
+        for entry in grid.cell(geometry.cell_offset(cell_x, cell_y)) {
+            consider_entry(entry, projectile, &mut hit);
         }
     }
     hit

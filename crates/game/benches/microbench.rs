@@ -60,5 +60,32 @@ fn world_benches(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, world_benches);
+/// Fog-heavy tick: the army is marched back and forth so every vision disc is
+/// removed and re-added each tick (the two flow fields stay cached).
+fn fog_benches(c: &mut Criterion) {
+    let mut game = Game::new(7);
+    game.push_command(PlayerCommand::Select {
+        x0: 0,
+        y0: 0,
+        x1: MAP_W - 1,
+        y1: MAP_H - 1,
+    });
+    game.tick();
+
+    let targets = [(60, 128), (196, 128)];
+    let mut flip = 0usize;
+    let mut group = c.benchmark_group("game.fog");
+    group.bench_function("moving_army_tick", |b| {
+        b.iter(|| {
+            let (x, y) = targets[flip];
+            flip ^= 1;
+            game.push_command(PlayerCommand::Move { x, y });
+            game.tick();
+            black_box(game.is_visible(128, 128));
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, world_benches, fog_benches);
 criterion_main!(benches);

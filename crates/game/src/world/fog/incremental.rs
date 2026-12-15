@@ -4,29 +4,40 @@ use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{Ecs, Position};
 
 use super::super::buildings::Building;
-use super::super::scratch::Scratch;
+use super::super::map::{in_bounds, tile_index};
+use super::super::scratch::{FogCacheEntry, Scratch};
 use super::super::units::PLAYER_TEAM;
 use super::super::{Game, Team, UnitKind};
 use super::los::{collect_visible_tiles, occluder};
 use super::VISION;
 
-/// Adds or removes one eye's visible set from the refcounted fog state.
+/// Upper bound on cached visible-tile entries (u16 tile indices).
 ///
-/// On add, the tile becomes visible when the first eye sees it and is marked
+/// One list is cached per eye *position*, so the worst case is bounded by the
+/// map, not by the entity count. The cap keeps the memory predictable: once it
+/// is reached, uncached positions simply recast.
+const FOG_CACHE_TILES: usize = 4 * 1024 * 1024;
+
+/// Cache key for an eye position, or `None` outside the map.
+///
+/// Out-of-bounds eyes are legal input (a corrupt save), and their visible set
+/// is not the same as the clamped position's, so they are never cached.
+fn eye_tile(pos: Position) -> Option<usize> {
+    in_bounds(pos.x, pos.y).then(|| tile_index(pos.x, pos.y))
+}
+
+/// Adds or removes a visible set from the refcounted fog state.
+///
+/// On add, a tile becomes visible when the first eye sees it and is marked
 /// explored. On remove, it becomes invisible only when the last eye leaves.
-/// `counts`, `visible` and `explored` stay mutually consistent after every
-/// call. `tiles` is the reused per-eye output buffer.
-fn stamp_eye(
-    eye: Position,
+fn apply_tiles(
+    tiles: impl Iterator<Item = usize>,
     add: bool,
-    opaque: &impl Fn(i32, i32) -> bool,
-    tiles: &mut Vec<usize>,
     counts: &mut [u32],
     visible: &mut [bool],
     explored: &mut [bool],
 ) {
-    collect_visible_tiles(eye, VISION, opaque, tiles);
-    for &index in tiles.iter() {
+    for index in tiles {
         if add {
             counts[index] += 1;
             if counts[index] == 1 {
@@ -41,6 +52,46 @@ fn stamp_eye(
             }
         }
     }
+}
+
+/// Cached tile list of `entry`, if it belongs to the current generation.
+fn cache_lookup(entry: &FogCacheEntry, epoch: u32) -> Option<(u32, u32)> {
+    (entry.stamp == epoch).then_some((entry.start, entry.len))
+}
+
+/// Iterates a cached segment as tile indices.
+fn cached_tiles(arena: &[u16], start: u32, len: u32) -> impl Iterator<Item = usize> + '_ {
+    arena[start as usize..(start + len) as usize]
+        .iter()
+        .map(|&tile| tile as usize)
+}
+
+/// Caches `tiles` for `tile`, returning its `(start, len)` segment.
+///
+/// Returns `None` when the arena is full; callers then just apply the list
+/// without caching it.
+fn cache_store(
+    cache: &mut [FogCacheEntry],
+    arena: &mut Vec<u16>,
+    epoch: u32,
+    tile: usize,
+    tiles: &[usize],
+) -> Option<(u32, u32)> {
+    if arena.len() + tiles.len() > FOG_CACHE_TILES {
+        return None;
+    }
+    let start = arena.len() as u32;
+    arena.extend(tiles.iter().map(|&tile| {
+        debug_assert!(tile <= u16::MAX as usize, "tile index must fit u16");
+        tile as u16
+    }));
+    let len = tiles.len() as u32;
+    cache[tile] = FogCacheEntry {
+        stamp: epoch,
+        start,
+        len,
+    };
+    Some((start, len))
 }
 
 /// Collects the current player-team vision sources, sorted by entity id.
@@ -93,6 +144,9 @@ impl Game {
             fog_counts,
             fog_buildings,
             fog_visible_tiles,
+            fog_cache,
+            fog_cache_tiles,
+            fog_cache_epoch,
             ..
         } = scratch;
         let opaque = occluder(&world.tiles, fog_buildings);
@@ -114,15 +168,37 @@ impl Game {
             }
         }
         for &(_, pos) in fog_stale.iter() {
-            stamp_eye(
-                pos,
+            // The old visible set is almost always still cached: reuse it
+            // instead of shadowcasting the same eye a second time.
+            if let Some(tile) = eye_tile(pos) {
+                if let Some((start, len)) = cache_lookup(&fog_cache[tile], *fog_cache_epoch) {
+                    apply_tiles(
+                        cached_tiles(fog_cache_tiles, start, len),
+                        false,
+                        fog_counts,
+                        &mut world.visible,
+                        &mut world.explored,
+                    );
+                    continue;
+                }
+            }
+            collect_visible_tiles(pos, VISION, &opaque, fog_visible_tiles);
+            apply_tiles(
+                fog_visible_tiles.iter().copied(),
                 false,
-                &opaque,
-                fog_visible_tiles,
                 fog_counts,
                 &mut world.visible,
                 &mut world.explored,
             );
+            if let Some(tile) = eye_tile(pos) {
+                cache_store(
+                    fog_cache,
+                    fog_cache_tiles,
+                    *fog_cache_epoch,
+                    tile,
+                    fog_visible_tiles,
+                );
+            }
         }
 
         // New or moved eyes: add their visible set at the current position.
@@ -135,15 +211,35 @@ impl Game {
             if known == Some(pos) {
                 continue;
             }
-            stamp_eye(
-                pos,
+            if let Some(tile) = eye_tile(pos) {
+                if let Some((start, len)) = cache_lookup(&fog_cache[tile], *fog_cache_epoch) {
+                    apply_tiles(
+                        cached_tiles(fog_cache_tiles, start, len),
+                        true,
+                        fog_counts,
+                        &mut world.visible,
+                        &mut world.explored,
+                    );
+                    continue;
+                }
+            }
+            collect_visible_tiles(pos, VISION, &opaque, fog_visible_tiles);
+            apply_tiles(
+                fog_visible_tiles.iter().copied(),
                 true,
-                &opaque,
-                fog_visible_tiles,
                 fog_counts,
                 &mut world.visible,
                 &mut world.explored,
             );
+            if let Some(tile) = eye_tile(pos) {
+                cache_store(
+                    fog_cache,
+                    fog_cache_tiles,
+                    *fog_cache_epoch,
+                    tile,
+                    fog_visible_tiles,
+                );
+            }
         }
 
         // Every current eye now holds its current position.
@@ -155,7 +251,8 @@ impl Game {
     ///
     /// `explored` stays sticky. This is the correctness fallback (and the
     /// construction/load path); after it runs the incremental state is exactly
-    /// what a fresh game would have.
+    /// what a fresh game would have. The position cache is reset and refilled
+    /// while restamping, so identical eye positions cast only once.
     pub(in crate::world) fn rebuild_fog(&mut self) {
         collect_buildings(&self.ecs, &mut self.scratch.fog_buildings);
 
@@ -173,21 +270,56 @@ impl Game {
             fog_counts,
             fog_visible_tiles,
             fog_visible_next,
+            fog_cache,
+            fog_cache_tiles,
+            fog_cache_epoch,
             ..
         } = scratch;
         let opaque = occluder(&world.tiles, fog_buildings);
 
         fog_counts.fill(0);
         fog_eyes.clear();
+        // New generation: every cached list belongs to the old occluders.
+        *fog_cache_epoch = fog_cache_epoch.wrapping_add(1);
+        if *fog_cache_epoch == 0 {
+            for entry in fog_cache.iter_mut() {
+                entry.stamp = 0;
+            }
+            *fog_cache_epoch = 1;
+        }
+        fog_cache_tiles.clear();
         // Double buffer: stamp into `fog_visible_next`, then swap it in.
         fog_visible_next.fill(false);
         collect_eyes(ecs, fog_current);
         for &(_, pos) in fog_current.iter() {
+            if let Some(tile) = eye_tile(pos) {
+                if let Some((start, len)) = cache_lookup(&fog_cache[tile], *fog_cache_epoch) {
+                    apply_tiles(
+                        cached_tiles(fog_cache_tiles, start, len),
+                        true,
+                        fog_counts,
+                        fog_visible_next,
+                        &mut world.explored,
+                    );
+                    continue;
+                }
+            }
             collect_visible_tiles(pos, VISION, &opaque, fog_visible_tiles);
-            for &tile in fog_visible_tiles.iter() {
-                fog_counts[tile] += 1;
-                fog_visible_next[tile] = true;
-                world.explored[tile] = true;
+            apply_tiles(
+                fog_visible_tiles.iter().copied(),
+                true,
+                fog_counts,
+                fog_visible_next,
+                &mut world.explored,
+            );
+            if let Some(tile) = eye_tile(pos) {
+                cache_store(
+                    fog_cache,
+                    fog_cache_tiles,
+                    *fog_cache_epoch,
+                    tile,
+                    fog_visible_tiles,
+                );
             }
         }
         fog_eyes.clear();

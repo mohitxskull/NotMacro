@@ -180,22 +180,17 @@ pub(super) fn nearest_enemy(
     best.map(|(_, stable)| stable)
 }
 
-/// Integer square root (floor) via Newton's method. No floating point.
+/// Integer square root (floor). No floating point.
+///
+/// `u64::isqrt` is the exact floor square root, so this is bit-for-bit the
+/// same value the hand-written Newton loop produced - but it uses the
+/// standard library's tuned implementation instead of ~12 integer divisions
+/// per projectile per tick.
 pub(super) fn integer_sqrt(value: i64) -> i64 {
     if value <= 0 {
         return 0;
     }
-    // Work in `u64`: `x + value / x` can exceed `i64::MAX` for inputs near
-    // `i64::MAX` (reachable from crafted save data), which overflowed the old
-    // `(x + 1) / 2` seed in debug builds. The result is at most `u32::MAX`.
-    let value = value as u64;
-    let mut x = value;
-    let mut y = x / 2 + 1;
-    while y < x {
-        x = y;
-        y = (x + value / x) / 2;
-    }
-    x as i64
+    (value as u64).isqrt() as i64
 }
 
 #[cfg(test)]
@@ -214,6 +209,36 @@ mod tests {
         assert!(rect.contains(63, 63));
         assert!(!rect.contains(15, 40));
         assert!(!rect.contains(64, 40));
+    }
+
+    #[test]
+    fn integer_sqrt_is_the_exact_floor() {
+        // Exhaustive small range plus the boundaries around large squares:
+        // the optimised version must stay bit-identical to floor(sqrt).
+        for value in 0..10_000i64 {
+            let root = integer_sqrt(value);
+            assert!(root * root <= value, "{value}");
+            assert!((root + 1) * (root + 1) > value, "{value}");
+        }
+        for base in [1i64, 2, 4096, 3_037_000_499, i32::MAX as i64] {
+            for delta in [-1i64, 0, 1] {
+                let Some(value) = base.checked_mul(base).and_then(|sq| sq.checked_add(delta))
+                else {
+                    continue;
+                };
+                if value < 0 {
+                    continue;
+                }
+                let root = integer_sqrt(value);
+                assert!(root * root <= value, "{value}");
+                assert!(
+                    (root + 1)
+                        .checked_mul(root + 1)
+                        .is_none_or(|next| next > value),
+                    "{value}"
+                );
+            }
+        }
     }
 
     #[test]
