@@ -128,17 +128,15 @@ pub(crate) struct Scratch {
     pub expired: Vec<ExpiredProjectile>,
 
     // --- Fog of war --------------------------------------------------------
-    /// Player-team vision sources: the last stamped position per unit.
-    ///
-    /// Sorted by entity bits and diffed against the ECS: only units that
-    /// moved, spawned or despawned since the previous tick pay for a vision-disc
-    /// update. A sorted `Vec` (not a map) is used because it is rebuilt from
-    /// scratch every tick and never allocates once warm.
-    pub fog_eyes: Vec<(Entity, Position)>,
-    /// Sorted `(entity, position)` list of the current player eyes.
-    pub fog_current: Vec<(Entity, Position)>,
-    /// Eyes that disappeared or moved since the previous tick.
-    pub fog_stale: Vec<(Entity, Position)>,
+    /// Player-team vision sources at the end of the previous tick, keyed by
+    /// stable id. Generation-stamped, so the per-tick diff is O(1) per id.
+    pub fog_eyes_prev: StampedTable<Position>,
+    /// Player-team vision sources for the current tick (same keying).
+    pub fog_eyes_next: StampedTable<Position>,
+    /// Stable ids present in `fog_eyes_prev`, used to enumerate removals.
+    pub fog_eye_ids_prev: Vec<u64>,
+    /// Stable ids present in `fog_eyes_next`.
+    pub fog_eye_ids_next: Vec<u64>,
     /// Per-tile number of eyes whose vision disc covers the tile.
     ///
     /// `visible[i]` is exactly `fog_counts[i] > 0`, so overlapping discs and
@@ -212,9 +210,10 @@ impl Scratch {
             impacts: Vec::new(),
             expired: Vec::new(),
 
-            fog_eyes: Vec::new(),
-            fog_current: Vec::new(),
-            fog_stale: Vec::new(),
+            fog_eyes_prev: StampedTable::new(),
+            fog_eyes_next: StampedTable::new(),
+            fog_eye_ids_prev: Vec::new(),
+            fog_eye_ids_next: Vec::new(),
             fog_counts: vec![0; tiles],
             fog_buildings: Vec::new(),
             fog_buildings_prev: Vec::new(),

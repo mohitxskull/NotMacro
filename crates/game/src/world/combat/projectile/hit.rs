@@ -48,11 +48,10 @@ fn consider_entry(entry: &SpatialEntry, projectile: &Projectile, hit: &mut Optio
 /// legacy query rectangle is still honoured because it may clip the
 /// neighbourhood at a block edge.
 ///
-/// Cells are visited nearest-first by their lower-bound distance. Once a hit
-/// is found, every remaining cell whose nearest point is farther is skipped,
-/// so the scan usually touches one cell instead of nine. The `(distance,
-/// stable id)` tie-break is a total order, so visit order cannot change the
-/// result.
+/// The projectile's own cell is scanned first (it is the most likely to hold a
+/// close enemy and has lower bound zero); afterwards every cell whose nearest
+/// point is farther than the best hit is skipped. The `(distance, stable id)`
+/// tie-break is a total order, so visit order cannot change the result.
 pub(super) fn nearest_hit(
     grid: &SpatialIndex<SpatialEntry>,
     rect: QueryRect,
@@ -77,34 +76,30 @@ pub(super) fn nearest_hit(
     let min_cy = cell_of(fy - HIT_RADIUS_FX);
     let max_cy = cell_of(fy + HIT_RADIUS_FX);
 
-    // The radius box spans at most 3x3 cells (radius < one tile).
-    let mut candidates = [(0i64, 0i32, 0i32); 9];
-    let mut count = 0usize;
-    for cell_y in min_cy..=max_cy {
-        for cell_x in min_cx..=max_cx {
-            if !rect.contains(cell_x, cell_y) {
-                continue;
-            }
-            let lower =
-                geometry.cell_distance_fixed_sq(projectile.fx, projectile.fy, cell_x, cell_y);
-            if lower > HIT_RADIUS_FX * HIT_RADIUS_FX {
-                continue;
-            }
-            candidates[count] = (lower, cell_x, cell_y);
-            count += 1;
-        }
-    }
-    // Deterministic nearest-first order (distance, then cell coordinates).
-    candidates[..count].sort_unstable_by_key(|&(lower, cell_x, cell_y)| (lower, cell_x, cell_y));
+    let own_cx = cell_of(fx);
+    let own_cy = cell_of(fy);
 
     let mut hit: Option<(i64, Entity)> = None;
-    for &(lower, cell_x, cell_y) in &candidates[..count] {
-        let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
-        if lower > bound {
-            break;
-        }
-        for entry in grid.cell(geometry.cell_offset(cell_x, cell_y)) {
+    // Own cell first: lower bound zero and the densest chance of a close hit,
+    // which then prunes the rest.
+    if rect.contains(own_cx, own_cy) {
+        for entry in grid.cell(geometry.cell_offset(own_cx, own_cy)) {
             consider_entry(entry, projectile, &mut hit);
+        }
+    }
+    for cell_y in min_cy..=max_cy {
+        for cell_x in min_cx..=max_cx {
+            if (cell_x == own_cx && cell_y == own_cy) || !rect.contains(cell_x, cell_y) {
+                continue;
+            }
+            let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
+            if geometry.cell_distance_fixed_sq(projectile.fx, projectile.fy, cell_x, cell_y) > bound
+            {
+                continue;
+            }
+            for entry in grid.cell(geometry.cell_offset(cell_x, cell_y)) {
+                consider_entry(entry, projectile, &mut hit);
+            }
         }
     }
     hit
