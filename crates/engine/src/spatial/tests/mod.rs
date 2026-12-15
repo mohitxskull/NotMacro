@@ -1,5 +1,7 @@
 //! Geometry and index behaviour driven through the public `spatial` surface.
 
+mod compaction;
+
 use super::{CellRect, Grid, SpatialIndex, MAX_CELLS};
 
 fn grid() -> Grid {

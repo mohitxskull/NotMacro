@@ -78,6 +78,146 @@ impl<T> SpatialIndex<T> {
     }
 }
 
+impl<T> SpatialIndex<T> {
+    /// Recomputes the per-cell counts, start offsets and occupied list.
+    ///
+    /// Shared by [`SpatialIndex::finish`](super::SpatialIndex::finish) and
+    /// [`SpatialIndex::finish_compact`]. Returns the number of live entries.
+    pub(super) fn regroup(&mut self) -> usize {
+        let Self {
+            epoch,
+            stamps,
+            counts,
+            starts,
+            cursor,
+            touched,
+            slots,
+            live,
+            order,
+            occupied,
+            ..
+        } = self;
+
+        *epoch = epoch.wrapping_add(1);
+        if *epoch == 0 {
+            stamps.fill(0);
+            *epoch = 1;
+        }
+        occupied.clear();
+        if *live == 0 {
+            order.clear();
+            return 0;
+        }
+
+        for slot in slots.iter() {
+            if slot.value.is_some() {
+                let cell = slot.cell as usize;
+                if stamps[cell] != *epoch {
+                    stamps[cell] = *epoch;
+                    counts[cell] = 0;
+                    touched[cell / 64] |= 1 << (cell % 64);
+                }
+                counts[cell] += 1;
+            }
+        }
+
+        // Cells are discovered in ascending row-major order from the bitmap,
+        // so no sort is needed and `occupied` is cache-friendly to scan.
+        let mut running = 0u32;
+        for (word_index, word) in touched.iter_mut().enumerate() {
+            let mut bits = *word;
+            *word = 0;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let cell = word_index * 64 + bit;
+                starts[cell] = running;
+                cursor[cell] = running;
+                occupied.push(cell as u32);
+                running += counts[cell];
+            }
+        }
+        debug_assert_eq!(running as usize, *live);
+        *live
+    }
+
+    /// Fills `order` with the slot indices grouped by cell (the default query
+    /// layout).
+    pub(super) fn fill_order(&mut self, live: usize) {
+        if live == 0 {
+            return;
+        }
+        self.order.resize(live, 0);
+        for (slot_index, slot) in self.slots.iter().enumerate() {
+            if slot.value.is_some() {
+                let cell = slot.cell as usize;
+                let at = &mut self.cursor[cell];
+                self.order[*at as usize] = slot_index as u32;
+                *at += 1;
+            }
+        }
+    }
+
+    /// [`SpatialIndex::finish`](super::SpatialIndex::finish) fused with
+    /// [`SpatialIndex::compact`].
+    ///
+    /// The counting sort that `finish` already performs knows each cell's
+    /// start offset and entry count, so this writes each live value straight
+    /// into its final cell-ordered slot instead of first filling `order` and
+    /// then permuting the slots. That removes the second random pass over the
+    /// slot storage: one sequential read pass with random writes, rather than
+    /// a random read pass plus a sequential write pass.
+    ///
+    /// Afterwards the index is in the same state as `finish(); compact();`:
+    /// `order` is the identity, entries ascend by cell (and keep the previous
+    /// per-cell order), handles are invalidated and the spare allocation is
+    /// rotated for the next rebuild. Default [`SpatialIndex::finish`] behaviour
+    /// is untouched.
+    pub fn finish_compact(&mut self) {
+        if !self.dirty {
+            if !self.compacted {
+                self.compact();
+            }
+            return;
+        }
+        self.dirty = false;
+        self.compacted = false;
+        let live = self.regroup();
+        if live == 0 {
+            self.compacted = true;
+            return;
+        }
+
+        let mut target = std::mem::take(&mut self.spare);
+        target.clear();
+        target.resize_with(live, || Slot {
+            value: None,
+            cell: 0,
+            id: 0,
+        });
+        for &cell in &self.occupied {
+            self.cursor[cell as usize] = self.starts[cell as usize];
+        }
+        for slot in self.slots.iter_mut() {
+            if let Some(value) = slot.value.take() {
+                let cell = slot.cell as usize;
+                let at = &mut self.cursor[cell];
+                target[*at as usize] = Slot {
+                    value: Some(value),
+                    cell: slot.cell,
+                    id: slot.id,
+                };
+                *at += 1;
+            }
+        }
+        self.order.clear();
+        self.order.extend(0..live as u32);
+        self.free.clear();
+        self.spare = std::mem::replace(&mut self.slots, target);
+        self.compacted = true;
+    }
+}
+
 /// Iterator over one cell's live entries.
 ///
 /// Uses the contiguous slot slice when the index is compacted, otherwise the

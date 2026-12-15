@@ -228,71 +228,8 @@ impl<T> SpatialIndex<T> {
         }
         self.dirty = false;
         self.compacted = false;
-
-        let Self {
-            epoch,
-            stamps,
-            counts,
-            starts,
-            cursor,
-            touched,
-            slots,
-            live,
-            order,
-            occupied,
-            ..
-        } = self;
-
-        *epoch = epoch.wrapping_add(1);
-        if *epoch == 0 {
-            stamps.fill(0);
-            *epoch = 1;
-        }
-        occupied.clear();
-        if *live == 0 {
-            order.clear();
-            return;
-        }
-
-        for slot in slots.iter() {
-            if slot.value.is_some() {
-                let cell = slot.cell as usize;
-                if stamps[cell] != *epoch {
-                    stamps[cell] = *epoch;
-                    counts[cell] = 0;
-                    touched[cell / 64] |= 1 << (cell % 64);
-                }
-                counts[cell] += 1;
-            }
-        }
-
-        // Cells are discovered in ascending row-major order from the bitmap,
-        // so no sort is needed and `occupied` is cache-friendly to scan.
-        let mut running = 0u32;
-        for (word_index, word) in touched.iter_mut().enumerate() {
-            let mut bits = *word;
-            *word = 0;
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let cell = word_index * 64 + bit;
-                starts[cell] = running;
-                cursor[cell] = running;
-                occupied.push(cell as u32);
-                running += counts[cell];
-            }
-        }
-        debug_assert_eq!(running as usize, *live);
-
-        order.resize(*live, 0);
-        for (slot_index, slot) in slots.iter().enumerate() {
-            if slot.value.is_some() {
-                let cell = slot.cell as usize;
-                let at = &mut cursor[cell];
-                order[*at as usize] = slot_index as u32;
-                *at += 1;
-            }
-        }
+        let live = self.regroup();
+        self.fill_order(live);
     }
 
     /// Live entries in `cell`, in handle-slot order.
