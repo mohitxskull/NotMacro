@@ -1,5 +1,44 @@
 use super::super::*;
 
+use crate::world::commands::BUILD_BARRACKS;
+
+#[test]
+fn out_of_map_build_commands_spawn_nothing_and_spend_nothing() {
+    let mut game = Game::new(5);
+    let minerals = game.economy.resources[PLAYER_TEAM as usize].minerals();
+    let buildings = game.building_count(PLAYER_TEAM);
+    for (x, y) in [(i32::MAX, 0), (-1, 0), (0, i32::MIN)] {
+        game.push_command(PlayerCommand::Build {
+            x,
+            y,
+            kind: BUILD_BARRACKS,
+        });
+        game.tick();
+    }
+    assert_eq!(
+        game.building_count(PLAYER_TEAM),
+        buildings,
+        "no out-of-map building may spawn"
+    );
+    assert_eq!(
+        game.economy.resources[PLAYER_TEAM as usize].minerals(),
+        minerals,
+        "a rejected build must not spend"
+    );
+}
+
+#[test]
+fn extreme_selection_rectangles_do_not_overflow() {
+    let mut game = Game::new(5);
+    for (x, y) in [
+        (i32::MIN, i32::MIN),
+        (i32::MAX, i32::MAX),
+        (i32::MIN, i32::MAX),
+    ] {
+        assert_eq!(game.select_in_rect(x, y, x, y), 0, "rect at ({x}, {y})");
+    }
+}
+
 #[test]
 fn player_command_round_trips() {
     for command in [

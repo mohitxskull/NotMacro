@@ -6,6 +6,7 @@
 use notmacro_engine::prelude::Velocity;
 
 use super::commands::{BUILD_BARRACKS, BUILD_HQ};
+use super::map::in_bounds;
 use super::{
     BuildingKind, Game, GameOutcome, Order, PlayerCommand, Selected, Team, AI_TEAM, PLAYER_TEAM,
 };
@@ -82,6 +83,13 @@ impl Game {
                     .get(PLAYER_TEAM as usize)
                     .is_some_and(|pool| pool.can_afford(cost));
                 if !affordable {
+                    return;
+                }
+                // A replay, a network peer or a restored save can carry any
+                // i32: reject out-of-map placement before spending, instead
+                // of spawning a building whose position later overflows
+                // map indexing.
+                if !in_bounds(x, y) {
                     return;
                 }
                 if let Some(pool) = self.economy.resources.get_mut(PLAYER_TEAM as usize) {
