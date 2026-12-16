@@ -1,0 +1,7 @@
+# Normalize line endings: LF in the repository and in every checkout.
+#
+# The workspace is built on Windows and Linux, and the toolchain (rustfmt,
+# editors, cargo) writes LF. Without this file a Windows checkout with
+# core.autocrlf=true expects CRLF in the working tree, so every LF file looks
+# modified forever even though its content is identical to the index.
+* text=auto eol=lf
