@@ -60,6 +60,12 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     // 3. Input snapshot.
     let input: FrameInput = input::read_input(engine);
     let focused = engine.context().input().focused;
+    if !focused {
+        // Losing focus mid-drag must cancel it: the release event never
+        // arrives, so the next frame would otherwise issue a Select for a drag
+        // the user never finished.
+        state.drag_start = None;
+    }
     let wheel = engine.take_scroll();
     let clicked = input.left && !state.prev_left;
     let mouse = Vec2::new(input.mouse_x, input.mouse_y);

@@ -73,10 +73,23 @@ impl PostProcess {
                 return Err(error);
             }
         };
-        let scene_framebuffer = resources
+        let Some(scene_framebuffer) = resources
             .get_render_target(scene)
             .map(|target| target.framebuffer)
-            .ok_or_else(|| EngineError::message("scene target vanished right after creation"))?;
+        else {
+            // Release everything allocated above before reporting the error;
+            // nothing owns it yet, so returning would leak it.
+            resources.remove_render_target(scene);
+            for level in levels {
+                level.release(resources);
+            }
+            resources.remove_program(bright.shader);
+            resources.remove_program(blur.shader);
+            resources.remove_program(composite.shader);
+            return Err(EngineError::message(
+                "scene target vanished right after creation",
+            ));
+        };
 
         // Full-screen triangle: (-1,-1), (3,-1), (-1,3).
         let vertices: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];

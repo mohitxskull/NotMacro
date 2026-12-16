@@ -44,7 +44,7 @@ impl Engine {
     pub fn run_with_teardown<S, G, F, T>(
         self,
         setup: G,
-        frame: F,
+        mut frame: F,
         teardown: T,
     ) -> Result<(), EngineError>
     where
@@ -55,7 +55,9 @@ impl Engine {
         self.run_handler(ClosureHandler {
             setup: Some(setup),
             state: None,
-            frame,
+            frame: move |engine: &mut Engine, state: &mut S, _frame: &FrameContext| {
+                frame(engine, state)
+            },
             teardown: Some(teardown),
         })
     }
@@ -82,7 +84,7 @@ impl Engine {
         F: FnMut(&mut Engine, &mut S, &FrameContext),
         T: FnOnce(&mut Engine, S),
     {
-        self.run_handler(FrameClosureHandler {
+        self.run_handler(ClosureHandler {
             setup: Some(setup),
             state: None,
             frame,
@@ -109,18 +111,24 @@ impl Engine {
             started: now,
             last_frame: now,
             next_frame: now,
+            held: [false; 2],
+            latched: [false; 2],
         };
         let result = catch_unwind(AssertUnwindSafe({
             let app = &mut app;
             move || event_loop.run_app(app)
         }));
 
-        // The context may no longer be current after the last event, but the
-        // surface still exists. Make it current once more so teardown can issue
-        // GL deletions deterministically, even if the loop returned an error
-        // or the handler panicked.
-        let _ = app.engine.gl_context.make_current(&app.engine.surface);
-        if app.setup_done {
+        // Make the context current once more so teardown can issue GL
+        // deletions deterministically even after an error or a panic; skip it
+        // when that fails, since deleting without a context is undefined.
+        if app
+            .engine
+            .gl_context
+            .make_current(&app.engine.surface)
+            .is_ok()
+            && app.setup_done
+        {
             app.handler.teardown(&mut app.engine);
         }
         match result {
@@ -141,6 +149,20 @@ struct App<H: EngineHandler> {
     last_frame: Instant,
     /// Earliest time the next frame may start while the loop is paced.
     next_frame: Instant,
+    /// Physical state of the left/right mouse buttons and their one-frame
+    /// press latches: a press+release between two frames is still seen.
+    held: [bool; 2],
+    latched: [bool; 2],
+}
+
+impl<H: EngineHandler> App<H> {
+    /// Expose a press no frame has observed yet as held for this frame; the
+    /// real release is applied after it.
+    fn sync_buttons(&mut self) {
+        let input = self.engine.context.input_mut();
+        input.mouse_left = self.held[0] || self.latched[0];
+        input.mouse_right = self.held[1] || self.latched[1];
+    }
 }
 
 impl<H: EngineHandler> ApplicationHandler for App<H> {
@@ -178,9 +200,8 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
 
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 // The event arrives before winit applies the new inner size, so
-                // `inner_size()` is still the old physical size. Convert it via
-                // the old scale factor to get the new physical size, then treat
-                // it exactly like `Resized`.
+                // convert the old physical size through the scale factors and
+                // treat it exactly like `Resized`.
                 let old_scale = self.engine.scale_factor;
                 self.engine.scale_factor = scale_factor;
                 let size = self.engine.window().inner_size();
@@ -193,6 +214,8 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
             }
 
             WindowEvent::Focused(focused) => {
+                self.held = [false; 2];
+                self.latched = [false; 2];
                 let input = self.engine.context.input_mut();
                 input.focused = focused;
                 if !focused {
@@ -231,18 +254,16 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
 
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                let input = self.engine.context.input_mut();
-                let mapped = match button {
-                    WinitMouseButton::Left => {
-                        input.mouse_left = pressed;
-                        MouseButton::Left
-                    }
-                    WinitMouseButton::Right => {
-                        input.mouse_right = pressed;
-                        MouseButton::Right
-                    }
-                    _ => MouseButton::Other,
+                let (mapped, index) = match button {
+                    WinitMouseButton::Left => (MouseButton::Left, Some(0)),
+                    WinitMouseButton::Right => (MouseButton::Right, Some(1)),
+                    _ => (MouseButton::Other, None),
                 };
+                if let Some(index) = index {
+                    self.held[index] = pressed;
+                    self.latched[index] |= pressed;
+                    self.sync_buttons();
+                }
                 dispatched = Some(EngineEvent::MouseInput {
                     button: mapped,
                     pressed,
@@ -259,8 +280,16 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
             }
 
             WindowEvent::RedrawRequested => {
-                // Make the GL context current and clear to the configured colour.
-                let _ = self.engine.gl_context.make_current(&self.engine.surface);
+                // Without a current context every GL call below is undefined
+                // and the swap would fail, so skip this frame instead.
+                if self
+                    .engine
+                    .gl_context
+                    .make_current(&self.engine.surface)
+                    .is_err()
+                {
+                    return;
+                }
                 {
                     let [r, g, b, a] = self.engine.clear_color;
                     let gl = self.engine.gl();
@@ -290,6 +319,10 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
                 self.handler.frame(&mut self.engine, &frame);
 
                 let _ = self.engine.surface.swap_buffers(&self.engine.gl_context);
+                // The frame has seen the latched press; from now on the
+                // snapshot reflects the physical button state again.
+                self.latched = [false; 2];
+                self.sync_buttons();
 
                 // App code asked to quit: stop the loop so teardown can release
                 // GPU resources while the context is still alive.
@@ -335,39 +368,6 @@ struct ClosureHandler<S, G, F, T> {
 }
 
 impl<S, G, F, T> EngineHandler for ClosureHandler<S, G, F, T>
-where
-    G: FnOnce(&mut Engine) -> S,
-    F: FnMut(&mut Engine, &mut S),
-    T: FnOnce(&mut Engine, S),
-{
-    fn setup(&mut self, engine: &mut Engine) {
-        if let Some(setup) = self.setup.take() {
-            self.state = Some(setup(engine));
-        }
-    }
-
-    fn frame(&mut self, engine: &mut Engine, _frame: &FrameContext) {
-        if let Some(state) = self.state.as_mut() {
-            (self.frame)(engine, state);
-        }
-    }
-
-    fn teardown(&mut self, engine: &mut Engine) {
-        if let (Some(state), Some(teardown)) = (self.state.take(), self.teardown.take()) {
-            teardown(engine, state);
-        }
-    }
-}
-
-/// Adapter for the timed closure API.
-struct FrameClosureHandler<S, G, F, T> {
-    setup: Option<G>,
-    state: Option<S>,
-    frame: F,
-    teardown: Option<T>,
-}
-
-impl<S, G, F, T> EngineHandler for FrameClosureHandler<S, G, F, T>
 where
     G: FnOnce(&mut Engine) -> S,
     F: FnMut(&mut Engine, &mut S, &FrameContext),

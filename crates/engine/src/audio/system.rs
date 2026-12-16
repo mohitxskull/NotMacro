@@ -1,6 +1,7 @@
 //! The procedural audio system: device wiring and the game-thread handle.
 
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -10,6 +11,13 @@ use cpal::Stream;
 use super::bus::SharedBusGains;
 use super::device::try_build_stream;
 use super::{priority, sfx, AudioBus};
+
+/// Maximum number of staged events kept between flushes.
+///
+/// The audio callback drains the channel in real time, so this only bounds the
+/// game-thread staging queue: a frame that never calls [`Audio::update`] (or a
+/// caller that queues faster than it flushes) cannot grow it without limit.
+const MAX_PENDING: usize = 1024;
 
 /// An event sent from the game thread to the audio callback.
 ///
@@ -50,18 +58,17 @@ pub struct Audio {
     /// The cpal output stream, held purely for RAII.
     ///
     /// The stream owns the audio callback: dropping it stops audio, so it must
-    /// live exactly as long as `Audio`. It is never read directly.
-    #[expect(
-        dead_code,
-        reason = "RAII guard: the cpal stream must stay alive while Audio exists"
-    )]
+    /// live exactly as long as `Audio` (it is only taken when the callback is
+    /// known to be gone).
     pub(super) stream: Option<Stream>,
 }
 
 impl Audio {
     /// Create the audio system and try to open an output stream.
     ///
-    /// Never panics. If no device is present or the stream cannot be built or
+    /// Never panics. cpal probing and stream construction are wrapped in
+    /// `catch_unwind`, so a panic in a platform backend also falls back to the
+    /// silent no-op. If no device is present or the stream cannot be built or
     /// started, the returned `Audio` is a silent no-op.
     pub fn new() -> Self {
         // Unbounded SPSC channel: the callback's `try_recv` is allocation-free,
@@ -73,13 +80,17 @@ impl Audio {
         let bus_gains = Arc::new(SharedBusGains::new());
         let ambience = Arc::new(AtomicU32::new(0));
 
-        let stream = try_build_stream(
-            rx,
-            Arc::clone(&listener_x),
-            Arc::clone(&listener_y),
-            Arc::clone(&bus_gains),
-            Arc::clone(&ambience),
-        );
+        let stream = catch_unwind(AssertUnwindSafe(|| {
+            try_build_stream(
+                rx,
+                Arc::clone(&listener_x),
+                Arc::clone(&listener_y),
+                Arc::clone(&bus_gains),
+                Arc::clone(&ambience),
+            )
+        }))
+        .ok()
+        .flatten();
         // Drop the sender if nobody is listening, so a headless build never
         // accumulates unbounded events in the channel.
         let tx = if stream.is_some() { Some(tx) } else { None };
@@ -211,19 +222,30 @@ impl Audio {
     /// advances synth voices in real time as it renders each device buffer.
     /// When audio is disabled this simply discards queued events.
     pub fn update(&mut self) {
+        let mut disconnected = false;
         if let Some(tx) = &self.tx {
             while let Some(event) = self.pending.pop_front() {
                 if tx.send(event).is_err() {
                     // Callback is gone; drop the rest to avoid unbounded growth.
+                    disconnected = true;
                     break;
                 }
             }
         }
         self.pending.clear();
+        if disconnected {
+            // Tear the stream down too: keeping it would keep a dead callback
+            // (and its queue) alive and accept events forever.
+            self.tx = None;
+            let _ = self.stream.take();
+        }
     }
 
-    /// Append an event to the staging queue.
+    /// Append an event to the staging queue, dropping the oldest when full.
     fn queue(&mut self, event: AudioEvent) {
+        if self.pending.len() >= MAX_PENDING {
+            self.pending.pop_front();
+        }
         self.pending.push_back(event);
     }
 

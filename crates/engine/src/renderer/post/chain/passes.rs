@@ -20,6 +20,9 @@ impl PostProcess {
         screen_h: u32,
     ) {
         let Some(scene) = resources.get_render_target(self.scene) else {
+            // The documented postcondition still holds when the chain cannot
+            // run: leave the presentation target bound.
+            bind_screen(gl.glow(), screen_w, screen_h);
             return;
         };
         self.end_and_apply_texture(gl, resources, scene.texture, screen_w, screen_h);
@@ -46,6 +49,7 @@ impl PostProcess {
         screen_h: u32,
     ) {
         let Some(scene_texture) = resources.get_texture(scene_texture) else {
+            bind_screen(gl.glow(), screen_w, screen_h);
             return;
         };
         let gl = gl.glow();
@@ -215,10 +219,7 @@ impl PostProcess {
         // Establish the presentation target before any early return: callers
         // rely on the default framebuffer and screen viewport being bound
         // after the chain, even if the composite program is unavailable.
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            gl.viewport(0, 0, screen.0 as i32, screen.1 as i32);
-        }
+        bind_screen(gl, screen.0, screen.1);
         let Some(program) = resources.get_program(self.composite.shader) else {
             return;
         };
@@ -279,5 +280,13 @@ impl PostProcess {
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_vertex_array(None);
         }
+    }
+}
+
+/// Bind the default framebuffer and set the screen viewport (at least 1 px).
+fn bind_screen(gl: &glow::Context, screen_w: u32, screen_h: u32) {
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.viewport(0, 0, screen_w.max(1) as i32, screen_h.max(1) as i32);
     }
 }

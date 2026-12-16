@@ -91,7 +91,9 @@ impl Particles {
     /// remainder in `accumulator` so emission is frame-rate independent.
     ///
     /// Returns the number of particles spawned this call. A non-positive or
-    /// non-finite `dt` spawns nothing.
+    /// non-finite `dt` spawns nothing, and `dt` is clamped to [`MAX_DT`] exactly
+    /// like [`Particles::update`] so a long stall cannot spawn a huge burst.
+    /// The spawn count is additionally capped at the pool capacity.
     pub fn emit_continuous(
         &mut self,
         emitter: &Emitter,
@@ -103,11 +105,21 @@ impl Particles {
         if !dt.is_finite() || dt <= 0.0 || emitter.rate <= 0.0 {
             return 0;
         }
+        let dt = dt.clamp(0.0, MAX_DT);
         *accumulator += emitter.rate * dt;
-        let count = accumulator.floor().max(0.0) as u32;
-        *accumulator -= count as f32;
-        self.spawn_burst(emitter, x, y, count);
-        count
+        if !accumulator.is_finite() {
+            // A pathological rate overflowed the carry: reset instead of
+            // poisoning every later call with NaN/infinity.
+            *accumulator = 0.0;
+            return 0;
+        }
+        let requested = accumulator.floor().max(0.0) as u32;
+        *accumulator -= requested as f32;
+        // More than the capacity can never be alive at once, so the excess is
+        // dropped instead of looping over billions of ring writes.
+        let spawned = requested.min(self.slots.len() as u32);
+        self.spawn_burst(emitter, x, y, spawned);
+        spawned
     }
 
     /// Integrates all live particles by `dt` seconds.
@@ -207,5 +219,43 @@ impl Particles {
             (true, false) => self.live -= 1,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuous_emission_clamps_dt_and_caps_spawns() {
+        let mut particles = Particles::new(8, 1);
+        let emitter = Emitter {
+            rate: 1.0e9,
+            ..Emitter::DEFAULT
+        };
+        let mut accumulator = 0.0;
+        // A bogus delta must not loop over billions of spawns.
+        let spawned = particles.emit_continuous(&emitter, 0.0, 0.0, 1.0e9, &mut accumulator);
+        assert_eq!(spawned, 8);
+        assert_eq!(particles.len(), 8);
+        assert!(accumulator.is_finite());
+        assert!((0.0..1.0).contains(&accumulator));
+    }
+
+    #[test]
+    fn continuous_emission_is_frame_rate_independent() {
+        let mut many = Particles::new(64, 2);
+        let mut one = Particles::new(64, 2);
+        let emitter = Emitter {
+            rate: 10.0,
+            ..Emitter::DEFAULT
+        };
+        let (mut acc_many, mut acc_one) = (0.0, 0.0);
+        let mut total_many = 0;
+        for _ in 0..10 {
+            total_many += many.emit_continuous(&emitter, 0.0, 0.0, 0.01, &mut acc_many);
+        }
+        let total_one = one.emit_continuous(&emitter, 0.0, 0.0, 0.1, &mut acc_one);
+        assert_eq!(total_many, total_one);
     }
 }

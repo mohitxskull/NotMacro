@@ -1,5 +1,6 @@
 //! Shelf-packed texture atlas: UV rectangles, packing and GPU upload.
 
+use glow::HasContext;
 use image::RgbaImage;
 
 use crate::error::EngineError;
@@ -58,6 +59,11 @@ impl ShelfPacker {
     /// old behaviour) loses content without any signal, so this is a loud
     /// contract violation instead.
     pub(super) fn push(&mut self, w: u32, h: u32) -> (u32, u32) {
+        if w == 0 || h == 0 {
+            // A zero-size image occupies no space; advancing the shelf for it
+            // would waste a whole row.
+            return (self.x, self.y);
+        }
         assert!(
             w <= self.width,
             "atlas image is {w}px wide but the atlas is only {}px wide; \
@@ -150,6 +156,29 @@ impl AtlasBuilder {
         filter: FilterMode,
     ) -> Result<Atlas, EngineError> {
         let height = self.packer.height().max(1);
+
+        // Reject sizes the driver or allocator cannot handle *before* asking
+        // `RgbaImage::new` for them: an impossible allocation aborts instead of
+        // returning an error.
+        let max_texture = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
+        if max_texture > 0 {
+            let max_texture = max_texture as u32;
+            if self.width > max_texture || height > max_texture {
+                return Err(EngineError::texture(format!(
+                    "atlas is {}x{} but the GL texture limit is {max_texture}",
+                    self.width, height
+                )));
+            }
+        }
+        let bytes = u64::from(self.width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(4);
+        if bytes > isize::MAX as u64 {
+            return Err(EngineError::texture(
+                "atlas dimensions overflow the address space",
+            ));
+        }
+
         let mut buffer = RgbaImage::new(self.width, height);
         for (image, &(x, y, _, _)) in self.images.iter().zip(self.rects.iter()) {
             blit(&mut buffer, image, x, y);
@@ -158,12 +187,7 @@ impl AtlasBuilder {
         let uv_rects = self
             .rects
             .iter()
-            .map(|&(x, y, w, h)| UvRect {
-                u: x as f32 / self.width as f32,
-                v: y as f32 / height as f32,
-                du: w as f32 / self.width as f32,
-                dv: h as f32 / height as f32,
-            })
+            .map(|&(x, y, w, h)| uv_rect(x, y, w, h, self.width, height))
             .collect();
 
         let texture =
@@ -175,6 +199,23 @@ impl AtlasBuilder {
             height,
             uv_rects,
         })
+    }
+}
+
+/// Normalised UV rectangle of `(x, y, w, h)` inside a `width` x `height` atlas.
+///
+/// The size is clamped to the remaining space so float rounding can never make
+/// `u + du` or `v + dv` exceed `1.0` (which would sample past the texture edge).
+fn uv_rect(x: u32, y: u32, w: u32, h: u32, width: u32, height: u32) -> UvRect {
+    let width = width.max(1) as f32;
+    let height = height.max(1) as f32;
+    let u = (x as f32 / width).clamp(0.0, 1.0);
+    let v = (y as f32 / height).clamp(0.0, 1.0);
+    UvRect {
+        u,
+        v,
+        du: (w as f32 / width).clamp(0.0, 1.0 - u),
+        dv: (h as f32 / height).clamp(0.0, 1.0 - v),
     }
 }
 
@@ -215,7 +256,43 @@ impl Atlas {
 
 #[cfg(test)]
 mod tests {
-    use super::ShelfPacker;
+    use image::RgbaImage;
+
+    use super::{uv_rect, AtlasBuilder, ShelfPacker};
+
+    #[test]
+    fn empty_builder_reports_empty() {
+        let builder = AtlasBuilder::new(16);
+        assert!(builder.is_empty());
+        assert_eq!(builder.len(), 0);
+        assert_eq!(builder.packer.height(), 0);
+    }
+
+    #[test]
+    fn zero_size_image_does_not_consume_a_shelf() {
+        let mut builder = AtlasBuilder::new(8);
+        let zero = builder.add(RgbaImage::new(0, 5));
+        let full = builder.add(RgbaImage::new(8, 2));
+        assert_eq!(builder.len(), 2);
+        assert_eq!(builder.rects[zero], (0, 0, 0, 5));
+        // The next image still starts on the first shelf instead of below a
+        // zero-width one.
+        assert_eq!(builder.rects[full], (0, 0, 8, 2));
+        assert_eq!(builder.packer.height(), 2);
+    }
+
+    #[test]
+    fn uv_rect_rounds_within_the_unit_square() {
+        let uv = uv_rect(2, 1, 1, 2, 3, 4);
+        assert!((uv.u - 2.0 / 3.0).abs() < 1e-6);
+        assert!((uv.du - 1.0 / 3.0).abs() < 1e-6);
+        // The last column must not sample past the edge after rounding.
+        assert!(uv.u + uv.du <= 1.0);
+        assert!(uv.v + uv.dv <= 1.0);
+        // A full-size rect covers exactly the whole range.
+        let full = uv_rect(0, 0, 8, 8, 8, 8);
+        assert_eq!((full.u, full.v, full.du, full.dv), (0.0, 0.0, 1.0, 1.0));
+    }
 
     #[test]
     #[should_panic(expected = "atlas image is 9px wide")]

@@ -21,13 +21,28 @@ pub fn blit(dst: &mut RgbaImage, src: &RgbaImage, dx: u32, dy: u32) {
 }
 
 /// Fills a circle of radius `r` centred at `(cx, cy)`.
+///
+/// The radius and coordinates are widened to `i64` (a large radius squares
+/// past `i32::MAX`), and the scan is clipped to the image, so the cost depends
+/// on the image size rather than on the radius.
 pub fn filled_circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, color: [u8; 4]) {
+    let r = i64::from(r.max(0));
+    let cx = i64::from(cx);
+    let cy = i64::from(cy);
     let r2 = r * r;
-    for y in (cy - r)..=(cy + r) {
-        for x in (cx - r)..=(cx + r) {
+    let x0 = (cx - r).max(0);
+    let x1 = (cx + r).min(i64::from(img.width().saturating_sub(1)));
+    let y0 = (cy - r).max(0);
+    let y1 = (cy + r).min(i64::from(img.height().saturating_sub(1)));
+    if x0 > x1 || y0 > y1 {
+        return;
+    }
+    for y in y0..=y1 {
+        for x in x0..=x1 {
             let dx = x - cx;
             let dy = y - cy;
             if dx * dx + dy * dy <= r2 {
+                // Clipped above, so both fit the image's `u32` coordinates.
                 put(img, x as u32, y as u32, color);
             }
         }
@@ -60,5 +75,33 @@ pub fn thick_line(
         let y = (y0 as f32 + (y1 - y0) as f32 * t).round() as i32;
         let h = thickness / 2;
         filled_rect(img, x - h, y - h, x + h, y + h, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::RgbaImage;
+
+    use super::filled_circle;
+
+    #[test]
+    fn large_radius_does_not_overflow_and_fills_the_image() {
+        let mut img = RgbaImage::new(4, 4);
+        let color = [10, 20, 30, 255];
+        // 100_000 squared overflows i32; the old code panicked in debug builds.
+        filled_circle(&mut img, 2, 2, 100_000, color);
+        assert!(img.pixels().all(|pixel| pixel.0 == color));
+    }
+
+    #[test]
+    fn circle_is_clipped_to_the_image_and_respects_its_radius() {
+        let mut img = RgbaImage::new(8, 8);
+        let color = [1, 2, 3, 255];
+        filled_circle(&mut img, 3, 3, 2, color);
+        // Centre and a point inside the radius are filled.
+        assert_eq!(img.get_pixel(3, 3).0, color);
+        assert_eq!(img.get_pixel(5, 3).0, color);
+        // A corner outside the circle stays untouched.
+        assert_eq!(img.get_pixel(7, 7).0, [0, 0, 0, 0]);
     }
 }
