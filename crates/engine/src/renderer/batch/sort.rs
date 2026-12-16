@@ -119,16 +119,15 @@ impl Batcher {
 
     /// Recompute the draw order and batch list for `instances`.
     pub(super) fn rebuild(&mut self, instances: &[Instance]) {
-        // Pass 1: collect the distinct layers into a sorted key list. The set
-        // of layers is tiny (a handful of small ints), so a linear scan beats
-        // both a hash map and binary search and keeps the table dense for the
-        // counting sort.
+        // Pass 1: collect the distinct layers into a sorted key list. `layer`
+        // is a general Z/y-sort key, so a scene can have hundreds of distinct
+        // layers; binary search keeps collection from becoming quadratic in
+        // the layer count while the table stays dense for the counting sort.
         self.layer_keys.clear();
         for inst in instances {
-            match self.layer_keys.iter().position(|&key| key >= inst.layer) {
-                Some(position) if self.layer_keys[position] == inst.layer => {}
-                Some(position) => self.layer_keys.insert(position, inst.layer),
-                None => self.layer_keys.push(inst.layer),
+            match self.layer_keys.binary_search(&inst.layer) {
+                Ok(_) => {}
+                Err(position) => self.layer_keys.insert(position, inst.layer),
             }
         }
 

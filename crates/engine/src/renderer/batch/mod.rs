@@ -247,11 +247,15 @@ impl Renderer {
                         gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
                     }
                     None => {
+                        // A released texture would draw black; skip instead.
+                        let Some(texture) = resources.get_texture(batch.texture) else {
+                            continue;
+                        };
                         if current_program != Some(gl_program) {
                             gl.use_program(Some(gl_program));
                             current_program = Some(gl_program);
                         }
-                        gl.bind_texture(glow::TEXTURE_2D, resources.get_texture(batch.texture));
+                        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                         gl.draw_arrays_instanced(
                             glow::TRIANGLES,
                             0,

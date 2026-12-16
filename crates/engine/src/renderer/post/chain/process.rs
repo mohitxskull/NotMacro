@@ -172,8 +172,8 @@ impl PostProcess {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.scene_framebuffer));
             gl.viewport(0, 0, self.width as i32, self.height as i32);
-            gl.clear_color(0.0, 0.0, 0.0, 0.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
+            // Clears without mutating the caller's clear colour.
+            gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.0, 0.0, 0.0, 0.0]);
         }
     }
 

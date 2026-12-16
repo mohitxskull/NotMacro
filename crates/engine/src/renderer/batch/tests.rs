@@ -73,6 +73,27 @@ fn bucket_sort_is_stable_for_equal_keys() {
 }
 
 #[test]
+fn many_layers_stay_sorted_and_stable() {
+    // `layer` is a general y-sort key, so a scene can have hundreds of
+    // distinct layers submitted out of order.
+    let mut instances = Vec::new();
+    for i in 0..500u32 {
+        let layer = (500 - i) as i32;
+        instances.push(instance(layer, u64::from(i % 7)));
+        instances.push(instance(layer, u64::from(i % 7)));
+    }
+    let mut batcher = Batcher::default();
+    batcher.rebuild(&instances);
+
+    let mut expected: Vec<u32> = (0..instances.len() as u32).collect();
+    expected.sort_by_key(|&index| {
+        let inst = &instances[index as usize];
+        (inst.layer, inst.texture_key)
+    });
+    assert_eq!(batcher.order(), expected.as_slice());
+}
+
+#[test]
 fn layers_are_the_only_cross_texture_order_key() {
     // Same layer, two textures submitted in "wrong" order: the texture sort,
     // not submission order, decides the draw order. This pins the documented

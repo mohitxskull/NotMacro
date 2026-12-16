@@ -14,9 +14,13 @@ use super::pixels::blit;
 /// [`crate::renderer::DrawCommand::Sprite`] exactly.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UvRect {
+    /// Normalised left edge.
     pub u: f32,
+    /// Normalised top edge.
     pub v: f32,
+    /// Normalised width.
     pub du: f32,
+    /// Normalised height.
     pub dv: f32,
 }
 

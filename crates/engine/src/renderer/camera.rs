@@ -95,16 +95,18 @@ impl Camera2D {
         }
     }
 
-    /// Camera centre snapped to the device-pixel grid when integer scaling is
-    /// on.
+    /// Camera centre snapped so world coordinates land on whole device pixels
+    /// when integer scaling is on.
     ///
-    /// One pixel is `1 / zoom` world units, so the position is snapped to that
-    /// grid rather than to whole world units: `world * zoom` is then an integer
-    /// number of pixels for every world coordinate the game uses.
-    fn effective_position(&self) -> Vec2 {
+    /// One pixel is `1 / zoom` world units. The snap targets the screen centre,
+    /// so it also accounts for the half-pixel offset of odd viewport sizes:
+    /// `position * zoom - screen / 2` is rounded to an integer, which makes
+    /// `world_to_screen` integral for every whole world coordinate.
+    fn effective_position(&self, screen_width: f32, screen_height: f32) -> Vec2 {
         if self.integer_scaling {
             let zoom = self.effective_zoom();
-            (self.position * zoom).round() / zoom
+            let half = Vec2::new(screen_width.max(1.0), screen_height.max(1.0)) * 0.5;
+            ((self.position * zoom - half).round() + half) / zoom
         } else {
             self.position
         }
@@ -140,7 +142,7 @@ impl Camera2D {
     /// `(0, 0)` in NDC and flips Y so screen pixel `(0, 0)` is the top-left.
     pub fn view_projection(&self, screen_width: f32, screen_height: f32) -> Mat4 {
         let z = self.effective_zoom();
-        let c = self.effective_position();
+        let c = self.effective_position(screen_width, screen_height);
         let (sin, cos) = self.rotation.sin_cos();
         let a = 2.0 * z / screen_width.max(1.0);
         let b = 2.0 * z / screen_height.max(1.0);
@@ -170,7 +172,7 @@ impl Camera2D {
         screen_height: f32,
     ) -> Vec2 {
         let z = self.effective_zoom();
-        let c = self.effective_position();
+        let c = self.effective_position(screen_width, screen_height);
         let dx = (screen_x - screen_width * 0.5) / z;
         let dy = (screen_y - screen_height * 0.5) / z;
         let (sin, cos) = self.rotation.sin_cos();
@@ -180,7 +182,7 @@ impl Camera2D {
     /// Inverse of [`Camera2D::screen_to_world`].
     pub fn world_to_screen(&self, world: Vec2, screen_width: f32, screen_height: f32) -> Vec2 {
         let z = self.effective_zoom();
-        let c = self.effective_position();
+        let c = self.effective_position(screen_width, screen_height);
         let dx = world.x - c.x;
         let dy = world.y - c.y;
         let (sin, cos) = self.rotation.sin_cos();
@@ -226,7 +228,7 @@ impl Camera2D {
         if self.integer_scaling {
             // Snap to the pixel grid. This can move the anchored world point by
             // at most half a pixel, which is the point of pixel-perfect mode.
-            self.position = (self.position * new_zoom).round() / new_zoom;
+            self.position = self.effective_position(screen_size.x, screen_size.y);
         }
     }
 
@@ -337,21 +339,24 @@ mod tests {
     fn integer_scaling_snaps_the_camera_to_the_pixel_grid() {
         let mut camera = Camera2D::new(Vec2::new(0.3, 0.7), 3.0);
         camera.set_integer_scaling(true);
-        let (w, h) = (800.0, 600.0);
-        for world in [
-            Vec2::new(10.0, 5.0),
-            Vec2::new(-4.0, 9.0),
-            Vec2::new(0.0, 0.0),
-        ] {
-            let screen = camera.world_to_screen(world, w, h);
-            assert!(
-                (screen.x - screen.x.round()).abs() < 1.0e-3,
-                "x not on the pixel grid: {screen:?}"
-            );
-            assert!(
-                (screen.y - screen.y.round()).abs() < 1.0e-3,
-                "y not on the pixel grid: {screen:?}"
-            );
+        // Odd viewport sizes have a half-pixel centre; the snap must account
+        // for it or every sprite lands on a half pixel.
+        for (w, h) in [(800.0, 600.0), (801.0, 601.0), (1023.0, 767.0), (1.0, 1.0)] {
+            for world in [
+                Vec2::new(10.0, 5.0),
+                Vec2::new(-4.0, 9.0),
+                Vec2::new(0.0, 0.0),
+            ] {
+                let screen = camera.world_to_screen(world, w, h);
+                assert!(
+                    (screen.x - screen.x.round()).abs() < 1.0e-3,
+                    "x not on the pixel grid at {w}x{h}: {screen:?}"
+                );
+                assert!(
+                    (screen.y - screen.y.round()).abs() < 1.0e-3,
+                    "y not on the pixel grid at {w}x{h}: {screen:?}"
+                );
+            }
         }
     }
 

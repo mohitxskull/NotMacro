@@ -34,6 +34,7 @@ pub mod anim;
 #[cfg(feature = "audio")]
 pub mod audio;
 #[cfg(feature = "window")]
+/// Per-window state, the input snapshot and the thread-bound GL capability.
 pub mod context;
 pub mod ecs;
 pub mod error;

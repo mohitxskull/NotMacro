@@ -210,14 +210,20 @@ impl PostProcess {
         screen: (u32, u32),
         bloom_scale: f32,
     ) {
-        let Some(program) = resources.get_program(self.composite.shader) else {
-            return;
-        };
         let settings = self.settings.sanitized();
 
+        // Establish the presentation target before any early return: callers
+        // rely on the default framebuffer and screen viewport being bound
+        // after the chain, even if the composite program is unavailable.
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.viewport(0, 0, screen.0 as i32, screen.1 as i32);
+        }
+        let Some(program) = resources.get_program(self.composite.shader) else {
+            return;
+        };
+
+        unsafe {
             gl.use_program(Some(program));
 
             gl.active_texture(glow::TEXTURE0);

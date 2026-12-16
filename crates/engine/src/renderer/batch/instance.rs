@@ -23,43 +23,70 @@ pub(crate) const QUAD_VERTICES: i32 = 6;
 pub enum DrawCommand {
     /// Textured quad. `x, y` is the centre; `uv` is `[u, v, du, dv]`.
     Sprite {
+        /// Atlas texture to sample.
         texture: Texture2D,
+        /// Centre X in world units.
         x: f32,
+        /// Centre Y in world units.
         y: f32,
+        /// Width in world units.
         w: f32,
+        /// Height in world units.
         h: f32,
+        /// Rotation in radians.
         rotation: f32,
         /// Multiplied with the texture sample; tint sprites or colour solids.
         color: [f32; 4],
+        /// Normalised UV rectangle `[u, v, du, dv]`.
         uv: [f32; 4],
+        /// Z sort key; higher layers draw later.
         layer: i32,
     },
     /// Solid-coloured quad. `x, y` is the centre, `rotation` in radians.
     Rect {
+        /// Centre X in world units.
         x: f32,
+        /// Centre Y in world units.
         y: f32,
+        /// Width in world units.
         w: f32,
+        /// Height in world units.
         h: f32,
+        /// Rotation in radians.
         rotation: f32,
+        /// Fill colour.
         color: [f32; 4],
+        /// Z sort key; higher layers draw later.
         layer: i32,
     },
     /// Solid-coloured circle. `x, y` is the centre.
     Circle {
+        /// Centre X in world units.
         x: f32,
+        /// Centre Y in world units.
         y: f32,
+        /// Circle radius in world units.
         radius: f32,
+        /// Fill colour.
         color: [f32; 4],
+        /// Z sort key; higher layers draw later.
         layer: i32,
     },
     /// Solid-coloured line segment with the given thickness.
     Line {
+        /// Start X in world units.
         x1: f32,
+        /// Start Y in world units.
         y1: f32,
+        /// End X in world units.
         x2: f32,
+        /// End Y in world units.
         y2: f32,
+        /// Line thickness in world units.
         thickness: f32,
+        /// Line colour.
         color: [f32; 4],
+        /// Z sort key; higher layers draw later.
         layer: i32,
     },
     /// Textured quad sampled from one layer of a [`TextureArray`].
@@ -69,15 +96,25 @@ pub enum DrawCommand {
     /// `GL_TEXTURE_2D_ARRAY`. `x, y` is the centre and `uv` is
     /// `[u, v, du, dv]` inside that layer.
     ArraySprite {
+        /// Texture array to sample.
         texture: TextureArray,
+        /// Layer inside the array.
         layer_index: u32,
+        /// Centre X in world units.
         x: f32,
+        /// Centre Y in world units.
         y: f32,
+        /// Width in world units.
         w: f32,
+        /// Height in world units.
         h: f32,
+        /// Rotation in radians.
         rotation: f32,
+        /// Multiplied with the texture sample.
         color: [f32; 4],
+        /// Normalised UV rectangle inside the layer.
         uv: [f32; 4],
+        /// Z sort key; higher layers draw later.
         layer: i32,
     },
 }

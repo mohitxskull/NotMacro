@@ -3,7 +3,9 @@
 /// Integer grid position (tile coordinates), never sub-tile floating point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Position {
+    /// Horizontal tile coordinate.
     pub x: i32,
+    /// Vertical tile coordinate.
     pub y: i32,
 }
 
@@ -27,7 +29,9 @@ impl Position {
 /// it as 1/16 tile per tick instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Velocity {
+    /// Horizontal step in tiles per tick.
     pub dx: i32,
+    /// Vertical step in tiles per tick.
     pub dy: i32,
 }
 
@@ -35,7 +39,9 @@ pub struct Velocity {
 /// [`Ecs::remove_dead`](super::Ecs::remove_dead).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Health {
+    /// Current hit points; `<= 0` means dead.
     pub current: i32,
+    /// Maximum hit points.
     pub max: i32,
 }
 

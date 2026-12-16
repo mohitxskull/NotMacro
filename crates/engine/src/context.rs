@@ -45,10 +45,15 @@ impl std::ops::Deref for GlContext<'_> {
 
 /// Snapshot of the current input state. Updated by `Engine`'s event loop.
 pub struct InputState {
+    /// Cursor X position in window pixels.
     pub mouse_x: f32,
+    /// Cursor Y position in window pixels.
     pub mouse_y: f32,
+    /// Whether the primary (left) mouse button is held.
     pub mouse_left: bool,
+    /// Whether the secondary (right) mouse button is held.
     pub mouse_right: bool,
+    /// Every physical key currently held.
     pub keys: HashSet<KeyCode>,
     /// Whether the window currently has keyboard focus. The app pauses
     /// simulation advancement while this is `false`.

@@ -182,8 +182,9 @@ impl LightMap {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
             gl.viewport(0, 0, self.width as i32, self.height as i32);
-            gl.clear_color(ambient[0], ambient[1], ambient[2], 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
+            // `clear_buffer` clears without mutating the clear colour, so the
+            // caller's clear colour survives the light pass.
+            gl.clear_buffer_f32_slice(glow::COLOR, 0, &[ambient[0], ambient[1], ambient[2], 1.0]);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE);
         }
