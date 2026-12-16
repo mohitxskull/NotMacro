@@ -151,3 +151,147 @@ fn fused_compaction_reuses_capacity_across_rebuilds() {
         assert_eq!(index.capacity(), capacity, "fused compaction reallocated");
     }
 }
+#[test]
+fn incremental_update_matches_a_full_rebuild() {
+    fn collected(index: &SpatialIndex<u32>) -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = index
+            .occupied()
+            .iter()
+            .flat_map(|&cell| index.cell(cell as usize).map(move |&value| (cell, value)))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    let mut state: Vec<(u32, (i32, i32), u32)> = (0..200u32)
+        .map(|key| (key, ((key * 7 % 64) as i32, (key * 11 % 48) as i32), key))
+        .collect();
+    let mut incremental = SpatialIndex::new(grid());
+    incremental.begin_update();
+    for &(key, position, value) in &state {
+        incremental.upsert(key, position, value);
+    }
+    incremental.end_update();
+
+    let mut noise = 0x1234_5678_9ABC_DEF0u64;
+    let mut next = move || {
+        noise ^= noise << 13;
+        noise ^= noise >> 7;
+        noise ^= noise << 17;
+        noise
+    };
+    for round in 0..6u32 {
+        // Arbitrary moves, removals and new keys, then re-submit the survivors.
+        for entry in &mut state {
+            if next() % 3 == 0 {
+                entry.1 = ((next() % 64) as i32, (next() % 48) as i32);
+            }
+        }
+        state.retain(|_| next() % 7 != 0);
+        for offset in 0..5 {
+            let key = 1_000 + round * 5 + offset;
+            state.push((key, ((next() % 64) as i32, (next() % 48) as i32), key));
+        }
+
+        let capacity = incremental.capacity();
+        incremental.begin_update();
+        for &(key, position, value) in &state {
+            incremental.upsert(key, position, value);
+        }
+        incremental.end_update();
+        assert_eq!(incremental.capacity(), capacity, "update reallocated");
+    }
+
+    let mut full = SpatialIndex::new(grid());
+    for &(_, position, value) in &state {
+        full.insert(position, value);
+    }
+    full.finish();
+
+    assert_eq!(incremental.len(), full.len());
+    assert_eq!(incremental.len(), state.len());
+    assert_eq!(collected(&incremental), collected(&full));
+}
+
+#[test]
+fn incremental_keys_survive_compaction_and_reuse() {
+    fn collected(index: &SpatialIndex<u32>) -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = index
+            .occupied()
+            .iter()
+            .flat_map(|&cell| index.cell(cell as usize).map(move |&value| (cell, value)))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+    fn submit(index: &mut SpatialIndex<u32>, state: &[(u32, (i32, i32), u32)]) {
+        index.begin_update();
+        for &(key, position, value) in state {
+            index.upsert(key, position, value);
+        }
+        index.end_update();
+    }
+
+    let mut state: Vec<(u32, (i32, i32), u32)> = (0..40u32)
+        .map(|key| (key, ((key % 8) as i32, (key % 6) as i32), key))
+        .collect();
+    let mut index = SpatialIndex::new(grid());
+    submit(&mut index, &state);
+
+    // Compaction between brackets must remap every stored key.
+    index.finish_compact();
+
+    // Move everything and drop every fourth key.
+    state.retain(|(key, _, _)| key % 4 != 0);
+    for entry in &mut state {
+        entry.1 = (((entry.0 * 5) % 64) as i32, ((entry.0 * 3) % 48) as i32);
+    }
+    submit(&mut index, &state);
+
+    // Reuse a dropped key with a new value.
+    state.push((4, (10, 10), 444));
+    submit(&mut index, &state);
+
+    let mut full = SpatialIndex::new(grid());
+    for &(_, position, value) in &state {
+        full.insert(position, value);
+    }
+    full.finish();
+    assert_eq!(index.len(), state.len());
+    assert_eq!(collected(&index), collected(&full));
+}
+
+#[test]
+fn handle_api_mixing_inside_update_is_consistent() {
+    fn collected(index: &SpatialIndex<u32>) -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = index
+            .occupied()
+            .iter()
+            .flat_map(|&cell| index.cell(cell as usize).map(move |&value| (cell, value)))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    let mut index = SpatialIndex::new(grid());
+    index.begin_update();
+    index.upsert(1, (0, 0), 10);
+    index.end_update();
+
+    // Mix the handle API into an open bracket: both the re-submitted key and
+    // the handle-inserted entry must survive, the removed one must not.
+    index.begin_update();
+    index.upsert(1, (0, 0), 10);
+    let kept = index.insert((7, 7), 77);
+    let removed = index.insert((9, 9), 88);
+    assert_eq!(index.remove(removed), Some(88));
+    index.end_update();
+    assert!(index.get(kept).is_some());
+
+    let mut full = SpatialIndex::new(grid());
+    full.insert((0, 0), 10);
+    full.insert((7, 7), 77);
+    full.finish();
+    assert_eq!(index.len(), 2);
+    assert_eq!(collected(&index), collected(&full));
+}

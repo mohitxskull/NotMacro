@@ -23,12 +23,6 @@ const ACQUIRE_SIGHT: i32 = 24;
 /// Projectile speed in 1/16 tile units per tick (4 tiles/tick).
 const PROJECTILE_SPEED_FX: i64 = 64;
 const PROJECTILE_TTL: u32 = 32;
-/// Whether the rebuilt broadphase is compacted into cell order.
-///
-/// Measured at 30k: the combat system drops ~4% but the compaction gather
-/// adds ~0.8 ms to this rebuild, so the whole tick is ~2% slower. Off until
-/// the gather is cheaper or the entity distribution is denser.
-const COMPACT_SPATIAL: bool = true;
 
 impl Game {
     /// Number of live projectiles.
@@ -36,16 +30,27 @@ impl Game {
         self.ecs.query::<(&Projectile,)>().iter().count()
     }
 
-    /// Refills the persistent dense spatial grid from units and buildings.
+    /// Refreshes the persistent dense spatial grid from units and buildings.
     ///
-    /// Buckets are cleared (not dropped), so after the first tick the grid is
-    /// rebuilt entirely from the same allocations. Entries are pushed in ECS
-    /// query order; every consumer picks a minimum with a total-order
-    /// tie-break, so bucket order cannot change the simulation outcome.
+    /// The index is retained between ticks and updated incrementally by
+    /// entity id, so only moved/spawned/despawned entries touch it; every
+    /// consumer picks a minimum with a total-order tie-break, so bucket order
+    /// cannot change the simulation outcome.
+    ///
+    /// An incremental update leaves the index in handle order rather than
+    /// cell-compacted order. Compaction is still available through the
+    /// full-rebuild API, but it is a whole-index gather and is mutually
+    /// exclusive with an incremental rebuild for a tick; the choice awaits a
+    /// benchmark on an idle machine.
     pub(crate) fn build_spatial_grid(&mut self) {
         let Self { ecs, scratch, .. } = self;
-        scratch.spatial.clear();
         scratch.spatial_team_blocks.fill(0);
+        // Incremental: entries persist between ticks and are re-submitted by
+        // their runtime entity id, so unchanged entities keep their slot and
+        // only moved/despawned ones touch the cell counts. `end_update` then
+        // rebuilds the sorted order once. Every consumer picks a minimum with
+        // a total-order tie-break, so bucket order cannot change the outcome.
+        scratch.spatial.begin_update();
         for (entity, stable, pos, team, _) in ecs
             .query::<(Entity, &StableId, &Position, &Team, &UnitKind)>()
             .iter()
@@ -57,7 +62,8 @@ impl Game {
                 debug_assert!(false, "unknown team {team:?} in spatial grid");
                 continue;
             };
-            scratch.spatial.insert(
+            scratch.spatial.upsert(
+                entity.id(),
                 (pos.x, pos.y),
                 SpatialEntry {
                     entity,
@@ -76,7 +82,8 @@ impl Game {
                 debug_assert!(false, "unknown team {team:?} in spatial grid");
                 continue;
             };
-            scratch.spatial.insert(
+            scratch.spatial.upsert(
+                entity.id(),
                 (pos.x, pos.y),
                 SpatialEntry {
                     entity,
@@ -87,15 +94,7 @@ impl Game {
             );
             scratch.spatial_team_blocks[block_index(pos.x, pos.y) * TEAM_COUNT + team_index] += 1;
         }
-        // Opt into cell-ordered storage: nothing keeps a handle across this
-        // rebuild, and every consumer queries by cell, so scans become linear.
-        // `finish_compact` emits the counting sort's output directly into cell
-        // order, so the gather is not a second pass.
-        if COMPACT_SPATIAL {
-            scratch.spatial.finish_compact();
-        } else {
-            scratch.spatial.finish();
-        }
+        scratch.spatial.end_update();
     }
 
     pub(crate) fn combat_system(&mut self) {
