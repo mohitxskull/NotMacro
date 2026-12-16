@@ -128,14 +128,14 @@ impl Game {
             scratch.attack_targets.begin();
             for index in 0..scratch.move_snapshot.len() {
                 let (_, stable, pos, _, _) = scratch.move_snapshot[index];
-                scratch.attack_targets.insert(stable.get() as usize, pos);
+                scratch.attack_targets.insert(stable.get(), pos);
             }
             for (stable, pos) in ecs
                 .query::<(&StableId, &Position, &Building)>()
                 .iter()
                 .map(|(stable, pos, _)| (*stable, *pos))
             {
-                scratch.attack_targets.insert(stable.get() as usize, pos);
+                scratch.attack_targets.insert(stable.get(), pos);
             }
             scratch.reserved.begin();
             scratch.move_decisions.clear();
@@ -173,8 +173,7 @@ impl Game {
                         if !due {
                             continue;
                         }
-                        if let Some(target_pos) = scratch.attack_targets.get(target.get() as usize)
-                        {
+                        if let Some(target_pos) = scratch.attack_targets.get(target.get()) {
                             let range = attack_range(kind) as i64;
                             // Combat keeps the Attack order up to twice the
                             // range but only fires inside it. Chase until the

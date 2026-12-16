@@ -54,9 +54,16 @@ fn combat_scale_tick_cost() {
     game.stress_spawn(target_units - base);
     assert!(game.unit_count() >= target_units);
 
-    // Warm up caches, spatial buffers and projectile churn.
+    // Warm up caches, spatial buffers and projectile churn. Drain the event
+    // queues into reusable buffers every tick, exactly like the app frame: an
+    // undrained queue grows without bound and would pollute the live-byte
+    // measurement below.
+    let mut events = Vec::new();
+    let mut build_events = Vec::new();
     for _ in 0..10 {
         game.tick();
+        game.drain_events_into(&mut events);
+        game.drain_build_events_into(&mut build_events);
     }
     let units = game.unit_count();
     let projectiles = game.projectile_count();
@@ -66,6 +73,8 @@ fn combat_scale_tick_cost() {
     let start = Instant::now();
     for _ in 0..measured_ticks {
         game.tick();
+        game.drain_events_into(&mut events);
+        game.drain_build_events_into(&mut build_events);
     }
     let per_tick = start.elapsed().as_secs_f64() * 1000.0 / f64::from(measured_ticks);
     let after = counters();

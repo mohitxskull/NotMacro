@@ -12,7 +12,8 @@
 //! full-recompute fallback.
 //!
 //! Layout:
-//! - `table`: generation-stamped dense replacements for per-tick maps/sets.
+//! - `table`: generation-stamped open-addressing replacements for per-tick
+//!   maps/sets, sized by the live entries rather than the id range.
 //!
 //! The broadphase itself now lives in `notmacro_engine::spatial`; this module
 //! only defines the game's entry payload and keeps the index in [`Scratch`].
@@ -25,7 +26,7 @@ use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};
 use super::{Order, StableId, Team, UnitKind, TEAM_COUNT};
 
-pub(crate) use table::{StampedTable, TileStamps};
+pub(crate) use table::{slot_index, StampedTable, TileStamps};
 
 /// Side of the legacy broadphase block, in tiles.
 pub(crate) const QUERY_CELL: i32 = 16;

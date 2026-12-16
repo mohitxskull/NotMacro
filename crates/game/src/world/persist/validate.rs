@@ -98,8 +98,8 @@ pub(super) fn projectile(
 /// Rejects a stable-id counter that cannot be incremented again.
 ///
 /// Ids are handed out with `*next += 1`, so `u64::MAX` would overflow on the
-/// very next spawn. Larger-but-valid counters are still a dense-index risk (see
-/// the module docs); this check only rejects the value that is provably unsafe.
+/// very next spawn. Larger-but-valid counters are harmless: the id-keyed
+/// tables are live-sized, so the magnitude of an id costs no storage.
 pub(super) fn next_stable_id(next: u64) -> Result<(), PersistenceError> {
     if next == u64::MAX {
         Err(invalid("next stable id would overflow on the next spawn"))

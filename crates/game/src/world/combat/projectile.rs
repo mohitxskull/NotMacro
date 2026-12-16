@@ -110,14 +110,14 @@ impl Game {
                 .iter()
                 .map(|(stable, pos, _)| (*stable, *pos))
             {
-                scratch.positions.insert(stable.get() as usize, pos);
+                scratch.positions.insert(stable.get(), pos);
             }
             for (stable, pos) in ecs
                 .query::<(&StableId, &Position, &Building)>()
                 .iter()
                 .map(|(stable, pos, _)| (*stable, *pos))
             {
-                scratch.positions.insert(stable.get() as usize, pos);
+                scratch.positions.insert(stable.get(), pos);
             }
 
             scratch.new_orders.clear();
@@ -148,21 +148,19 @@ impl Game {
                 .iter()
             {
                 match *order {
-                    Order::Attack { entity: target } => {
-                        match scratch.positions.get(target.get() as usize) {
-                            None => scratch.new_orders.push((entity, Order::Idle)),
-                            Some(target_pos) => {
-                                let range = attack_range(*kind) as i64;
-                                let distance = pos.distance_squared(target_pos);
-                                if distance > (range * 2) * (range * 2) {
-                                    scratch.new_orders.push((entity, Order::Idle));
-                                } else if distance <= range * range && cooldown.0 == 0 {
-                                    scratch.shots.push((*stable, *pos, target, *team, *kind));
-                                    scratch.cooldowns.push((entity, attack_cooldown(*kind)));
-                                }
+                    Order::Attack { entity: target } => match scratch.positions.get(target.get()) {
+                        None => scratch.new_orders.push((entity, Order::Idle)),
+                        Some(target_pos) => {
+                            let range = attack_range(*kind) as i64;
+                            let distance = pos.distance_squared(target_pos);
+                            if distance > (range * 2) * (range * 2) {
+                                scratch.new_orders.push((entity, Order::Idle));
+                            } else if distance <= range * range && cooldown.0 == 0 {
+                                scratch.shots.push((*stable, *pos, target, *team, *kind));
+                                scratch.cooldowns.push((entity, attack_cooldown(*kind)));
                             }
                         }
-                    }
+                    },
                     Order::Idle | Order::MoveTo { .. } => {
                         if let Some(target) = nearest_enemy(
                             *pos,
@@ -194,10 +192,7 @@ impl Game {
             scratch.shots.sort_unstable_by_key(|shot| shot.0);
             for index in 0..scratch.shots.len() {
                 let (_, origin, target, team, kind) = scratch.shots[index];
-                let target_pos = scratch
-                    .positions
-                    .get(target.get() as usize)
-                    .unwrap_or(origin);
+                let target_pos = scratch.positions.get(target.get()).unwrap_or(origin);
                 let dx = target_pos.x as i64 - origin.x as i64;
                 let dy = target_pos.y as i64 - origin.y as i64;
                 let dist_sq = dx * dx + dy * dy;
@@ -260,7 +255,7 @@ impl Game {
             projectile.ttl = projectile.ttl.saturating_sub(1);
 
             // Gentle homing toward the original target, integer-only.
-            if let Some(target_pos) = scratch.positions.get(projectile.target.get() as usize) {
+            if let Some(target_pos) = scratch.positions.get(projectile.target.get()) {
                 if let Some(homing) = homing_velocity(projectile.fx, projectile.fy, target_pos) {
                     velocity = homing;
                 }

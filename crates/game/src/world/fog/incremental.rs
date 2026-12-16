@@ -199,7 +199,7 @@ fn collect_eyes(
     {
         if team.0 == PLAYER_TEAM {
             let id = stable.get();
-            table.insert(id as usize, *pos);
+            table.insert(id, *pos);
             ids.push(id);
         }
     }
@@ -274,8 +274,8 @@ impl Game {
         // Eyes that disappeared or moved: remove their old visible set first.
         // Count updates commute, so the order is irrelevant to the result.
         for &id in fog_eye_ids_prev.iter() {
-            let old = fog_eyes_prev.get(id as usize);
-            let new = fog_eyes_next.get(id as usize);
+            let old = fog_eyes_prev.get(id);
+            let new = fog_eyes_next.get(id);
             if old == new {
                 continue;
             }
@@ -286,8 +286,8 @@ impl Game {
 
         // New or moved eyes: add their visible set at the current position.
         for &id in fog_eye_ids_next.iter() {
-            let old = fog_eyes_prev.get(id as usize);
-            let new = fog_eyes_next.get(id as usize);
+            let old = fog_eyes_prev.get(id);
+            let new = fog_eyes_next.get(id);
             if old == new {
                 continue;
             }
@@ -374,7 +374,7 @@ impl Game {
             fog_pending.extend(
                 fog_eye_ids_next
                     .iter()
-                    .filter_map(|&id| fog_eyes_next.get(id as usize).map(|pos| (pos, true))),
+                    .filter_map(|&id| fog_eyes_next.get(id).map(|pos| (pos, true))),
             );
             stamp.apply_batch(fog_pending);
         }

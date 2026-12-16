@@ -51,15 +51,14 @@
 //! already-despawned id is valid persistent state. Ids that were never handed
 //! out are rejected.
 //!
-//! ## Remaining stable-id risk
+//! ## Stable-id space
 //!
-//! Restore rejects the one counter value that cannot be incremented again
-//! (`u64::MAX`), but it cannot cap a large-but-valid counter: [`StableIndex`]
-//! is a dense `Vec` indexed by id, so a crafted save with a huge id counter
-//! (or a huge per-entity id) can still force a huge allocation on insert or on
-//! the next spawn. Ids are exactly the number of entities ever spawned, which
-//! the save format does not bound, so a complete fix needs a sparse index or an
-//! explicit allocation cap in `identity.rs`; this module only documents it.
+//! The id-keyed tables ([`StableIndex`], the scratch position tables) are
+//! live-sized hash tables, so memory follows the live entity set rather than
+//! the largest id ever issued: a crafted save with a huge id counter, or a long
+//! match whose id stream grows with every projectile, no longer drives the
+//! allocation. Restore still rejects `next_stable_id == u64::MAX`, the one
+//! counter value that cannot be incremented again.
 //!
 //! [`StableIndex`]: crate::world::identity::StableIndex
 
