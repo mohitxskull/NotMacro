@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::Arc;
 
 use cpal::Stream;
@@ -18,6 +18,13 @@ use super::{priority, sfx, AudioBus};
 /// game-thread staging queue: a frame that never calls [`Audio::update`] (or a
 /// caller that queues faster than it flushes) cannot grow it without limit.
 pub(super) const MAX_PENDING: usize = 1024;
+
+/// Capacity of the bounded channel to the audio callback.
+///
+/// One buffer of typical synth events; the callback drains it every device
+/// buffer. When a stalled callback keeps its receiver alive, the game thread
+/// drops events instead of growing the queue without bound.
+pub(super) const CHANNEL_CAPACITY: usize = 256;
 
 /// An event sent from the game thread to the audio callback.
 ///
@@ -47,7 +54,7 @@ pub struct Audio {
     /// needs no lock: the queue methods take `&mut self`.
     pub(super) pending: VecDeque<AudioEvent>,
     /// `None` when there is no device/callback to receive our events.
-    pub(super) tx: Option<Sender<AudioEvent>>,
+    pub(super) tx: Option<SyncSender<AudioEvent>>,
     /// Listener position shared with the callback via atomics (f32 bits).
     pub(super) listener_x: Arc<AtomicU32>,
     pub(super) listener_y: Arc<AtomicU32>,
@@ -71,10 +78,10 @@ impl Audio {
     /// silent no-op. If no device is present or the stream cannot be built or
     /// started, the returned `Audio` is a silent no-op.
     pub fn new() -> Self {
-        // Unbounded SPSC channel: the callback's `try_recv` is allocation-free,
-        // and the game thread's `send` is the only place that may allocate.
-        // See the module docs for why this is preferred over a bounded ring.
-        let (tx, rx) = mpsc::channel::<AudioEvent>();
+        // Bounded SPSC channel: the callback's `try_recv` is allocation-free
+        // and never blocks, and a stalled callback cannot grow the queue
+        // without bound (the game thread drops events when it is full).
+        let (tx, rx) = mpsc::sync_channel::<AudioEvent>(CHANNEL_CAPACITY);
         let listener_x = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let listener_y = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let bus_gains = Arc::new(SharedBusGains::new());
@@ -225,10 +232,18 @@ impl Audio {
         let mut disconnected = false;
         if let Some(tx) = &self.tx {
             while let Some(event) = self.pending.pop_front() {
-                if tx.send(event).is_err() {
-                    // Callback is gone; drop the rest to avoid unbounded growth.
-                    disconnected = true;
-                    break;
+                match tx.try_send(event) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => {
+                        // The callback is not draining fast enough: drop the
+                        // rest of this frame instead of growing the queue.
+                        break;
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        // Callback is gone; tear the stream down below.
+                        disconnected = true;
+                        break;
+                    }
                 }
             }
         }

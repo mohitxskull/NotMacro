@@ -1,14 +1,14 @@
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicU32;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 
 use super::bus::SharedBusGains;
-use super::system::MAX_PENDING;
+use super::system::{CHANNEL_CAPACITY, MAX_PENDING};
 use super::*;
 
 /// An `Audio` with no device, optionally wired to a test receiver.
-fn test_audio(tx: Option<Sender<AudioEvent>>) -> Audio {
+fn test_audio(tx: Option<SyncSender<AudioEvent>>) -> Audio {
     Audio {
         pending: VecDeque::new(),
         tx,
@@ -26,7 +26,7 @@ fn drain(rx: &Receiver<AudioEvent>) -> Vec<AudioEvent> {
 
 #[test]
 fn queued_events_are_flushed_in_order_and_cleared() {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
     let mut audio = test_audio(Some(tx));
 
     audio.play_sfx(sfx::ZAP, 1.0, 2.0);
@@ -71,7 +71,7 @@ fn update_discards_events_without_a_receiver() {
     assert!(audio.pending.is_empty());
 
     // Receiver already gone: `send` fails, the rest is dropped, no panic.
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
     let mut audio = test_audio(Some(tx));
     drop(rx);
     audio.play_sfx(sfx::FALLING, 0.0, 0.0);
@@ -93,4 +93,18 @@ fn the_staging_queue_is_bounded() {
         MAX_PENDING,
         "the backlog must be capped"
     );
+}
+
+#[test]
+fn a_stalled_callback_cannot_grow_the_channel() {
+    // Receiver alive but nothing drains it: the bounded channel fills and the
+    // remaining staged events are dropped instead of blocking or growing.
+    let (tx, _rx) = mpsc::sync_channel(4);
+    let mut audio = test_audio(Some(tx));
+    for _ in 0..10 {
+        audio.play_sfx(sfx::ZAP, 0.0, 0.0);
+    }
+    audio.update(); // must not block
+    assert!(audio.pending.is_empty());
+    assert!(audio.tx.is_some(), "a live receiver keeps the sender");
 }

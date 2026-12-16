@@ -20,14 +20,14 @@
 //! # Why `std::sync::mpsc`
 //!
 //! The channel is a single-producer/single-consumer queue: the game thread owns
-//! the only [`std::sync::mpsc::Sender`], the audio callback owns the only `Receiver`. The
-//! callback side (`try_recv`) is allocation-free and never blocks, which is the
-//! hard real-time requirement. `send` may allocate as the queue grows, but that
-//! happens only on the game thread inside [`Audio::update`], never in the
-//! callback. A hand-rolled lock-free ring would have to be *bounded*: it would
-//! either drop events when full (a behaviour change) or grow, and growing while
-//! the consumer reads is exactly the hard part `mpsc` already solves soundly
-//! without a new crate. So `mpsc` is kept deliberately, not as a placeholder.
+//! the only [`std::sync::mpsc::SyncSender`], the audio callback owns the only
+//! `Receiver`. The callback side (`try_recv`) is allocation-free and never
+//! blocks, which is the hard real-time requirement. The channel is bounded: the
+//! game thread uses `try_send` and drops events when a stalled callback has not
+//! drained it, so the backlog cannot grow without limit. A hand-rolled
+//! lock-free ring would have to re-solve the same producer/consumer handoff
+//! `mpsc` already solves soundly without a new crate, so `mpsc` is kept
+//! deliberately, not as a placeholder.
 //!
 //! The engine is deliberately game-agnostic: sounds are selected by an
 //! arbitrary `u8` kind id (see [`sfx`] for the built-in defaults). A game layer

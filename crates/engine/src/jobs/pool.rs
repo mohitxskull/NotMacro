@@ -77,14 +77,9 @@ struct PoolInner {
     /// First panic that escaped a job wrapper (an internal invariant breach,
     /// not a user panic, which the wrapper handles itself).
     ///
-    /// Pool-wide by design and only consulted after a scope's work is
-    /// complete: a payload stored here is re-raised by whichever scope ends
-    /// next, which may be a different one. Best-effort attribution is the
-    /// price of the ordering that keeps a scope from missing its own panic
-    /// (the wrapper must decrement the reservation before the payload becomes
-    /// visible, or a scope can observe zero pending first - the loom model
-    /// catches exactly that), so this slot is a last resort, not a per-scope
-    /// record. Reaching it already means an internal invariant was violated.
+    /// Pool-wide and best-effort: it is re-raised by whichever scope ends
+    /// next. A per-scope record would need the completion guard to outlive the
+    /// payload store, which the loom model rejects, so this is a last resort.
     worker_panic: Mutex<Option<PanicPayload>>,
 }
 
@@ -113,8 +108,12 @@ impl Drop for JobCompletion {
         // queue lock until `Condvar::wait` releases it atomically.
         let queue = lock(&self.inner.queue);
         let mut pending = lock(&self.state.pending);
-        debug_assert!(*pending != CLOSED && *pending > 0);
-        *pending -= 1;
+        // `Drop` can run while unwinding, so it must never panic: a panic here
+        // would escape to the pool-wide `worker_panic` slot and could be
+        // re-raised by an unrelated scope. An underflow is an internal breach;
+        // saturating keeps the scope making progress. The reservation is
+        // released only after the job's panic payload has been stored.
+        *pending = pending.saturating_sub(1);
         drop(pending);
         self.inner.progress.notify_all();
         drop(queue);
