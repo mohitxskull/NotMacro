@@ -34,15 +34,23 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 /// tick is an exact integer in accumulator units.
 const NANOS_PER_TICK_SCALED: u64 = NANOS_PER_SECOND;
 
-/// Largest accumulator value a well-behaved run can hold.
+/// Largest accumulator value any code path may hold.
 ///
-/// One clamped frame is exactly 15 ticks (`0.25 s * 60`), and at most one
-/// sub-tick remainder can be left over from earlier frames, so a healthy
-/// accumulator is always below 16 ticks. Larger values can only come from
-/// calling [`Simulation::accumulate`] with an enormous delta or from a
-/// corrupted snapshot; [`Simulation::restore`] rejects them so a damaged save
-/// cannot stall the clock for billions of ticks.
-pub(crate) const MAX_ACCUMULATOR_NS: u64 = 16 * NANOS_PER_TICK_SCALED;
+/// [`Simulation::accumulate`] saturates here and [`Simulation::restore`]
+/// rejects anything larger. The value is one below `u64::MAX`, so an
+/// all-ones payload (the natural result of corruption) is distinguishable
+/// from every state the public API can produce. A huge accumulator is
+/// harmless: [`Simulation::step_due_ticks`] drains at most one frame per call.
+pub(crate) const MAX_ACCUMULATOR_NS: u64 = u64::MAX - 1;
+
+/// Whole ticks a single [`Simulation::advance`] or
+/// [`Simulation::step_due_ticks`] call may run.
+///
+/// One clamped frame is `0.25 s * 60` = 15 ticks. Capping the *total* drained
+/// per call (not only the new delta) also bounds a large accumulator left by a
+/// raw [`Simulation::accumulate`] or a restored snapshot: it drains over later
+/// calls instead of stalling one frame for billions of ticks.
+const MAX_TICKS_PER_CALL: u64 = 15;
 
 /// Converts seconds to whole nanoseconds, rounding to nearest.
 ///
@@ -77,7 +85,8 @@ pub struct Simulation {
     pub(super) rng: ChaCha20Rng,
     /// Leftover time in accumulator units: `nanoseconds * TICKS_PER_SECOND`.
     ///
-    /// Always less than [`NANOS_PER_TICK_SCALED`] after a tick is consumed.
+    /// Below one tick once the clock has caught up; a raw
+    /// [`Simulation::accumulate`] call may leave more buffered.
     pub(super) acc_ns: u64,
     /// Number of draws made through this simulation's RNG methods.
     ///
@@ -153,20 +162,21 @@ impl Simulation {
 
     /// Adds `dt_seconds` to the accumulator and returns how many ticks are due.
     ///
-    /// No clamping happens here: `accumulate(1.0)` means exactly 60 due ticks.
-    /// [`Simulation::advance`] and [`Simulation::step_due_ticks`] clamp to
-    /// [`FixedClock::MAX_FRAME_SECONDS`]; call those unless you are driving
+    /// No frame clamping happens here: `accumulate(1.0)` means exactly 60 due
+    /// ticks. [`Simulation::advance`] and [`Simulation::step_due_ticks`] clamp
+    /// to [`FixedClock::MAX_FRAME_SECONDS`]; call those unless you are driving
     /// [`Simulation::consume_tick`] yourself.
     ///
     /// The delta is converted to nanoseconds **once** (rounding to nearest);
-    /// the accumulator itself is integer. The accumulator is not consumed;
-    /// call [`Simulation::consume_tick`]. The due count is a `u64`, matching
-    /// the `u64` tick counter, so it cannot overflow the accumulator's range.
+    /// the accumulator itself is integer. It saturates at
+    /// [`MAX_ACCUMULATOR_NS`] (a representational cap shared with
+    /// [`Simulation::restore`], not a frame clamp). The accumulator is not
+    /// consumed; call [`Simulation::consume_tick`]. The due count is a `u64`,
+    /// matching the `u64` tick counter.
     pub fn accumulate(&mut self, dt_seconds: f64) -> u64 {
         let nanos = seconds_to_nanos(dt_seconds);
-        self.acc_ns = self
-            .acc_ns
-            .saturating_add(nanos.saturating_mul(FixedClock::TICKS_PER_SECOND));
+        let added = nanos.saturating_mul(FixedClock::TICKS_PER_SECOND);
+        self.acc_ns = self.acc_ns.saturating_add(added).min(MAX_ACCUMULATOR_NS);
         self.due_ticks()
     }
 
@@ -205,41 +215,133 @@ impl Simulation {
 
     /// Advances the clock by `dt_seconds` and returns the number of ticks run.
     ///
-    /// The delta is clamped to [`FixedClock::MAX_FRAME_SECONDS`] first, so a
-    /// stalled frame can never produce an unbounded catch-up burst. The count
-    /// is a `u64`, the same width as the tick counter, so it cannot overflow.
+    /// The delta is clamped to [`FixedClock::MAX_FRAME_SECONDS`] and at most
+    /// one frame's worth of ticks ([`MAX_TICKS_PER_CALL`]) is drained, so
+    /// neither a stalled frame nor a pre-existing backlog can produce an
+    /// unbounded catch-up burst. A `NaN` delta adds no time and drains nothing.
+    /// The count is a `u64`, the same width as the tick counter, so it cannot
+    /// overflow.
     ///
     /// This is a convenience wrapper around [`Simulation::accumulate`] and
     /// [`Simulation::consume_tick`]; no gameplay code runs here.
     pub fn step_due_ticks(&mut self, dt_seconds: f64) -> u64 {
-        // `f64::min` returns the other operand for NaN, so handle it first:
-        // a NaN delta must stay "no time" rather than becoming a full frame.
-        let clamped = if dt_seconds.is_nan() {
-            0.0
-        } else {
-            dt_seconds.min(FixedClock::MAX_FRAME_SECONDS)
-        };
-        let _due = self.accumulate(clamped);
+        if dt_seconds.is_nan() {
+            // A NaN frame is "no time": neither accumulate it (a NaN delta is
+            // ignored anyway) nor drain a pre-existing accumulator.
+            return 0;
+        }
+        self.accumulate(dt_seconds.clamp(0.0, FixedClock::MAX_FRAME_SECONDS));
+        self.drain_ticks(|_| {})
+    }
+
+    /// Consumes at most [`MAX_TICKS_PER_CALL`] whole ticks, calling `step`
+    /// after each one advanced the tick counter.
+    fn drain_ticks<F: FnMut(&mut Self)>(&mut self, mut step: F) -> u64 {
         let mut ran = 0u64;
-        while self.consume_tick() {
+        while ran < MAX_TICKS_PER_CALL && self.consume_tick() {
+            step(self);
             ran += 1;
         }
         ran
     }
 
-    /// Runs `step` exactly once for every whole tick contained in `dt_seconds`.
+    /// Runs `step` exactly once for every tick drained by `dt_seconds`.
     ///
-    /// `dt_seconds` is clamped to [`FixedClock::MAX_FRAME_SECONDS`] (see
-    /// [`Simulation::step_due_ticks`]). The callback receives `&mut Self`, so it
-    /// can draw from the seeded RNG and read `tick` while keeping all state
-    /// owned by the caller.
-    pub fn advance<F>(&mut self, dt_seconds: f64, mut step: F)
+    /// `dt_seconds` is clamped and drained exactly like
+    /// [`Simulation::step_due_ticks`]. The callback runs between ticks, with
+    /// the tick counter already advanced for the tick it is stepping, so
+    /// reading `self.tick` inside it observes that tick (and keyed
+    /// [`Simulation::stream`] draws differ per tick) rather than the value
+    /// after the whole batch.
+    pub fn advance<F>(&mut self, dt_seconds: f64, step: F)
     where
         F: FnMut(&mut Self),
     {
-        let due = self.step_due_ticks(dt_seconds);
-        for _ in 0..due {
-            step(self);
+        if dt_seconds.is_nan() {
+            return;
         }
+        self.accumulate(dt_seconds.clamp(0.0, FixedClock::MAX_FRAME_SECONDS));
+        self.drain_ticks(step);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advance_callback_sees_the_tick_it_is_stepping() {
+        let mut sim = Simulation::new(9);
+        let mut seen = Vec::new();
+        let mut streams = Vec::new();
+        sim.advance(FixedClock::MAX_FRAME_SECONDS, |s| {
+            seen.push(s.tick);
+            streams.push(s.stream(1, 2).next_u64());
+        });
+        assert_eq!(seen, (1..=MAX_TICKS_PER_CALL).collect::<Vec<_>>());
+        let mut unique = streams.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            streams.len(),
+            "keyed streams differ per stepped tick"
+        );
+    }
+
+    #[test]
+    fn one_call_drains_at_most_one_frame_of_a_backlog() {
+        let mut sim = Simulation::new(1);
+        assert_eq!(sim.accumulate(1.0), 60);
+        assert_eq!(sim.step_due_ticks(0.0), MAX_TICKS_PER_CALL);
+        assert_eq!(sim.tick, MAX_TICKS_PER_CALL);
+        assert_eq!(
+            sim.due_ticks(),
+            60 - MAX_TICKS_PER_CALL,
+            "the rest of the backlog stays buffered for later calls"
+        );
+    }
+
+    #[test]
+    fn nan_delta_neither_adds_time_nor_drains_a_backlog() {
+        let mut sim = Simulation::new(1);
+        assert_eq!(sim.accumulate(1.0), 60);
+        assert_eq!(sim.step_due_ticks(f64::NAN), 0);
+        assert_eq!(sim.tick, 0);
+        assert_eq!(sim.due_ticks(), 60, "the pre-existing backlog is untouched");
+
+        let mut calls = 0;
+        sim.advance(f64::NAN, |_| calls += 1);
+        assert_eq!(calls, 0);
+        assert_eq!(sim.tick, 0);
+    }
+
+    #[test]
+    fn snapshot_round_trips_every_public_accumulator() {
+        let mut sim = Simulation::new(3);
+        // The raw primitive can buffer far more than one frame; that is still
+        // a state produced by the public API, so restore must accept it.
+        assert_eq!(sim.accumulate(1.0), 60);
+        let mut bytes = Vec::new();
+        sim.snapshot(&mut bytes);
+        let mut restored = Simulation::new(0);
+        restored.restore(&bytes).expect("accumulator round-trips");
+        assert_eq!(restored.acc_ns, sim.acc_ns);
+
+        // Saturation is the same cap restore enforces, so even the extreme
+        // public state round-trips while u64::MAX (corruption) is rejected.
+        let mut saturated = Simulation::new(1);
+        saturated.accumulate(f64::MAX);
+        assert_eq!(saturated.acc_ns, MAX_ACCUMULATOR_NS);
+        let mut bytes = Vec::new();
+        saturated.snapshot(&mut bytes);
+        let mut restored = Simulation::new(0);
+        restored
+            .restore(&bytes)
+            .expect("saturated state round-trips");
+        assert_eq!(restored.acc_ns, MAX_ACCUMULATOR_NS);
+        let tail = bytes.len() - 8;
+        bytes[tail..].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(Simulation::new(0).restore(&bytes).is_err());
     }
 }

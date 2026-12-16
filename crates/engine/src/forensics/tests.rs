@@ -29,6 +29,27 @@ fn a_dropped_tick_is_a_divergence() {
 }
 
 #[test]
+fn repeated_ticks_compare_only_the_first_entry() {
+    let expected = [(0, 0x11), (0, 0x12), (1, 0x21), (1, 0x22)];
+    let actual = [(0, 0x11), (0, 0x99), (1, 0x21), (1, 0x99)];
+    assert_eq!(
+        first_divergence(&expected, &actual),
+        None,
+        "later duplicates of an already compared tick are not divergences"
+    );
+
+    // A duplicate on one side only is not a missing tick either.
+    let expected = [(0, 0x11), (1, 0x22), (1, 0x23)];
+    let actual = [(0, 0x11), (1, 0x22)];
+    assert_eq!(first_divergence(&expected, &actual), None);
+
+    // A genuine mismatch in the first entry is still reported.
+    let divergence = first_divergence(&[(0, 0x11), (0, 0x12)], &[(0, 0x13)]).unwrap();
+    assert_eq!(divergence.tick, 0);
+    assert_eq!(divergence.kind, DivergenceKind::ChecksumMismatch);
+}
+
+#[test]
 fn identical_logs_have_no_divergence() {
     let log = [(0, 0x11), (1, 0x22)];
     assert_eq!(first_divergence(&log, &log), None);

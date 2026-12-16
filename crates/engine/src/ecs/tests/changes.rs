@@ -71,6 +71,56 @@ fn remove_then_readd_is_both_removed_and_added() {
 }
 
 #[test]
+fn spawn_then_mutate_is_added_not_changed() {
+    let mut ecs = Ecs::new();
+    // Create the track first, so the spawn is recorded as added instead of
+    // being re-derived by the one-time baseline on the later read.
+    let _ = ecs.changes::<Position>();
+    let a = ecs.spawn((Position::new(1, 2),));
+    *ecs.get_mut::<Position>(a).unwrap() = Position::new(3, 4);
+
+    let changes = ecs.changes::<Position>();
+    assert_eq!(changes.added(), &[(a, Position::new(3, 4))]);
+    assert!(
+        changes.changed().is_empty(),
+        "a mutation of a pending spawn coalesces into added"
+    );
+}
+
+#[test]
+fn for_each_mut_coalesces_with_added() {
+    let mut ecs = Ecs::new();
+    let _ = ecs.changes::<Position>();
+    let a = ecs.spawn((Position::new(1, 2),));
+    ecs.for_each_mut::<Position, _>(|_, position| position.x = 9);
+
+    let changes = ecs.changes::<Position>();
+    assert_eq!(changes.added(), &[(a, Position::new(9, 2))]);
+    assert!(changes.changed().is_empty());
+}
+
+#[test]
+fn remove_readd_then_mutate_stays_removed_and_added() {
+    let mut ecs = Ecs::new();
+    let a = ecs.spawn((Position::new(1, 2),));
+    let _ = ecs.changes::<Position>();
+
+    let mut queue = CommandQueue::new();
+    queue.remove::<(Position,)>(a);
+    queue.insert(a, (Position::new(3, 4),));
+    queue.flush(&mut ecs);
+    *ecs.get_mut::<Position>(a).unwrap() = Position::new(5, 6);
+
+    let changes = ecs.changes::<Position>();
+    assert_eq!(changes.removed(), &[(a, Position::new(1, 2))]);
+    assert_eq!(changes.added(), &[(a, Position::new(5, 6))]);
+    assert!(
+        changes.changed().is_empty(),
+        "added wins over changed, and the removal is not collapsed"
+    );
+}
+
+#[test]
 fn multi_tick_visibility_is_one_shot() {
     let mut ecs = Ecs::new();
     let a = ecs.spawn((Position::new(0, 0),));

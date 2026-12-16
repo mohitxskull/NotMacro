@@ -20,19 +20,17 @@
 //! # Exact semantics
 //!
 //! - One track per type, one implicit reader: a read (`changes`, `added`,
-//!   `changed`, `removed`, `for_each_*`) **drains** what it reports, so a
-//!   change is visible for exactly one read, never once per system.
+//!   `changed`, `removed`, `for_each_*`) **drains** what it reports.
 //! - A change that is not read for many ticks stays pending; it is not lost
 //!   and is reported whenever the next read happens.
 //! - Multiple mutations of one entity between reads coalesce: *added* wins
 //!   over *changed*, and an entity that was added and then despawned reports
 //!   nothing (the reader never saw it).
 //! - A value changed and changed back (`A -> B -> A`) is still reported as
-//!   *changed*: the track records a touch, not a value difference.
-//!   Removed-then-re-added entities are reported as both *removed* (old value)
-//!   and *added* (current value).
+//!   *changed*: the track records a touch, not a value difference. A
+//!   removed-then-re-added entity reports both *removed* and *added*.
 //! - The first observation of a type reports every current entity as *added*
-//!   (there is no earlier baseline): that is the one O(n) pass.
+//!   (the one O(n) pass: there is no earlier baseline).
 //! - [`Ecs::clear`](super::Ecs::clear) and
 //!   [`Ecs::clear_changes`](super::Ecs::clear_changes) drop the tracks, so the
 //!   next read starts a fresh baseline.
@@ -40,8 +38,6 @@
 //!   **not** tracked: a type-erased `hecs::Query` does not reveal which
 //!   component types it writes. Use [`Ecs::for_each_mut`](super::Ecs::for_each_mut)
 //!   for iteration that is tracked.
-//!
-//! Reported lists ascend by entity id, so output is hash-order independent.
 
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
@@ -125,8 +121,7 @@ impl<T: Component + Clone> TrackOps for ChangeTrack<T> {
     }
 
     fn on_added(&mut self, world: &World, entity: Entity) {
-        // An insert over an existing component was recorded as *changed*
-        // before the insert; keep that classification instead of promoting it.
+        // An insert over an existing component was already recorded as changed.
         if self.changed.contains(&entity) {
             return;
         }
@@ -142,16 +137,21 @@ impl<T: Component + Clone> TrackOps for ChangeTrack<T> {
         let value = (*value).clone();
         self.changed.remove(&entity);
         if self.added.remove(&entity) {
-            // Spawned and despawned between reports: the reader never saw it,
-            // so this is a net no-op rather than a phantom removal.
+            // Spawned and despawned between reports: a net no-op.
         } else {
             self.removed.insert(entity, value);
         }
     }
 
     fn on_changed(&mut self, entity: Entity) {
-        self.removed.remove(&entity);
-        if !self.added.contains(&entity) {
+        self.record_changed(entity);
+    }
+}
+
+impl<T> ChangeTrack<T> {
+    /// Coalesces a mutation: *added* wins, and a pending removal survives.
+    fn record_changed(&mut self, entity: Entity) {
+        if !self.added.contains(&entity) && !self.removed.contains_key(&entity) {
             self.changed.insert(entity);
         }
     }
@@ -224,7 +224,7 @@ impl<T> DerefMut for Mut<'_, T> {
         if !self.marked {
             self.marked = true;
             if let Some(track) = self.track.as_deref_mut() {
-                track.changed.insert(self.entity);
+                track.record_changed(self.entity);
             }
         }
         &mut self.inner
@@ -289,7 +289,7 @@ impl Ecs {
             .and_then(|boxed| boxed.as_any_mut().downcast_mut::<ChangeTrack<T>>());
         for (entity, value) in world.query::<(Entity, &mut T)>().iter() {
             if let Some(track) = track.as_deref_mut() {
-                track.changed.insert(entity);
+                track.record_changed(entity);
             }
             f(entity, value);
         }

@@ -1,6 +1,8 @@
 //! Index-addressed parallel map and in-place work helpers.
 
 use std::mem::MaybeUninit;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use super::pool::JobPool;
@@ -56,32 +58,52 @@ fn chunk_size(len: usize, workers: usize) -> usize {
 /// with `assume_init` after the scope returned successfully. Without this guard
 /// a panic in `f` would leak every value written so far (the `MaybeUninit`
 /// vector is dropped without running their destructors).
+///
+/// A successful chunk publishes its length in `count`, so a panic in *another*
+/// chunk can still drop this chunk's fully written prefix from the outer call.
+/// The cells are per chunk, never per item.
 struct InitGuard<'a, R> {
     slots: &'a mut [MaybeUninit<R>],
     written: usize,
+    count: &'a AtomicUsize,
 }
 
 impl<'a, R> InitGuard<'a, R> {
-    fn new(slots: &'a mut [MaybeUninit<R>]) -> Self {
-        Self { slots, written: 0 }
+    fn new(slots: &'a mut [MaybeUninit<R>], count: &'a AtomicUsize) -> Self {
+        Self {
+            slots,
+            written: 0,
+            count,
+        }
     }
 
     /// Keep the written values: they are owned by the final `assume_init`.
     fn disarm(&mut self) {
+        self.count.store(self.written, Ordering::Relaxed);
         self.written = 0;
     }
 }
 
 impl<R> Drop for InitGuard<'_, R> {
     fn drop(&mut self) {
+        if self.written == 0 {
+            return;
+        }
         for index in (0..self.written).rev() {
             // SAFETY: `written` is incremented exactly once after each
             // successful `slot.write`, so `0..written` are initialised and are
             // dropped here exactly once (the outer vector is `MaybeUninit`).
             unsafe { self.slots[index].assume_init_drop() };
         }
+        // Unwinding: this chunk's values are gone, so the outer cleanup must
+        // not drop them a second time. A disarmed guard never reaches here.
+        self.count.store(0, Ordering::Relaxed);
     }
 }
+
+/// Chunk states kept on the stack for the common pool widths; wider pools
+/// spill to one heap vector. Only per-chunk counters, never per item.
+const INLINE_CHUNKS: usize = 64;
 
 /// Maps `f` over `items` in parallel, storing each result at its input index.
 ///
@@ -151,34 +173,69 @@ where
     let mut out: Vec<MaybeUninit<R>> = Vec::with_capacity(items.len());
     out.resize_with(items.len(), MaybeUninit::uninit);
 
-    pool.scope(|scope| {
-        let f_ref = &f;
-        for (chunk_index, (chunk_items, chunk_out)) in items
-            .chunks(chunk_size)
-            .zip(out.chunks_mut(chunk_size))
-            .enumerate()
-        {
-            let base = chunk_index * chunk_size;
-            scope.spawn(move || {
-                let mut guard = InitGuard::new(chunk_out);
-                // `chunk_items` and `chunk_out` come from `chunks`/`chunks_mut`
-                // over the same length, so they have equal length per chunk.
-                for (offset, item) in chunk_items.iter().enumerate() {
-                    let value = f_ref(base + offset, item);
-                    // Write first, then record: if `f` panics, `written` still
-                    // counts only fully initialised slots.
-                    guard.slots[offset].write(value);
-                    guard.written += 1;
-                }
-                guard.disarm();
-            });
+    // Per-chunk written counts: `0` until a chunk finishes (or unwinds), the
+    // chunk length after `disarm`, and `0` again if the guard dropped the chunk
+    // during unwinding. Stack storage keeps the success path allocation-free
+    // for ordinary pool widths.
+    let chunk_count = items.len().div_ceil(chunk_size);
+    let inline = [const { AtomicUsize::new(0) }; INLINE_CHUNKS];
+    let mut spilled: Vec<AtomicUsize> = Vec::new();
+    if chunk_count > INLINE_CHUNKS {
+        spilled = (0..chunk_count).map(|_| AtomicUsize::new(0)).collect();
+    }
+    let counts: &[AtomicUsize] = if chunk_count <= INLINE_CHUNKS {
+        &inline[..chunk_count]
+    } else {
+        &spilled
+    };
+
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        pool.scope(|scope| {
+            let f_ref = &f;
+            for (chunk_index, (chunk_items, chunk_out)) in items
+                .chunks(chunk_size)
+                .zip(out.chunks_mut(chunk_size))
+                .enumerate()
+            {
+                let base = chunk_index * chunk_size;
+                let count = &counts[chunk_index];
+                scope.spawn(move || {
+                    let mut guard = InitGuard::new(chunk_out, count);
+                    // `chunk_items` and `chunk_out` come from `chunks`/`chunks_mut`
+                    // over the same length, so they have equal length per chunk.
+                    for (offset, item) in chunk_items.iter().enumerate() {
+                        let value = f_ref(base + offset, item);
+                        // Write first, then record: if `f` panics, `written` still
+                        // counts only fully initialised slots.
+                        guard.slots[offset].write(value);
+                        guard.written += 1;
+                    }
+                    guard.disarm();
+                });
+            }
+        });
+    }));
+
+    if let Err(payload) = outcome {
+        // Every job has finished (the scope joins before resuming the panic).
+        // Chunks that completed published their full length and still hold
+        // live values; the panicking chunks already dropped theirs and
+        // published zero. Drop each remaining prefix exactly once.
+        for (chunk_out, count) in out.chunks_mut(chunk_size).zip(counts) {
+            let written = count.load(Ordering::Relaxed);
+            for index in (0..written).rev() {
+                // SAFETY: a non-zero count is only published by `disarm`,
+                // after `0..written` slots were written and before the chunk's
+                // guard stopped owning them.
+                unsafe { chunk_out[index].assume_init_drop() };
+            }
         }
-    });
+        resume_unwind(payload);
+    }
 
     // SAFETY: the chunks partition `0..items.len()` exactly once, and the scope
-    // returned only after every slot was written. If a worker panicked, the
-    // scope propagated that panic instead of reaching this point, and each
-    // chunk's `InitGuard` already dropped the values it had written.
+    // returned only after every slot was written (a panic would have resumed
+    // above). Each written value is converted here exactly once.
     unsafe { out.into_iter().map(|slot| slot.assume_init()).collect() }
 }
 

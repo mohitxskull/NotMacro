@@ -76,6 +76,47 @@ fn query_one_with_reports_match() {
 }
 
 #[test]
+fn query_one_with_rejects_reserved_handles() {
+    let mut ecs = Ecs::new();
+    let mut queue = CommandQueue::new();
+    let reserved = queue.spawn(&ecs, (Position::new(1, 2),));
+    assert!(
+        ecs.contains(reserved),
+        "hecs counts a reserved handle as contained"
+    );
+    let mut called = false;
+    assert!(
+        !ecs.query_one_with::<Entity, _>(reserved, |_| called = true),
+        "a reserved handle is not alive yet"
+    );
+    assert!(!called);
+
+    queue.flush(&mut ecs);
+    assert!(ecs.query_one_with::<Entity, _>(reserved, |entity| {
+        assert_eq!(entity, reserved);
+    }));
+}
+
+#[test]
+fn failed_despawn_invalidates_the_id_cache_after_a_flush() {
+    let mut ecs = Ecs::new();
+    let a = ecs.spawn((Position::new(0, 0),));
+    assert!(ecs.despawn(a));
+    assert!(ecs.entity_ids_ordered().is_empty(), "cache the empty list");
+
+    let mut queue = CommandQueue::new();
+    let reserved = queue.spawn(&ecs, (Position::new(1, 1),));
+    queue.clear();
+
+    assert!(!ecs.despawn(a), "the handle is dangling");
+    let ids = ecs.entity_ids_ordered();
+    assert!(
+        ids.contains(&reserved),
+        "hecs flushed the reserved id even though the despawn failed"
+    );
+}
+
+#[test]
 fn for_each_ordered_visits_entities_by_id() {
     let mut ecs = Ecs::new();
     for i in 0..16 {

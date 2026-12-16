@@ -119,8 +119,15 @@ pub fn first_divergence(expected: &[Checksum], actual: &[Checksum]) -> Option<Di
                         actual: Some(actual_hash),
                     });
                 }
-                i += 1;
-                j += 1;
+                // Only the first entry of a repeated tick is compared; later
+                // duplicates on either side are skipped, not reported missing.
+                let tick = expected_tick;
+                while i < expected.len() && expected[i].0 == tick {
+                    i += 1;
+                }
+                while j < actual.len() && actual[j].0 == tick {
+                    j += 1;
+                }
             }
         }
     }

@@ -172,6 +172,22 @@ impl Ecs {
         }
     }
 
+    /// Whether `entity` is a fully allocated (flushed) living entity.
+    ///
+    /// [`hecs::World::contains`] is also true for handles reserved by a queued
+    /// spawn that has not been flushed; those have no metadata yet, so a
+    /// single-entity query on them can index out of bounds. The sorted all-id
+    /// cache is built from `World::iter`, which only yields flushed entities.
+    pub(crate) fn is_living(&self, entity: Entity) -> bool {
+        let mut ordered = self.lock_ordered();
+        ordered
+            .all_ids(&self.world, self.structural_version)
+            .binary_search_by_key(&OrderedQuery::order_key(entity), |id| {
+                OrderedQuery::order_key(*id)
+            })
+            .is_ok()
+    }
+
     /// Returns every living entity id in ascending order.
     ///
     /// This is the stable spine of a world snapshot: serialise entities in

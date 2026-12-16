@@ -137,11 +137,13 @@ impl Simulation {
     /// Restores state written by [`Simulation::snapshot`].
     ///
     /// Nothing is changed if `bytes` is malformed, has trailing data, or holds
-    /// out-of-range values. `acc_ns` is bounded to a sane frame's worth of
-    /// buffered time and `word_pos` to the generator's addressable range;
-    /// otherwise a corrupted payload could stall the clock for billions of
-    /// ticks (or silently point the RNG at a truncated position). `tick` is a
-    /// free-running counter with no invalid value and is restored verbatim.
+    /// out-of-range values: `acc_ns` above
+    /// [`MAX_ACCUMULATOR_NS`](super::clock::MAX_ACCUMULATOR_NS) (the cap
+    /// [`Simulation::accumulate`] saturates at, so every public-API state
+    /// round-trips while an all-ones corrupted payload is rejected) or
+    /// `word_pos` beyond the generator's addressable range (a corrupted
+    /// position would silently truncate the RNG sequence). `tick` is a
+    /// free-running counter with no invalid value.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
         let mut reader = ByteReader::new(bytes);
         let tick = reader.u64()?;

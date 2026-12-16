@@ -45,11 +45,10 @@ impl Ecs {
     /// Despawns `entity`. Returns `false` if it did not exist.
     pub fn despawn(&mut self, entity: Entity) -> bool {
         self.note_despawned(entity);
-        let removed = self.world.despawn(entity).is_ok();
-        if removed {
-            self.bump_structural();
-        }
-        removed
+        // `hecs::World::despawn` flushes reserved entities *before* it checks
+        // the handle, so even a failed attempt can change the living set.
+        self.bump_structural();
+        self.world.despawn(entity).is_ok()
     }
 
     /// Whether `entity` is still alive in this world.
@@ -87,10 +86,15 @@ impl Ecs {
 
     /// Runs `f` on one entity's components if it matches `Q`.
     ///
-    /// Returns `true` when the entity exists and matches (so `f` ran), and
-    /// `false` otherwise. Combined with [`Ecs::entity_ids_ordered`] this lets a
-    /// game serialise one entity at a time without collecting borrowed query
-    /// items into a vector:
+    /// Returns `true` when the entity is alive and matches (so `f` ran), and
+    /// `false` otherwise. A handle reserved by a queued spawn is
+    /// `contains`-true but not alive until the queue is flushed; it is
+    /// rejected here because `hecs::World::query_one` can index past the
+    /// entity metadata for such a handle when `Q` contains `Entity`.
+    ///
+    /// Combined with [`Ecs::entity_ids_ordered`] this lets a game serialise
+    /// one entity at a time without collecting borrowed query items into a
+    /// vector:
     ///
     /// ```
     /// # use notmacro_engine::ecs::{Ecs, Health, Position};
@@ -108,6 +112,9 @@ impl Ecs {
         Q: Query,
         F: for<'b> FnOnce(Q::Item<'b>),
     {
+        if !self.is_living(entity) {
+            return false;
+        }
         let mut one = self.world.query_one::<Q>(entity);
         let matched = match one.get() {
             Ok(item) => {
@@ -139,15 +146,17 @@ impl Ecs {
         // high 32 bits); key on the id first so this is really ascending id.
         entities.sort_by_key(|e| (e.id(), e.to_bits().get()));
         entities.dedup();
+        if !entities.is_empty() {
+            // See `despawn`: every attempt flushes reserved entities, even
+            // when the handle turns out to be dangling.
+            self.bump_structural();
+        }
         let mut removed = Vec::with_capacity(entities.len());
         for entity in entities {
             self.note_despawned(entity);
             if self.world.despawn(entity).is_ok() {
                 removed.push(entity);
             }
-        }
-        if !removed.is_empty() {
-            self.bump_structural();
         }
         removed
     }

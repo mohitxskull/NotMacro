@@ -329,6 +329,53 @@ fn par_map_panic_is_reported_after_cleanup() {
 }
 
 #[test]
+fn par_map_panic_drops_every_chunk_exactly_once() {
+    // Each value records its own index on drop. When one chunk panics, the
+    // chunks that already succeeded must not leak their values: every
+    // constructed value has to be dropped exactly once.
+    struct Tracked {
+        id: usize,
+        dropped: Arc<Mutex<Vec<usize>>>,
+    }
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.dropped.lock().unwrap().push(self.id);
+        }
+    }
+
+    let pool = JobPool::new(4);
+    let items: Vec<usize> = (0..64).collect();
+    let dropped = Arc::new(Mutex::new(Vec::new()));
+    let constructed = AtomicUsize::new(0);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        par_map_in(&pool, &items, |i, _| {
+            constructed.fetch_add(1, Ordering::SeqCst);
+            let value = Tracked {
+                id: i,
+                dropped: dropped.clone(),
+            };
+            if i == 37 {
+                panic!("worker panic");
+            }
+            value
+        })
+    }));
+    assert!(result.is_err(), "the panic reaches the caller");
+
+    let mut dropped = dropped.lock().unwrap().clone();
+    dropped.sort_unstable();
+    let total = dropped.len();
+    dropped.dedup();
+    let expected = constructed.load(Ordering::SeqCst);
+    assert_eq!(
+        total, expected,
+        "every constructed value is dropped (no leak)"
+    );
+    assert_eq!(dropped.len(), total, "no value is dropped twice");
+}
+
+#[test]
 fn job_graph_panic_is_reported_after_level_cleanup() {
     let ran = Arc::new(AtomicUsize::new(0));
     let mut graph = JobGraph::<usize>::new();
