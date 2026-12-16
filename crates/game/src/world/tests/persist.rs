@@ -99,6 +99,11 @@ fn assert_round_trip(game: &Game) {
     );
     assert_eq!(loaded.sim().seed, game.sim().seed);
     assert_eq!(loaded.sim().rng_state(), game.sim().rng_state());
+    assert_eq!(
+        loaded.sim().accumulator_nanos(),
+        game.sim().accumulator_nanos(),
+        "the clock accumulator is saved state"
+    );
     assert_eq!(loaded.checksum(), game.checksum());
     // Runtime handles are deliberately *not* compared: restore spawns fresh
     // entities and hecs may assign different ids/generations. Stable identity
@@ -115,6 +120,11 @@ fn assert_round_trip(game: &Game) {
     }
     assert_eq!(loaded.identity.next_id, game.identity.next_id);
     assert_eq!(loaded.command_log(), game.command_log());
+    assert_eq!(loaded.command_delay(), game.command_delay());
+    assert_eq!(
+        loaded.input.inbox.next_sequence(),
+        game.input.inbox.next_sequence()
+    );
     assert_eq!(
         loaded.pending_commands().collect::<Vec<_>>(),
         game.pending_commands().collect::<Vec<_>>()

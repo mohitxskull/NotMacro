@@ -1,6 +1,6 @@
 //! Deterministic state checksum.
 
-use notmacro_engine::prelude::{par_map_deterministic, Health, Position, StateHash};
+use notmacro_engine::prelude::{par_map_deterministic, Health, Position, StateHash, Velocity};
 
 use super::production;
 use super::{
@@ -15,7 +15,10 @@ use super::{
 /// `i64` so a full `u64` stable id fits in `a` without truncation.
 type UnitRow = (u64, i32, i32, i32, i32, u8, u8, u8, u8, i64, i64, i32);
 /// Sorted, flat row of hashed projectile state.
-type ProjectileRow = (u64, u64, i32, i32, u32, i32, u8);
+///
+/// The last two fields are the projectile's current velocity: it is applied to
+/// `fx`/`fy` on the next tick when homing has no target, so it is authoritative.
+type ProjectileRow = (u64, u64, i32, i32, u32, i32, u8, i32, i32);
 /// Sorted, flat row of hashed building state.
 type BuildingRow = (u64, i32, i32, i32, i32, u8, u8);
 
@@ -72,6 +75,10 @@ impl Game {
         hash.add_u64(self.sim.seed);
         // RNG consumption is observable state: same seed, same tick but a
         // different number of draws means the runs have diverged.
+        //
+        // The clock accumulator is deliberately *not* hashed: it is leftover
+        // wall-clock time, and the simulation's tick counter is the only source
+        // of truth (see `Simulation::interpolation_alpha`).
         hash.add_u64(self.sim.rng_state_fingerprint());
         // The identity counter is authoritative: it determines the ids of
         // entities spawned in the future, so two states that differ only here
@@ -160,9 +167,12 @@ impl Game {
         scratch.projectiles.clear();
         scratch.projectiles.extend(
             self.ecs
-                .query::<(&StableId, &Position, &Projectile)>()
+                .query::<(&StableId, &Position, &Projectile, Option<&Velocity>)>()
                 .iter()
-                .map(|(id, _p, proj)| {
+                .map(|(id, _p, proj, velocity)| {
+                    // A projectile without a velocity component cannot move;
+                    // hash it as zero rather than dropping the entity.
+                    let (vx, vy) = velocity.map_or((0, 0), |v| (v.dx, v.dy));
                     (
                         id.get(),
                         proj.target.get(),
@@ -171,6 +181,8 @@ impl Game {
                         proj.ttl,
                         proj.damage,
                         proj.team.0,
+                        vx,
+                        vy,
                     )
                 }),
         );
@@ -183,6 +195,8 @@ impl Game {
             hash.add_u32(row.4);
             hash.add_i32(row.5);
             hash.add_u8(row.6);
+            hash.add_i32(row.7);
+            hash.add_i32(row.8);
         }
 
         scratch.buildings.clear();
@@ -218,6 +232,8 @@ impl Game {
         // tie-breaking sequence and the full encoded command all change future
         // behaviour, so all three are hashed. `next_sequence` is included even
         // when no command is buffered because it orders future submissions.
+        // The inbox delay is session configuration, not world state (it only
+        // shifts commands submitted later), so it is not hashed.
         hash.add_u64(self.input.inbox.next_sequence());
         hash.add_u32(self.input.inbox.len() as u32);
         for (tick, sequence, command) in self.input.inbox.scheduled_entries() {

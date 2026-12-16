@@ -1,5 +1,5 @@
 use super::super::*;
-use notmacro_engine::prelude::Position;
+use notmacro_engine::prelude::{Position, Velocity};
 
 #[test]
 fn checksum_covers_rng_consumption_and_fog_contents() {
@@ -129,6 +129,7 @@ fn checksum_hashes_stable_identity_and_references() {
     // Projectile targets are references too.
     let projectile = game.ecs_mut().spawn((
         Position::new(1, 2),
+        Velocity { dx: 1, dy: 2 },
         Projectile {
             damage: 3,
             team: Team(0),
@@ -153,6 +154,12 @@ fn checksum_hashes_stable_identity_and_references() {
         first,
         "Projectile::target must hash its stable target"
     );
+
+    // The stored velocity moves the projectile when homing has no target, so
+    // it is authoritative state too.
+    let first = game.checksum();
+    *game.ecs_mut().get_mut::<Velocity>(projectile).unwrap() = Velocity { dx: -1, dy: 5 };
+    assert_ne!(game.checksum(), first, "Projectile velocity must hash");
 
     // Changing an entity's own StableId is observable state.
     let before = game.checksum();
