@@ -85,14 +85,21 @@ impl QueryRect {
 }
 
 /// Distance from `value` to the inclusive interval `[lo, hi]`.
+///
+/// Computed in `i64` so extreme positions cannot overflow, then saturated back
+/// to `i32` (only absurd coordinates reach the saturation, and a saturated
+/// distance still compares as "far").
 fn axis_distance(value: i32, lo: i32, hi: i32) -> i32 {
-    if value < lo {
+    let value = i64::from(value);
+    let (lo, hi) = (i64::from(lo), i64::from(hi));
+    let distance = if value < lo {
         lo - value
     } else if value > hi {
         value - hi
     } else {
         0
-    }
+    };
+    distance.min(i64::from(i32::MAX)) as i32
 }
 
 /// Folds one candidate entry into the running minimum.

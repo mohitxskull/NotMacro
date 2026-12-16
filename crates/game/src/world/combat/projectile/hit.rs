@@ -4,7 +4,7 @@ use notmacro_engine::prelude::EntityHandle as Entity;
 
 use crate::world::combat::projectile::targeting::QueryRect;
 use crate::world::scratch::SpatialEntry;
-use crate::world::{Projectile, Team};
+use crate::world::{Projectile, StableId, Team};
 
 use notmacro_engine::prelude::SpatialIndex;
 
@@ -18,13 +18,17 @@ const FX_PER_TILE: i32 = 16;
 ///
 /// The projectile's hot fields are passed by value so the loop does not reload
 /// them through the struct reference for every entry.
+///
+/// Ties on squared distance are broken by [`StableId`], never by the runtime
+/// entity handle: handles are reassigned when a save is restored, so they would
+/// make the victim depend on the restore order.
 #[inline]
 fn consider_entry(
     entry: &SpatialEntry,
     fx: i32,
     fy: i32,
     team: Team,
-    hit: &mut Option<(i64, Entity)>,
+    hit: &mut Option<(i64, StableId, Entity)>,
 ) {
     if entry.team == team {
         return;
@@ -41,8 +45,8 @@ fn consider_entry(
     }
     let dist_sq = dx * dx + dy * dy;
     if dist_sq <= HIT_RADIUS_FX * HIT_RADIUS_FX {
-        let candidate = (dist_sq, entry.entity);
-        if hit.is_none_or(|current| candidate < current) {
+        let candidate = (dist_sq, entry.stable, entry.entity);
+        if hit.is_none_or(|current| (candidate.0, candidate.1) < (current.0, current.1)) {
             *hit = Some(candidate);
         }
     }
@@ -50,6 +54,9 @@ fn consider_entry(
 
 /// The nearest enemy within the hit radius, scanning the cells that can hold
 /// one, or `None`.
+///
+/// The returned tuple is `(squared distance, stable id, entity)`; the stable id
+/// is the deterministic tie-break.
 ///
 /// Only cells whose nearest point is within the hit radius need a visit. A
 /// cell two Chebyshev rings out is at least one tile (`cell_size` world units)
@@ -66,7 +73,7 @@ pub(super) fn nearest_hit(
     grid: &SpatialIndex<SpatialEntry>,
     rect: QueryRect,
     projectile: &Projectile,
-) -> Option<(i64, Entity)> {
+) -> Option<(i64, StableId, Entity)> {
     let geometry = grid.grid();
     // The hit radius (14/16 tile) is smaller than one cell (at least one
     // tile), so only cells intersecting the radius box can pass the distance
@@ -90,14 +97,14 @@ pub(super) fn nearest_hit(
     let min_cy = clamp(quotient_y - i64::from(u8::from(offset_y < HIT_RADIUS_FX)));
     let max_cy = clamp(quotient_y + i64::from(u8::from(offset_y + HIT_RADIUS_FX >= cell_size_fx)));
 
-    let mut hit: Option<(i64, Entity)> = None;
+    let mut hit: Option<(i64, StableId, Entity)> = None;
     // Own cell first: lower bound zero and the densest chance of a close hit,
     // which then prunes the rest.
     // `rect.contains` proved the cell is inside the grid, so the row-major
     // offset is the plain multiply (no clamping).
     let cell_index =
         |cell_x: i32, cell_y: i32| cell_y as usize * geometry.cells_w() as usize + cell_x as usize;
-    let scan = |cell_x: i32, cell_y: i32, hit: &mut Option<(i64, Entity)>| {
+    let scan = |cell_x: i32, cell_y: i32, hit: &mut Option<(i64, StableId, Entity)>| {
         for entry in grid.cell_contiguous(cell_index(cell_x, cell_y)) {
             consider_entry(entry, projectile.fx, projectile.fy, projectile.team, hit);
         }
@@ -112,7 +119,7 @@ pub(super) fn nearest_hit(
             if (cell_x == own_cx && cell_y == own_cy) || !rect.contains(cell_x, cell_y) {
                 continue;
             }
-            let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _)| distance);
+            let bound = hit.map_or(HIT_RADIUS_FX * HIT_RADIUS_FX, |(distance, _, _)| distance);
             if geometry.cell_distance_fixed_sq(projectile.fx, projectile.fy, cell_x, cell_y) > bound
             {
                 continue;
@@ -137,7 +144,7 @@ mod tests {
         rect: &QueryRect,
         grid: &SpatialIndex<SpatialEntry>,
         projectile: &Projectile,
-    ) -> Option<(i64, Entity)> {
+    ) -> Option<(i64, StableId, Entity)> {
         let mut hit = None;
         let px = projectile.fx >> 4;
         let py = projectile.fy >> 4;
@@ -159,6 +166,49 @@ mod tests {
             }
         }
         hit
+    }
+
+    #[test]
+    fn equal_distances_tie_break_on_stable_id_not_entity_handle() {
+        let mut ecs = Ecs::new();
+        let geometry = Grid::new(MAP_W, MAP_H, 1).expect("map grid");
+        let mut grid = SpatialIndex::new(geometry);
+        // Handles are allocated in spawn order, so `first` has the lower
+        // handle; give it the HIGHER stable id so the two orders disagree.
+        let first = ecs.spawn(());
+        let second = ecs.spawn(());
+        let high = StableId::new(900);
+        let low = StableId::new(100);
+        for (entity, stable, pos) in [(first, high, (32, 32)), (second, low, (33, 33))] {
+            grid.insert(
+                pos,
+                SpatialEntry {
+                    entity,
+                    stable,
+                    pos: Position::new(pos.0, pos.1),
+                    team: Team(1),
+                },
+            );
+        }
+        grid.finish();
+
+        // Half a tile into the cell: both entries are exactly 8 fixed-point
+        // units away on each axis, so the squared distance ties.
+        let projectile = Projectile {
+            damage: 1,
+            team: Team(0),
+            ttl: 1,
+            target: StableId::new(0),
+            fx: 32 * 16 + 8,
+            fy: 32 * 16 + 8,
+        };
+        let rect = QueryRect::around(Position::new(32, 32));
+        let hit = nearest_hit(&grid, rect, &projectile).expect("a hit");
+        assert_eq!(
+            (hit.1, hit.2),
+            (low, second),
+            "an exact-distance tie must pick the lower stable id, not the lower handle"
+        );
     }
 
     #[test]

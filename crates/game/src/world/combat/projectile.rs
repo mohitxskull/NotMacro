@@ -14,9 +14,11 @@ use crate::world::scratch::{block_index, SpatialEntry};
 use crate::world::{AttackCooldown, Game, Order, Projectile, StableId, Team, UnitKind, TEAM_COUNT};
 
 mod hit;
+mod homing;
 mod targeting;
 
 use hit::nearest_hit;
+use homing::homing_velocity;
 use targeting::{integer_sqrt, nearest_enemy, QueryRect};
 
 const ACQUIRE_SIGHT: i32 = 24;
@@ -199,9 +201,10 @@ impl Game {
                 let dx = target_pos.x as i64 - origin.x as i64;
                 let dy = target_pos.y as i64 - origin.y as i64;
                 let dist_sq = dx * dx + dy * dy;
-                if dist_sq == 0 {
-                    continue;
-                }
+                // A zero-distance shot (shooter and target on the same tile)
+                // is still spawned: it hits in this tick's projectile pass at
+                // distance zero. Skipping it would consume the shooter's
+                // cooldown for no damage.
                 let dist = integer_sqrt(dist_sq).max(1);
                 let velocity = Velocity {
                     dx: (dx * PROJECTILE_SPEED_FX / dist) as i32,
@@ -258,13 +261,8 @@ impl Game {
 
             // Gentle homing toward the original target, integer-only.
             if let Some(target_pos) = scratch.positions.get(projectile.target.get() as usize) {
-                let dx = target_pos.x as i64 * 16 - projectile.fx as i64;
-                let dy = target_pos.y as i64 * 16 - projectile.fy as i64;
-                let dist_sq = dx * dx + dy * dy;
-                if dist_sq > 0 {
-                    let dist = integer_sqrt(dist_sq).max(1);
-                    velocity.dx = (dx * PROJECTILE_SPEED_FX / dist) as i32;
-                    velocity.dy = (dy * PROJECTILE_SPEED_FX / dist) as i32;
+                if let Some(homing) = homing_velocity(projectile.fx, projectile.fy, target_pos) {
+                    velocity = homing;
                 }
             }
 
@@ -275,7 +273,7 @@ impl Game {
             let rect = QueryRect::around(new_pos);
             let hit = nearest_hit(&scratch.spatial, rect, &projectile);
 
-            if let Some((_, target)) = hit {
+            if let Some((_, _, target)) = hit {
                 scratch.impacts.push((target, projectile.damage, new_pos));
                 projectile.ttl = 0;
             }
@@ -291,7 +289,9 @@ impl Game {
 
         for &(target, damage, at) in &scratch.impacts {
             if let Ok(mut health) = ecs.get_mut::<Health>(target) {
-                health.current -= damage;
+                // Saturating: an absurd damage must not wrap into positive
+                // health (the cleanup pass only tests for a non-positive value).
+                health.current = health.current.saturating_sub(damage);
             }
             events.push(GameEvent::Explosion {
                 x: at.x as f32,
@@ -299,10 +299,9 @@ impl Game {
             });
         }
 
-        // Despawn expired projectiles in ascending entity order.
-        scratch
-            .expired
-            .sort_unstable_by_key(|(entity, _)| entity.to_bits().get());
+        // Despawn expired projectiles in ascending stable-id order: the
+        // runtime handle order changes after a save is restored.
+        scratch.expired.sort_unstable_by_key(|(_, stable)| *stable);
         for &(entity, stable) in &scratch.expired {
             identity.index.remove(stable);
             let _ = ecs.despawn(entity);
