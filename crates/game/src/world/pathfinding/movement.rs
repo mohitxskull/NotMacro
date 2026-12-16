@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use notmacro_engine::prelude::EntityHandle as Entity;
-use notmacro_engine::prelude::{Position, Velocity};
+use notmacro_engine::prelude::{Ecs, Position, Velocity};
 
 use super::flowfield::{FlowField, INF_DIST};
 use super::NEIGHBORS;
 use crate::world::combat::attack_range;
 use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W};
-use crate::world::scratch::TileStamps;
+use crate::world::scratch::{MoveDecision, StampedTable, TileStamps};
 use crate::world::units::PLAYER_TEAM;
 use crate::world::{Game, Order, Selected, StableId, Team, UnitKind};
 
@@ -85,21 +85,41 @@ impl Game {
     pub(crate) fn movement_system(&mut self) {
         let tick = self.sim.tick;
 
-        // Snapshot movement-relevant components in ascending entity order and
-        // collect the flow-field destinations needed this tick.
+        // Snapshot only the units that can produce a decision (non-idle).
         {
             let Self { ecs, scratch, .. } = self;
             scratch.move_snapshot.clear();
-            scratch.move_snapshot.extend(
-                ecs.query::<(Entity, &StableId, &Position, &Order, &UnitKind)>()
-                    .iter()
-                    .map(|(entity, stable, pos, order, kind)| {
-                        (entity, *stable, *pos, *order, *kind)
-                    }),
-            );
+            scratch.attack_targets.clear();
+            for (entity, stable, pos, order, kind) in ecs
+                .query::<(Entity, &StableId, &Position, &Order, &UnitKind)>()
+                .iter()
+            {
+                if matches!(order, Order::Idle) {
+                    continue;
+                }
+                if let Order::Attack { entity: target } = order {
+                    scratch.attack_targets.push(*target);
+                }
+                scratch
+                    .move_snapshot
+                    .push((entity, *stable, *pos, *order, *kind));
+            }
             scratch
                 .move_snapshot
                 .sort_unstable_by_key(|(_, stable, _, _, _)| *stable);
+            scratch.attack_targets.sort_unstable();
+            scratch.attack_targets.dedup();
+
+            // Resolve only the positions that attack chasing can look up,
+            // instead of writing a table entry for every unit every tick.
+            if !scratch.attack_targets.is_empty() {
+                scratch.unit_positions.begin();
+                for (stable, pos, _) in ecs.query::<(&StableId, &Position, &UnitKind)>().iter() {
+                    if scratch.attack_targets.binary_search(stable).is_ok() {
+                        scratch.unit_positions.insert(stable.get() as usize, *pos);
+                    }
+                }
+            }
 
             scratch.flow_targets.clear();
             scratch
@@ -112,6 +132,10 @@ impl Game {
                 ));
             scratch.flow_targets.sort_unstable();
             scratch.flow_targets.dedup();
+
+            scratch.reserved.begin();
+            scratch.move_decisions.clear();
+            scratch.move_outcomes.begin();
         }
 
         // `ensure_flow` needs `&mut self`, so move the target list out while
@@ -121,18 +145,6 @@ impl Game {
             self.ensure_flow(target);
         }
         self.scratch.flow_targets = targets;
-
-        // Unit positions for attack-target chasing.
-        {
-            let Self { scratch, .. } = self;
-            scratch.unit_positions.begin();
-            for index in 0..scratch.move_snapshot.len() {
-                let (_, stable, pos, _, _) = scratch.move_snapshot[index];
-                scratch.unit_positions.insert(stable.get() as usize, pos);
-            }
-            scratch.reserved.begin();
-            scratch.move_decisions.clear();
-        }
 
         // Decide every move against the shared occupancy/reservation state.
         {
@@ -148,6 +160,9 @@ impl Game {
                             scratch
                                 .move_decisions
                                 .push((entity, pos, pos, Some(Order::Idle)));
+                            scratch
+                                .move_outcomes
+                                .insert(stable.get() as usize, (pos, pos, Some(Order::Idle)));
                             continue;
                         }
                         if !due {
@@ -161,6 +176,9 @@ impl Game {
                             &mut scratch.reserved,
                         );
                         scratch.move_decisions.push((entity, pos, next, None));
+                        scratch
+                            .move_outcomes
+                            .insert(stable.get() as usize, (pos, next, None));
                     }
                     Order::Attack { entity: target } => {
                         if !due {
@@ -179,6 +197,9 @@ impl Game {
                                     &mut scratch.reserved,
                                 );
                                 scratch.move_decisions.push((entity, pos, next, None));
+                                scratch
+                                    .move_outcomes
+                                    .insert(stable.get() as usize, (pos, next, None));
                             }
                         }
                     }
@@ -187,33 +208,74 @@ impl Game {
             }
         }
 
-        // Apply the decisions, updating occupancy as each unit lands.
+        // Apply the decisions. Occupancy keeps the exact per-decision order;
+        // component writes are either random `get_mut`s (few decisions) or two
+        // linear query passes fed by `move_outcomes` (many decisions).
         {
             let Self { ecs, scratch, .. } = self;
-            for index in 0..scratch.move_decisions.len() {
-                let (entity, old, new, order) = scratch.move_decisions[index];
+            for &(entity, old, new, _) in &scratch.move_decisions {
                 if in_bounds(old.x, old.y) {
                     let old_index = tile_index(old.x, old.y);
                     if scratch.occupancy[old_index] == Some(entity) {
                         scratch.occupancy[old_index] = None;
                     }
                 }
-                if let Ok(mut position) = ecs.get_mut::<Position>(entity) {
-                    *position = new;
-                }
-                if let Ok(mut velocity) = ecs.get_mut::<Velocity>(entity) {
-                    velocity.dx = new.x - old.x;
-                    velocity.dy = new.y - old.y;
-                }
-                if let Some(order) = order {
-                    if let Ok(mut current) = ecs.get_mut::<Order>(entity) {
-                        *current = order;
-                    }
-                }
                 if in_bounds(new.x, new.y) {
                     scratch.occupancy[tile_index(new.x, new.y)] = Some(entity);
                 }
             }
+
+            // Two linear query passes only pay off when a large share of the
+            // world moves: otherwise the random `get_mut`s touch far fewer
+            // entities than the passes would walk.
+            if scratch.move_decisions.len() * 2 < ecs.len() {
+                write_components_single(ecs, &scratch.move_decisions);
+            } else {
+                write_components_batched(ecs, &scratch.move_outcomes);
+            }
+        }
+    }
+}
+
+/// Writes component changes through random per-entity lookups.
+///
+/// The right choice when only a minority of the world moves.
+pub(super) fn write_components_single(ecs: &mut Ecs, decisions: &[MoveDecision]) {
+    for &(entity, old, new, order) in decisions {
+        if let Ok(mut position) = ecs.get_mut::<Position>(entity) {
+            *position = new;
+        }
+        if let Ok(mut velocity) = ecs.get_mut::<Velocity>(entity) {
+            velocity.dx = new.x - old.x;
+            velocity.dy = new.y - old.y;
+        }
+        if let Some(order) = order {
+            if let Ok(mut current) = ecs.get_mut::<Order>(entity) {
+                *current = order;
+            }
+        }
+    }
+}
+
+/// Writes component changes through two linear query passes.
+///
+/// The right choice when most of the world moves: sequential archetype
+/// iteration replaces three random lookups per decision.
+pub(super) fn write_components_batched(
+    ecs: &mut Ecs,
+    outcomes: &StampedTable<(Position, Position, Option<Order>)>,
+) {
+    for (stable, position, velocity) in ecs.query_mut::<(&StableId, &mut Position, &mut Velocity)>()
+    {
+        if let Some((old, new, _)) = outcomes.get(stable.get() as usize) {
+            *position = new;
+            velocity.dx = new.x - old.x;
+            velocity.dy = new.y - old.y;
+        }
+    }
+    for (stable, order) in ecs.query_mut::<(&StableId, &mut Order)>() {
+        if let Some((_, _, Some(next))) = outcomes.get(stable.get() as usize) {
+            *order = next;
         }
     }
 }

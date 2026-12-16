@@ -135,6 +135,11 @@ impl Grid {
 
     /// Cell coordinates containing world point `(x, y)`, clamped to the grid.
     pub fn cell_coords(&self, x: i32, y: i32) -> (i32, i32) {
+        if self.cell_size == 1 {
+            // The common one-tile-cell case: `div_euclid(1)` is the identity,
+            // so skip the two runtime divisions on the broadphase hot path.
+            return (x.clamp(0, self.cells_w - 1), y.clamp(0, self.cells_h - 1));
+        }
         (
             x.div_euclid(self.cell_size).clamp(0, self.cells_w - 1),
             y.div_euclid(self.cell_size).clamp(0, self.cells_h - 1),

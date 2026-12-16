@@ -2,9 +2,12 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::flowfield::{FLOW_CACHE_LIMIT, INF_DIST};
+use super::movement::{write_components_batched, write_components_single};
 use super::*;
 use crate::world::map::{in_bounds, tile_index, TileKind, MAP_H, MAP_W};
-use crate::world::Game;
+use crate::world::scratch::StampedTable;
+use crate::world::{Game, Order, StableId};
+use notmacro_engine::prelude::{Ecs, Position, Velocity};
 
 /// Plain full-clear Dijkstra, kept as the reference behavior.
 fn reference_dist(game: &Game, target: (i32, i32)) -> Vec<u32> {
@@ -133,6 +136,45 @@ fn hierarchical_path_reaches_across_the_map() {
     }
     // Repeated queries are deterministic.
     assert_eq!(game.find_path(start, goal), Some(path));
+}
+
+#[test]
+fn batched_write_back_matches_per_decision_writes() {
+    let mut single = Ecs::new();
+    let mut batched = Ecs::new();
+    let mut decisions = Vec::new();
+    let mut outcomes = StampedTable::new();
+    outcomes.begin();
+
+    for index in 0..1_000u64 {
+        let old = Position::new(index as i32, 5);
+        let new = Position::new(index as i32 + 1, 6);
+        let order = if index % 3 == 0 {
+            Some(Order::Idle)
+        } else {
+            None
+        };
+        let stable = StableId::new(index);
+        let start = Order::MoveTo { x: 9, y: 9 };
+        let entity = single.spawn((stable, old, Velocity::default(), start));
+        batched.spawn((stable, old, Velocity::default(), start));
+        decisions.push((entity, old, new, order));
+        outcomes.insert(index as usize, (old, new, order));
+    }
+
+    write_components_single(&mut single, &decisions);
+    write_components_batched(&mut batched, &outcomes);
+
+    fn dump(ecs: &mut Ecs) -> Vec<(u64, Position, Velocity, Order)> {
+        let mut rows: Vec<_> = ecs
+            .query::<(&StableId, &Position, &Velocity, &Order)>()
+            .iter()
+            .map(|(stable, pos, vel, order)| (stable.get(), *pos, *vel, *order))
+            .collect();
+        rows.sort_unstable_by_key(|row| row.0);
+        rows
+    }
+    assert_eq!(dump(&mut single), dump(&mut batched));
 }
 
 #[test]

@@ -117,6 +117,11 @@ pub(crate) struct Scratch {
     pub move_snapshot: Vec<MoveSnapshot>,
     /// Movement decisions gathered before they are applied.
     pub move_decisions: Vec<MoveDecision>,
+    /// Per-unit movement outcome for the batched ECS write-back, keyed by
+    /// stable id: `(old position, new position, order change)`.
+    pub move_outcomes: StampedTable<(Position, Position, Option<Order>)>,
+    /// Sorted, deduped stable ids referenced by this tick's Attack orders.
+    pub attack_targets: Vec<StableId>,
     /// Distinct flow-field destinations needed this tick.
     pub flow_targets: Vec<(i32, i32)>,
     /// Generic `(stable id, entity, position)` scratch for occupancy rebuilds.
@@ -215,6 +220,8 @@ impl Scratch {
             reserved: TileStamps::new(tiles),
             move_snapshot: Vec::new(),
             move_decisions: Vec::new(),
+            move_outcomes: StampedTable::new(),
+            attack_targets: Vec::new(),
             flow_targets: Vec::new(),
             entity_positions: Vec::new(),
 
