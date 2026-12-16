@@ -1,10 +1,15 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use notmacro_engine::prelude::{EntityHandle as Entity, Position};
+
 use super::flowfield::{FLOW_CACHE_LIMIT, INF_DIST};
+use super::movement::direct_step;
 use super::*;
+use crate::world::combat::attack_range;
 use crate::world::map::{in_bounds, tile_index, TileKind, MAP_H, MAP_W};
-use crate::world::Game;
+use crate::world::scratch::TileStamps;
+use crate::world::{BuildingKind, Game, Order, StableId, UnitKind, PLAYER_TEAM};
 
 /// Plain full-clear Dijkstra, kept as the reference behavior.
 fn reference_dist(game: &Game, target: (i32, i32)) -> Vec<u32> {
@@ -150,4 +155,207 @@ fn hierarchical_reachability_agrees_with_flow_field() {
             );
         }
     }
+}
+
+// --- Movement regressions ---------------------------------------------------
+
+/// Spawns one unit at `pos` and gives it `order`.
+fn spawn_ordered(game: &mut Game, team: u8, kind: UnitKind, pos: Position, order: Order) -> Entity {
+    game.spawn_unit_at(team, kind, pos);
+    let entity = game
+        .ecs()
+        .query::<(Entity, &Position)>()
+        .iter()
+        .find(|(_, position)| **position == pos)
+        .map(|(entity, _)| entity)
+        .expect("freshly spawned unit is queryable");
+    *game
+        .ecs_mut()
+        .get_mut::<Order>(entity)
+        .expect("units carry an order") = order;
+    entity
+}
+
+fn stable_of(game: &Game, entity: Entity) -> StableId {
+    *game
+        .ecs()
+        .get::<StableId>(entity)
+        .expect("entities carry a stable id")
+}
+
+fn position_of(game: &Game, entity: Entity) -> Position {
+    *game
+        .ecs()
+        .get::<Position>(entity)
+        .expect("entities carry a position")
+}
+
+/// Runs one movement pass, advancing the clock so step periods stay realistic.
+fn step_movement(game: &mut Game) {
+    game.sim.tick += 1;
+    game.build_occupancy();
+    game.movement_system();
+}
+
+fn set_attack(game: &mut Game, attacker: Entity, target: Entity) {
+    let target = stable_of(game, target);
+    *game
+        .ecs_mut()
+        .get_mut::<Order>(attacker)
+        .expect("units carry an order") = Order::Attack { entity: target };
+}
+
+#[test]
+fn flow_cache_refreshes_recently_used_targets() {
+    let mut game = Game::empty(6);
+    for target in [(1, 1), (2, 2), (3, 3), (4, 4)] {
+        game.ensure_flow(target);
+    }
+    // Touching the oldest entry must protect it from the next eviction.
+    game.ensure_flow((1, 1));
+    game.ensure_flow((5, 5));
+    assert!(game.path.flows.contains_key(&(1, 1)));
+    assert!(!game.path.flows.contains_key(&(2, 2)));
+    assert_eq!(game.path.order, vec![(3, 3), (4, 4), (1, 1), (5, 5)]);
+}
+
+#[test]
+fn units_keep_moving_when_targets_exceed_the_flow_cache() {
+    let mut game = Game::empty(8);
+    let mut units = Vec::new();
+    for index in 0..FLOW_CACHE_LIMIT + 3 {
+        let y = 30 + index as i32 * 10;
+        let start = Position::new(10, y);
+        let entity = spawn_ordered(
+            &mut game,
+            PLAYER_TEAM,
+            UnitKind::Infantry,
+            start,
+            Order::MoveTo { x: 200, y },
+        );
+        units.push((entity, start));
+    }
+    for _ in 0..20 {
+        step_movement(&mut game);
+    }
+    for (entity, start) in units {
+        let end = position_of(&game, entity);
+        assert!(end.x > start.x, "unit at {start:?} froze at {end:?}");
+    }
+}
+
+#[test]
+fn attack_chaser_closes_from_outside_range() {
+    let mut game = Game::empty(3);
+    let shooter = spawn_ordered(
+        &mut game,
+        PLAYER_TEAM,
+        UnitKind::Infantry,
+        Position::new(10, 10),
+        Order::Idle,
+    );
+    let target = spawn_ordered(
+        &mut game,
+        1,
+        UnitKind::Infantry,
+        Position::new(22, 10),
+        Order::Idle,
+    );
+    set_attack(&mut game, shooter, target);
+
+    let range = attack_range(UnitKind::Infantry) as i64;
+    let start = position_of(&game, shooter).distance_squared(position_of(&game, target));
+    assert!(
+        start > range * range,
+        "the test must start outside firing range"
+    );
+    for _ in 0..20 {
+        step_movement(&mut game);
+    }
+    let end = position_of(&game, shooter).distance_squared(position_of(&game, target));
+    assert!(end < start, "the chaser did not close the distance");
+    assert!(
+        end <= range * range,
+        "the chaser stopped outside firing range: {end}"
+    );
+}
+
+#[test]
+fn attack_chaser_follows_a_building_target() {
+    let mut game = Game::empty(4);
+    let shooter = spawn_ordered(
+        &mut game,
+        PLAYER_TEAM,
+        UnitKind::Infantry,
+        Position::new(10, 10),
+        Order::Idle,
+    );
+    let building = game.spawn_building(BuildingKind::Hq, 1, 20, 10);
+    set_attack(&mut game, shooter, building);
+
+    let range = attack_range(UnitKind::Infantry) as i64;
+    let start = position_of(&game, shooter).distance_squared(position_of(&game, building));
+    assert!(start > range * range);
+    for _ in 0..20 {
+        step_movement(&mut game);
+    }
+    let end = position_of(&game, shooter).distance_squared(position_of(&game, building));
+    assert!(end < start, "the chaser ignored the building target");
+    assert!(
+        end <= range * range,
+        "the chaser stopped outside range: {end}"
+    );
+}
+
+#[test]
+fn direct_step_never_moves_away_from_the_target() {
+    let mut game = Game::empty(5);
+    spawn_ordered(
+        &mut game,
+        PLAYER_TEAM,
+        UnitKind::Infantry,
+        Position::new(11, 9),
+        Order::Idle,
+    );
+    let blocker = game
+        .ecs()
+        .query::<(Entity, &Position)>()
+        .iter()
+        .find(|(_, position)| **position == Position::new(11, 9))
+        .map(|(entity, _)| entity)
+        .expect("the blocker is queryable");
+    let len = (MAP_W * MAP_H) as usize;
+    let mut reserved = TileStamps::new(len);
+
+    // Every strictly closer neighbour of (10, 10) toward (20, 10) is blocked:
+    // a monotone step must hold instead of drifting sideways or backwards.
+    let mut occupancy = vec![None; len];
+    for (x, y) in [(11, 9), (11, 10), (11, 11)] {
+        occupancy[tile_index(x, y)] = Some(blocker);
+    }
+    reserved.begin();
+    let pos = Position::new(10, 10);
+    let next = direct_step(pos, (20, 10), &occupancy, &mut reserved);
+    assert_eq!(next, pos, "a blocked step must not move away");
+
+    // With the way open it takes the unique closest neighbour.
+    reserved.begin();
+    let open = vec![None; len];
+    let next = direct_step(pos, (20, 10), &open, &mut reserved);
+    assert_eq!(next, Position::new(11, 10));
+
+    // A reserved (but unoccupied) closest tile is skipped in favour of the
+    // next-best one; ties break on the sorted (distance, x, y) key.
+    reserved.begin();
+    reserved.insert(tile_index(11, 10));
+    let next = direct_step(pos, (20, 10), &open, &mut reserved);
+    assert_eq!(next, Position::new(11, 9));
+
+    // When even that is reserved and the remaining closer tiles are equal,
+    // the deterministic tie-break still picks the same tile every time.
+    reserved.begin();
+    reserved.insert(tile_index(11, 10));
+    reserved.insert(tile_index(11, 9));
+    let next = direct_step(pos, (20, 10), &open, &mut reserved);
+    assert_eq!(next, Position::new(11, 11));
 }

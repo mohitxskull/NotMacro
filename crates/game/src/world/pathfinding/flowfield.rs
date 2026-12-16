@@ -81,7 +81,13 @@ impl Game {
     }
 }
 
-/// Ensures a flow field toward `target` is cached, recycling the oldest entry.
+/// Ensures a flow field toward `target` is cached, recycling the least
+/// recently used entry.
+///
+/// `flow_order` is kept least-recently-used first: a cache hit refreshes the
+/// target's recency, which reduces evictions while the working set fits the
+/// cache. When more destinations are active than slots exist, `flow_step`'s
+/// greedy fallback keeps units moving instead of relying on the cache.
 ///
 /// Free form so both [`Game`] and the AI's disjoint-field view can call it
 /// without borrowing a whole `Game`.
@@ -92,6 +98,9 @@ pub(crate) fn ensure_flow_in(
     target: (i32, i32),
 ) {
     if flows.contains_key(&target) {
+        // Cache hit: move the target to the back (most recently used).
+        flow_order.retain(|&entry| entry != target);
+        flow_order.push(target);
         return;
     }
     // When the cache is full, recycle the oldest field's buffers as the

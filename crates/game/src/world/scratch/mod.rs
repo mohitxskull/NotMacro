@@ -109,8 +109,9 @@ pub(crate) struct Scratch {
     // --- Movement ----------------------------------------------------------
     /// Per-tile occupant (`None` when free) for O(1) collision checks.
     pub occupancy: Vec<Option<Entity>>,
-    /// Unit positions by stable id, for attack-target chasing.
-    pub unit_positions: StampedTable<Position>,
+    /// Positions of every attackable entity (units and buildings) by stable
+    /// id, for attack-target chasing.
+    pub attack_targets: StampedTable<Position>,
     /// Tiles claimed by units already moved this tick.
     pub reserved: TileStamps,
     /// Snapshot of movement-relevant unit state.
@@ -211,7 +212,7 @@ impl Scratch {
             spatial_team_blocks: vec![0; SPATIAL_BLOCKS * TEAM_COUNT],
 
             occupancy: vec![None; tiles],
-            unit_positions: StampedTable::new(),
+            attack_targets: StampedTable::new(),
             reserved: TileStamps::new(tiles),
             move_snapshot: Vec::new(),
             move_decisions: Vec::new(),

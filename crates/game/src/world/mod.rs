@@ -105,7 +105,8 @@ struct PathState {
     /// `BTreeMap` (not `HashMap`): a canonical, process-independent iteration
     /// order even if a future system starts iterating the cache.
     flows: BTreeMap<(i32, i32), FlowField>,
-    /// Insertion order of `flows`, used to evict the oldest field.
+    /// LRU recency order of `flows` (least recently used first), used to pick
+    /// the field to evict.
     order: Vec<(i32, i32)>,
     /// Multi-level component graph for long-range reachability/pathing.
     graph: ComponentGraph,
