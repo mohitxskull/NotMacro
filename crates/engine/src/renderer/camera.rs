@@ -38,11 +38,23 @@ impl Camera2D {
     /// Largest zoom the camera accepts, in pixels per world unit.
     pub const MAX_ZOOM: f32 = 4.0;
 
+    /// Clamps `zoom` into the supported range, mapping `NaN` to `1.0`.
+    ///
+    /// `f32::clamp` returns `NaN` unchanged, and a `NaN` zoom would poison
+    /// every projection and stick forever (a later clamp never recovers it).
+    fn sanitize_zoom(zoom: f32) -> f32 {
+        if zoom.is_nan() {
+            1.0
+        } else {
+            zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM)
+        }
+    }
+
     /// Create a camera centred at `position`.
     pub fn new(position: Vec2, zoom: f32) -> Self {
         Self {
             position,
-            zoom: zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM),
+            zoom: Self::sanitize_zoom(zoom),
             ..Self::default()
         }
     }
@@ -64,7 +76,7 @@ impl Camera2D {
 
     /// Sets the zoom, clamped to [`Camera2D::MIN_ZOOM`]..=[`Camera2D::MAX_ZOOM`].
     pub fn set_zoom(&mut self, zoom: f32) {
-        self.zoom = zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        self.zoom = Self::sanitize_zoom(zoom);
     }
 
     /// View rotation in radians.
@@ -210,7 +222,7 @@ impl Camera2D {
             screen_size.y,
         );
         let old_zoom = self.effective_zoom();
-        self.zoom = (self.zoom * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        self.zoom = Self::sanitize_zoom(self.zoom * factor);
         let new_zoom = self.effective_zoom();
         if new_zoom == old_zoom {
             return;
@@ -298,6 +310,20 @@ mod tests {
 
         camera.zoom_at(1.0e-6, cursor, screen);
         assert_eq!(camera.zoom, Camera2D::MIN_ZOOM);
+    }
+
+    #[test]
+    fn nan_zoom_is_sanitized() {
+        let mut camera = Camera2D::new(Vec2::ZERO, f32::NAN);
+        assert_eq!(camera.zoom(), 1.0, "construction must not store NaN");
+
+        camera.set_zoom(f32::NAN);
+        assert_eq!(camera.zoom(), 1.0, "set_zoom must not store NaN");
+
+        camera.set_zoom(1.5);
+        camera.zoom_at(1.0, Vec2::ZERO, Vec2::new(800.0, 600.0));
+        assert_eq!(camera.zoom(), 1.5, "a valid zoom survives a no-op zoom_at");
+        assert!(camera.zoom().is_finite());
     }
 
     #[test]

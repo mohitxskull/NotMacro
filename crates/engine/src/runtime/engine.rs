@@ -173,8 +173,8 @@ impl Engine {
     ///
     /// Also clears the uncapped mode, so the new rate takes effect.
     pub fn set_frame_rate(&mut self, frames_per_second: f64) {
-        if frames_per_second.is_finite() && frames_per_second > 0.0 {
-            self.frame_interval = std::time::Duration::from_secs_f64(1.0 / frames_per_second);
+        if let Some(interval) = super::config::frame_interval_for(frames_per_second) {
+            self.frame_interval = interval;
             self.uncapped = false;
         }
     }

@@ -83,8 +83,7 @@ impl EngineConfig {
 
     /// Target frame interval, or `None` when uncapped.
     pub(super) fn frame_interval(&self) -> Option<Duration> {
-        self.frame_rate
-            .map(|rate| Duration::from_secs_f64(1.0 / rate))
+        self.frame_rate.and_then(frame_interval_for)
     }
 
     /// Clamps every field into a usable range.
@@ -106,9 +105,37 @@ impl EngineConfig {
     }
 }
 
+/// A frame interval for `rate`, or `None` when the rate is unusable.
+///
+/// `Duration::from_secs_f64` panics when `1 / rate` is not representable (an
+/// extremely small positive rate) and yields zero for an enormous one (a busy
+/// spin), so both ends are rejected instead of guessed at.
+pub(super) fn frame_interval_for(rate: f64) -> Option<Duration> {
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let interval = Duration::try_from_secs_f64(1.0 / rate).ok()?;
+    (!interval.is_zero()).then_some(interval)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::EngineConfig;
+    use super::*;
+
+    #[test]
+    fn frame_rates_that_cannot_be_represented_are_rejected() {
+        assert_eq!(
+            frame_interval_for(60.0),
+            Some(Duration::from_secs_f64(1.0 / 60.0))
+        );
+        // `Duration::from_secs_f64` would panic on this one.
+        assert_eq!(frame_interval_for(1e-300), None);
+        // A huge rate rounds the interval to zero: a busy spin, not a cap.
+        assert_eq!(frame_interval_for(f64::MAX), None);
+        assert_eq!(frame_interval_for(0.0), None);
+        assert_eq!(frame_interval_for(-1.0), None);
+        assert_eq!(frame_interval_for(f64::NAN), None);
+    }
 
     #[test]
     fn defaults_match_the_historical_runtime() {
