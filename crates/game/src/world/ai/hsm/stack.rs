@@ -22,7 +22,11 @@ impl AiManager {
             };
             match top {
                 AiStep::Leaf { state, timer } => {
-                    if timer > 0 {
+                    // `timer` is the number of decision cycles the leaf still
+                    // persists, including the cycle that finishes it: a fresh
+                    // `Wait` (timer == AI_WAIT_CYCLES) runs exactly that many
+                    // updates, not one more.
+                    if timer > 1 {
                         self.set_leaf_timer(timer - 1);
                         break;
                     }

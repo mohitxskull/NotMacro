@@ -2,8 +2,12 @@
 
 use super::metrics::AiMetrics;
 
-/// Army size at which the AI considers itself strong enough to attack.
-const AI_ATTACK_ARMY: i32 = 80;
+/// Percentage of the per-team army reference at which the AI attacks.
+///
+/// The reference is derived from the live armies (see
+/// [`AiMetrics::army_reference`]), so this threshold follows the shipped slice
+/// instead of being a fixed count tuned for an old one.
+const AI_ATTACK_PERCENT: i32 = 75;
 /// Decision cycles a `Wait` leaf persists before it finishes.
 const AI_WAIT_CYCLES: u32 = 4;
 
@@ -59,30 +63,42 @@ impl AiPlan {
     /// Priority score for this plan given the current situation.
     ///
     /// Higher wins. Pure integer math, so it is fully deterministic.
+    ///
+    /// The bands are ordered so a plan is strictly better than the one it
+    /// should preempt: `Retreat` (1,000) > `Defend` (900) > `Attack` (at most
+    /// 800) > `Expand` (at most 500). `Defend` therefore always beats `Attack`
+    /// while the home base is threatened, instead of tying it and letting the
+    /// RNG tie-break flip the plan every cycle.
     pub(super) fn score(self, metrics: &AiMetrics) -> i32 {
+        let reference = metrics.army_reference();
+        let attack_at = reference * AI_ATTACK_PERCENT / 100;
         match self {
             AiPlan::Retreat => {
                 if metrics.enemy_near_home && metrics.army * 3 < metrics.enemy_army {
-                    900
+                    1000
                 } else {
                     0
                 }
             }
             AiPlan::Defend => {
                 if metrics.enemy_near_home {
-                    700
+                    900
                 } else {
                     0
                 }
             }
             AiPlan::Attack => {
-                if metrics.army >= AI_ATTACK_ARMY {
-                    500 + metrics.army.min(200)
+                if metrics.army > 0 && metrics.army >= attack_at {
+                    500 + (300 * metrics.army / reference).min(300)
                 } else {
                     0
                 }
             }
-            AiPlan::Expand => 100 + (AI_ATTACK_ARMY - metrics.army).clamp(0, 400),
+            AiPlan::Expand => {
+                let attack_at = attack_at.max(1);
+                let deficit = (attack_at - metrics.army).clamp(0, attack_at);
+                100 + 400 * deficit / attack_at
+            }
         }
     }
 }

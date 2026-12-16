@@ -124,6 +124,11 @@ impl AiManager {
     ///
     /// This builds a disjoint-field `AiWorld` view; inside the game's own
     /// tick the manager is borrowed separately from the rest of the state.
+    ///
+    /// It bypasses the two gates of the scheduled path: it runs even when the
+    /// decision cadence is not due and even after the match has ended. Callers
+    /// that want in-game pacing should let [`Game::tick`] drive the AI; this
+    /// entry point is for tests and tools that step the HSM explicitly.
     pub fn update(&mut self, game: &mut Game) -> AiState {
         let mut world = game.ai_world();
         self.update_world(&mut world)
@@ -187,6 +192,11 @@ impl Game {
     /// This is the ergonomic wrapper over `Game::ai_world`: the manager and
     /// the world state it touches are borrowed separately, instead of
     /// [`AiManager::update`] re-borrowing the whole game.
+    ///
+    /// Like [`AiManager::update`] it runs unconditionally: it ignores the
+    /// decision cadence and the match outcome. The game's own tick calls the
+    /// AI only when it is due and the match is ongoing; use this directly only
+    /// when you mean to force a cycle (tests, replay tools).
     pub fn run_ai(&mut self) -> AiState {
         let Self {
             ai,

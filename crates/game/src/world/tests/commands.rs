@@ -1,6 +1,69 @@
 use super::super::*;
 
 use crate::world::commands::BUILD_BARRACKS;
+use crate::world::systems::BARRACKS_COST;
+use notmacro_engine::prelude::Position;
+
+#[test]
+fn build_command_spends_and_spawns_on_a_free_tile() {
+    let mut game = Game::new(5);
+    let minerals = game.resources(PLAYER_TEAM).minerals();
+    let buildings = game.building_count(PLAYER_TEAM);
+
+    game.push_command(PlayerCommand::Build {
+        x: 10,
+        y: 10,
+        kind: BUILD_BARRACKS,
+    });
+    game.tick();
+
+    assert_eq!(
+        game.building_count(PLAYER_TEAM),
+        buildings + 1,
+        "a free tile must accept the building"
+    );
+    assert_eq!(
+        game.resources(PLAYER_TEAM).minerals(),
+        minerals - BARRACKS_COST,
+        "a successful build pays its cost once"
+    );
+}
+
+#[test]
+fn build_command_on_an_occupied_tile_spawns_nothing_and_spends_nothing() {
+    let mut game = Game::new(5);
+    let (_, hq) = game
+        .first_building(PLAYER_TEAM, BuildingKind::Hq)
+        .expect("starting HQ");
+    let unit = game
+        .ecs()
+        .query::<(&Position, &UnitKind)>()
+        .iter()
+        .map(|(pos, _)| *pos)
+        .next()
+        .expect("a starting unit");
+
+    for (x, y) in [(hq.x, hq.y), (unit.x, unit.y)] {
+        let minerals = game.resources(PLAYER_TEAM).minerals();
+        let buildings = game.building_count(PLAYER_TEAM);
+        game.push_command(PlayerCommand::Build {
+            x,
+            y,
+            kind: BUILD_BARRACKS,
+        });
+        game.tick();
+        assert_eq!(
+            game.building_count(PLAYER_TEAM),
+            buildings,
+            "no building may spawn on occupied ({x}, {y})"
+        );
+        assert_eq!(
+            game.resources(PLAYER_TEAM).minerals(),
+            minerals,
+            "a rejected build on ({x}, {y}) must not spend"
+        );
+    }
+}
 
 #[test]
 fn out_of_map_build_commands_spawn_nothing_and_spend_nothing() {

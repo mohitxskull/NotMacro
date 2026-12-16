@@ -8,7 +8,7 @@ use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Health, Position};
 
 use super::map::MAP_H;
 use super::units::PLAYER_TEAM;
-use super::{Game, StableId, Team};
+use super::{Game, StableId, Team, UnitKind};
 
 /// Hit points of an HQ.
 pub const HQ_HEALTH: i32 = 600;
@@ -105,10 +105,30 @@ impl Game {
     /// Total number of living buildings owned by `team`.
     pub fn building_count(&self, team: u8) -> usize {
         self.ecs
-            .query::<(&Building, &Team)>()
+            .query::<(&Building, &Team, &Health)>()
             .iter()
-            .filter(|(building, owner)| building.team() == team && owner.0 == team)
+            .filter(|(building, owner, health)| {
+                building.team() == team && owner.0 == team && !health.is_dead()
+            })
             .count()
+    }
+
+    /// Whether a unit or building already occupies tile `(x, y)`.
+    ///
+    /// Used to reject a build command before it spends minerals: two
+    /// structures on one tile would double income or production from a single
+    /// map cell.
+    pub(super) fn tile_occupied(&self, x: i32, y: i32) -> bool {
+        let at = |pos: &Position| pos.x == x && pos.y == y;
+        self.ecs
+            .query::<(&Position, &UnitKind)>()
+            .iter()
+            .any(|(pos, _)| at(pos))
+            || self
+                .ecs
+                .query::<(&Position, &Building)>()
+                .iter()
+                .any(|(pos, _)| at(pos))
     }
 
     /// Number of living buildings of one kind owned by `team`.
@@ -128,10 +148,12 @@ impl Game {
 
 /// Number of living buildings of one kind owned by `team`.
 pub(crate) fn count_buildings_of_kind(ecs: &Ecs, team: u8, kind: BuildingKind) -> usize {
-    ecs.query::<(&Building, &Team)>()
+    ecs.query::<(&Building, &Team, &Health)>()
         .iter()
-        .filter(|(building, owner)| building.team() == team && owner.0 == team)
-        .filter(|(building, _)| building.kind() == kind)
+        .filter(|(building, owner, health)| {
+            building.team() == team && owner.0 == team && !health.is_dead()
+        })
+        .filter(|(building, _, _)| building.kind() == kind)
         .count()
 }
 

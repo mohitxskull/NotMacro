@@ -14,7 +14,7 @@ use super::super::{
     UnitKind, AI_TEAM, TEAM_COUNT,
 };
 use super::entities::{decode_entities, rebuild_entities};
-use super::{FORMAT_MAGIC, FORMAT_VERSION};
+use super::{validate, FORMAT_MAGIC, FORMAT_VERSION};
 
 // --- Section keys -----------------------------------------------------------
 
@@ -290,16 +290,16 @@ fn decode_queues(
         if count > reader.remaining() / 5 {
             return Err(PersistenceError::Truncated);
         }
+        validate::queue_len(count)?;
         for _ in 0..count {
             let kind = match reader.u8()? {
                 0 => UnitKind::Infantry,
                 1 => UnitKind::Tank,
                 tag => return Err(PersistenceError::InvalidTag { tag }),
             };
-            queue.push_back(ProductionOrder {
-                kind,
-                remaining: reader.u32()?,
-            });
+            let remaining = reader.u32()?;
+            validate::production_order(kind, remaining)?;
+            queue.push_back(ProductionOrder { kind, remaining });
         }
     }
     reader.finish()?;

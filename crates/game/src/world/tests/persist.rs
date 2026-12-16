@@ -1,7 +1,9 @@
 use super::super::*;
 use super::{random_command, xorshift64};
 use notmacro_engine::prelude::{Health, Position, Velocity};
-use notmacro_engine::prelude::{SaveFile, Snapshot};
+use notmacro_engine::prelude::{PersistenceError, SaveFile, Snapshot};
+
+use crate::world::production::{build_ticks, MAX_QUEUE};
 
 #[test]
 fn save_and_load_reproduce_checksum() {
@@ -282,6 +284,57 @@ fn snapshot_and_save_round_trips_preserve_checksum_for_random_sessions() {
             "save -> load invariant, case {case}"
         );
     }
+}
+
+#[test]
+fn queues_the_simulation_cannot_have_produced_are_rejected_on_restore() {
+    // More orders than the per-team cap: the tail could never drain.
+    let mut game = Game::new(7);
+    for _ in 0..=MAX_QUEUE {
+        game.economy.queues[0].push_back(ProductionOrder {
+            kind: UnitKind::Infantry,
+            remaining: 1,
+        });
+    }
+    let mut bytes = Vec::new();
+    game.snapshot(&mut bytes);
+    assert!(
+        matches!(
+            Game::empty(7).restore(&bytes),
+            Err(PersistenceError::InvalidState { .. })
+        ),
+        "an oversized queue must be rejected"
+    );
+
+    // An order that outlives its build time would stall forever.
+    let mut game = Game::new(7);
+    game.economy.queues[0].push_back(ProductionOrder {
+        kind: UnitKind::Tank,
+        remaining: build_ticks(UnitKind::Tank) + 1,
+    });
+    let mut bytes = Vec::new();
+    game.snapshot(&mut bytes);
+    assert!(
+        matches!(
+            Game::empty(7).restore(&bytes),
+            Err(PersistenceError::InvalidState { .. })
+        ),
+        "an over-long order must be rejected"
+    );
+
+    // The boundary values (full queue, full build time) still restore.
+    let mut game = Game::new(7);
+    for kind in [UnitKind::Infantry, UnitKind::Tank] {
+        game.economy.queues[0].push_back(ProductionOrder {
+            kind,
+            remaining: build_ticks(kind),
+        });
+    }
+    let mut bytes = Vec::new();
+    game.snapshot(&mut bytes);
+    Game::empty(7)
+        .restore(&bytes)
+        .expect("boundary queue restores");
 }
 
 #[test]

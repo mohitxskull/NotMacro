@@ -12,9 +12,9 @@ use super::{
 };
 
 /// Mineral cost of placing an HQ through [`PlayerCommand::Build`].
-const HQ_COST: i32 = 200;
+pub(super) const HQ_COST: i32 = 200;
 /// Mineral cost of placing a barracks through [`PlayerCommand::Build`].
-const BARRACKS_COST: i32 = 100;
+pub(super) const BARRACKS_COST: i32 = 100;
 
 impl Game {
     /// Runs one fixed tick: queued commands first, then the explicit
@@ -92,6 +92,12 @@ impl Game {
                 if !in_bounds(x, y) {
                     return;
                 }
+                // One structure per tile: a second building on the same tile
+                // would double that tile's income (or production). Reject an
+                // occupied tile before spending.
+                if self.tile_occupied(x, y) {
+                    return;
+                }
                 if let Some(pool) = self.economy.resources.get_mut(PLAYER_TEAM as usize) {
                     pool.spend(cost);
                 }
@@ -100,6 +106,19 @@ impl Game {
         }
     }
 
+    /// Decides the match outcome from the surviving headquarters.
+    ///
+    /// Policy, checked in this order:
+    ///
+    /// * if the player's HQ is gone, the result is [`GameOutcome::PlayerLost`],
+    ///   even when the AI's HQ died in the same tick (mutual destruction is a
+    ///   loss: the player should not be rewarded for losing their own base,
+    ///   and a draw is not representable);
+    /// * otherwise, if the AI's HQ is gone, the result is
+    ///   [`GameOutcome::PlayerWon`];
+    /// * otherwise the match stays [`GameOutcome::Ongoing`].
+    ///
+    /// Once decided the outcome is final: later HQ losses cannot flip it.
     pub(super) fn outcome_system(&mut self) {
         if self.outcome != GameOutcome::Ongoing {
             return;
@@ -109,5 +128,65 @@ impl Game {
         } else if self.building_count_kind(AI_TEAM, BuildingKind::Hq) == 0 {
             self.outcome = GameOutcome::PlayerWon;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use notmacro_engine::prelude::{EntityHandle as Entity, Health};
+
+    use super::super::Building;
+    use super::*;
+
+    /// Destroys every HQ of `team` the way combat does: zero its health and
+    /// let the next tick's cleanup remove it.
+    fn destroy_hqs(game: &mut Game, team: u8) {
+        let targets: Vec<Entity> = game
+            .ecs()
+            .query::<(Entity, &Building)>()
+            .iter()
+            .filter(|(_, building)| building.team() == team && building.kind() == BuildingKind::Hq)
+            .map(|(entity, _)| entity)
+            .collect();
+        assert!(!targets.is_empty(), "team {team} has an HQ");
+        for entity in targets {
+            let max = game.ecs().get::<Health>(entity).expect("HQ health").max;
+            *game.ecs_mut().get_mut::<Health>(entity).expect("HQ health") =
+                Health { current: 0, max };
+        }
+    }
+
+    #[test]
+    fn simultaneous_hq_loss_is_a_player_loss() {
+        let mut game = Game::new(11);
+        destroy_hqs(&mut game, PLAYER_TEAM);
+        destroy_hqs(&mut game, AI_TEAM);
+        game.tick();
+        assert_eq!(
+            game.outcome(),
+            GameOutcome::PlayerLost,
+            "the documented policy gives the player's loss precedence"
+        );
+    }
+
+    #[test]
+    fn outcome_cannot_change_once_decided() {
+        // Decided as a win, then the player's HQ dies too: still a win.
+        let mut game = Game::new(11);
+        destroy_hqs(&mut game, AI_TEAM);
+        game.tick();
+        assert_eq!(game.outcome(), GameOutcome::PlayerWon);
+        destroy_hqs(&mut game, PLAYER_TEAM);
+        game.tick();
+        assert_eq!(game.outcome(), GameOutcome::PlayerWon);
+
+        // Decided as a loss, then the AI's HQ dies too: still a loss.
+        let mut game = Game::new(11);
+        destroy_hqs(&mut game, PLAYER_TEAM);
+        game.tick();
+        assert_eq!(game.outcome(), GameOutcome::PlayerLost);
+        destroy_hqs(&mut game, AI_TEAM);
+        game.tick();
+        assert_eq!(game.outcome(), GameOutcome::PlayerLost);
     }
 }

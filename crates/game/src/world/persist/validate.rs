@@ -19,7 +19,8 @@ use notmacro_engine::prelude::{PersistenceError, Position};
 
 use super::entities::SavedEntity;
 use crate::world::map::{in_bounds, MAP_H, MAP_W};
-use crate::world::{Order, Projectile};
+use crate::world::production::{build_ticks, MAX_QUEUE};
+use crate::world::{Order, Projectile, UnitKind};
 
 /// Fixed-point units per tile (`Projectile::fx` is in 1/16 tile units).
 const FX_PER_TILE: i32 = 16;
@@ -132,6 +133,33 @@ pub(super) fn references(
         }
     }
     Ok(())
+}
+
+/// Rejects a restored production queue longer than the per-team cap.
+///
+/// The queue only grows one order per successful [`queue_unit`] call and that
+/// path refuses at [`MAX_QUEUE`], so a longer restored queue could never have
+/// been produced and would stall (its tail can never drain).
+///
+/// [`queue_unit`]: crate::world::Game::queue_unit
+pub(super) fn queue_len(count: usize) -> Result<(), PersistenceError> {
+    if count > MAX_QUEUE {
+        Err(invalid("production queue exceeds its cap"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Rejects a restored order whose remaining time exceeds its full build time.
+///
+/// Orders count down from [`build_ticks`] and are popped when they reach zero,
+/// so a larger remainder could never have been saved and would stall the queue.
+pub(super) fn production_order(kind: UnitKind, remaining: u32) -> Result<(), PersistenceError> {
+    if remaining > build_ticks(kind) {
+        Err(invalid("production order outlives its build time"))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

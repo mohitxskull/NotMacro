@@ -75,12 +75,22 @@ impl Game {
             return;
         }
         for team in 0..TEAM_COUNT {
-            let hqs = self.building_count_kind(team as u8, BuildingKind::Hq) as i32;
+            let hqs = self.building_count_kind(team as u8, BuildingKind::Hq);
             if let Some(pool) = self.economy.resources.get_mut(team) {
-                pool.add(hqs * INCOME_PER_HQ);
+                pool.add(hq_income(hqs));
             }
         }
     }
+}
+
+/// Minerals one income period pays for `hqs` headquarters.
+///
+/// The count comes from the ECS as a `usize`. Converting and multiplying with
+/// saturating arithmetic means an extreme (or corrupt) world can only cap the
+/// payout at `i32::MAX`; it can never wrap into a negative income.
+fn hq_income(hqs: usize) -> i32 {
+    let hqs = i32::try_from(hqs).unwrap_or(i32::MAX);
+    hqs.saturating_mul(INCOME_PER_HQ)
 }
 
 #[cfg(test)]
@@ -99,5 +109,16 @@ mod tests {
         let mut small = Resources::new(10);
         small.add(5);
         assert_eq!(small.minerals(), 15);
+    }
+
+    #[test]
+    fn hq_income_saturates_instead_of_wrapping() {
+        assert_eq!(hq_income(0), 0);
+        assert_eq!(hq_income(3), 3 * INCOME_PER_HQ);
+        assert_eq!(hq_income(usize::MAX), i32::MAX);
+        assert_eq!(
+            hq_income((i32::MAX as usize / INCOME_PER_HQ as usize) + 1),
+            i32::MAX
+        );
     }
 }

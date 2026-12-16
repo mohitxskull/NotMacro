@@ -98,20 +98,28 @@ impl Game {
             if !finished {
                 continue;
             }
+            let origin = match self.first_building(team as u8, BuildingKind::Barracks) {
+                Some((_, origin)) => origin,
+                // The barracks vanished this tick: leave the order queued.
+                None => continue,
+            };
+            let spawn = match self.free_spawn_near(origin) {
+                Some(spawn) => spawn,
+                // Every tile is taken: keep the finished (already paid) order
+                // queued instead of stacking a unit on an occupied tile.
+                None => continue,
+            };
             let order = match self.economy.queues[team].pop_front() {
                 Some(order) => order,
                 None => continue,
             };
-            if let Some((_, origin)) = self.first_building(team as u8, BuildingKind::Barracks) {
-                let spawn = self.free_spawn_near(origin);
-                self.spawn_unit_at(team as u8, order.kind, spawn);
-                self.build_events.push(BuildEvent::UnitProduced {
-                    team: team as u8,
-                    x: spawn.x as f32,
-                    y: spawn.y as f32,
-                    kind: kind_code(order.kind),
-                });
-            }
+            self.spawn_unit_at(team as u8, order.kind, spawn);
+            self.build_events.push(BuildEvent::UnitProduced {
+                team: team as u8,
+                x: spawn.x as f32,
+                y: spawn.y as f32,
+                kind: kind_code(order.kind),
+            });
         }
     }
 
@@ -119,8 +127,11 @@ impl Game {
     ///
     /// Occupancy is a dense per-tile flag grid (only the touched tiles are
     /// cleared between calls), so each ring candidate is an O(1) lookup
-    /// instead of a linear scan of every unit position.
-    fn free_spawn_near(&mut self, origin: Position) -> Position {
+    /// instead of a linear scan of every unit position. The search covers the
+    /// whole map; `None` means every tile is occupied, so the caller must not
+    /// spawn (the old radius-8 fallback returned the barracks tile itself and
+    /// stacked a unit there).
+    fn free_spawn_near(&mut self, origin: Position) -> Option<Position> {
         let Self { ecs, scratch, .. } = self;
         for &index in &scratch.spawn_touched {
             scratch.spawn_occupied[index] = false;
@@ -137,7 +148,8 @@ impl Game {
             }
         }
 
-        for radius in 1..=8i32 {
+        // Radius 0 is the origin itself, always occupied by the barracks.
+        for radius in 1..=MAP_W.max(MAP_H) {
             for dy in -radius..=radius {
                 for dx in -radius..=radius {
                     if dx.abs().max(dy.abs()) != radius {
@@ -149,12 +161,12 @@ impl Game {
                         continue;
                     }
                     if !scratch.spawn_occupied[tile_index(x, y)] {
-                        return Position::new(x, y);
+                        return Some(Position::new(x, y));
                     }
                 }
             }
         }
-        Position::new(origin.x.clamp(0, MAP_W - 1), origin.y.clamp(0, MAP_H - 1))
+        None
     }
 }
 

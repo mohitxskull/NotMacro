@@ -1,54 +1,104 @@
 use super::hsm::{AiManager, AiStep, AI_DECISION_PERIOD};
-use super::metrics::{select_plan, AiMetrics};
+use super::metrics::{select_plan, sort_units_by_stable, AiMetrics};
 use super::plan::{AiPlan, AiState, AiSub};
 use super::AI_TEAM;
-use crate::world::Game;
-use notmacro_engine::prelude::{Cadence, StateHash};
+use crate::world::{Game, StableId};
+use notmacro_engine::prelude::{Cadence, Ecs, StateHash};
 
 #[test]
 fn plan_scores_prioritise_defence_and_expansion() {
-    let quiet = AiMetrics {
-        army: 20,
-        enemy_army: 150,
+    // Realistic 3,000-unit slice: 1,500 units per team.
+    let quiet_weak = AiMetrics {
+        army: 300,
+        enemy_army: 1_500,
         enemy_near_home: false,
     };
-    assert_eq!(AiPlan::Expand.score(&quiet), 160);
-    assert!(AiPlan::Expand.score(&quiet) > AiPlan::Attack.score(&quiet));
+    assert!(AiPlan::Expand.score(&quiet_weak) > AiPlan::Attack.score(&quiet_weak));
+
+    let quiet_strong = AiMetrics {
+        army: 1_500,
+        enemy_army: 1_500,
+        enemy_near_home: false,
+    };
+    assert!(AiPlan::Attack.score(&quiet_strong) > AiPlan::Expand.score(&quiet_strong));
 
     let threatened = AiMetrics {
-        army: 150,
-        enemy_army: 150,
+        army: 1_500,
+        enemy_army: 1_500,
         enemy_near_home: true,
     };
+    assert!(AiPlan::Defend.score(&threatened) > AiPlan::Attack.score(&threatened));
     assert!(AiPlan::Defend.score(&threatened) > AiPlan::Expand.score(&threatened));
 
     let losing = AiMetrics {
-        army: 10,
-        enemy_army: 150,
+        army: 300,
+        enemy_army: 1_500,
         enemy_near_home: true,
     };
     assert!(AiPlan::Retreat.score(&losing) > AiPlan::Defend.score(&losing));
 }
 
 #[test]
-fn plan_tie_break_is_deterministic() {
+fn plan_scores_follow_the_army_scale() {
+    // The same army-to-slice ratios must decide the same way at the old
+    // 300-unit ladder and at the shipped 3,000-unit one: no absolute count.
+    for scale in [150, 1_500] {
+        let strong = AiMetrics {
+            army: scale * 3 / 4,
+            enemy_army: scale,
+            enemy_near_home: false,
+        };
+        assert!(
+            AiPlan::Attack.score(&strong) > AiPlan::Expand.score(&strong),
+            "strong at scale {scale}"
+        );
+
+        let weak = AiMetrics {
+            army: scale / 5,
+            enemy_army: scale,
+            enemy_near_home: false,
+        };
+        assert!(
+            AiPlan::Expand.score(&weak) > AiPlan::Attack.score(&weak),
+            "weak at scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn plan_selection_is_deterministic() {
     let game = Game::new(1234);
-    // Army 200 makes Attack (500 + 200) tie with Defend (700).
+    // Under threat Defend strictly outranks Attack, so no RNG tie-break is
+    // involved and the choice is stable by construction.
     let metrics = AiMetrics {
-        army: 200,
-        enemy_army: 0,
+        army: 1_500,
+        enemy_army: 1_500,
         enemy_near_home: true,
     };
-    assert_eq!(
-        AiPlan::Defend.score(&metrics),
-        AiPlan::Attack.score(&metrics)
-    );
+    assert!(AiPlan::Defend.score(&metrics) > AiPlan::Attack.score(&metrics));
     let first = select_plan(game.sim(), &metrics);
+    assert_eq!(first, AiPlan::Defend);
     for _ in 0..8 {
         assert_eq!(select_plan(game.sim(), &metrics), first);
     }
-    // A fresh game with the same seed breaks the tie the same way.
+    // A fresh game with the same seed decides the same way.
     assert_eq!(select_plan(Game::new(1234).sim(), &metrics), first);
+}
+
+#[test]
+fn mass_order_sorts_by_stable_id_not_handle() {
+    let mut ecs = Ecs::new();
+    // Runtime handles increase with spawn order, stable ids do not.
+    let first = ecs.spawn((StableId::new(9),));
+    let second = ecs.spawn((StableId::new(1),));
+    let third = ecs.spawn((StableId::new(5),));
+    let mut units = vec![first, second, third];
+    sort_units_by_stable(&ecs, &mut units);
+    let ids: Vec<u64> = units
+        .iter()
+        .map(|entity| ecs.get::<StableId>(*entity).expect("stable id").get())
+        .collect();
+    assert_eq!(ids, vec![1, 5, 9]);
 }
 
 #[test]
@@ -90,6 +140,43 @@ fn hsm_bubbles_from_state_to_sub_to_plan() {
     assert!(subs
         .windows(2)
         .any(|pair| pair == [AiSub::MoveTo, AiSub::QueueUnits]));
+}
+
+#[test]
+fn wait_leaf_lasts_the_documented_number_of_cycles() {
+    let mut game = Game::new(5);
+    let mut ai = AiManager::new(AI_TEAM);
+    // A lone Sub/Leaf pair, so the stack's first frame identifies the original
+    // Wait: once it is gone, a fresh plan starts with a Plan frame.
+    ai.stack.push(AiStep::Sub {
+        sub: AiSub::MoveTo,
+        state: AiState::Wait,
+    });
+    ai.stack.push(AiStep::Leaf {
+        state: AiState::Wait,
+        timer: AiState::Wait.timer(),
+    });
+
+    let cycles = AiState::Wait.timer();
+    for remaining in (1..cycles).rev() {
+        ai.update(&mut game);
+        assert!(
+            matches!(
+                ai.stack.last(),
+                Some(AiStep::Leaf {
+                    state: AiState::Wait,
+                    timer,
+                }) if *timer == remaining
+            ),
+            "after {} cycles the Wait leaf must have {remaining} cycles left",
+            cycles - remaining
+        );
+    }
+    ai.update(&mut game);
+    assert!(
+        matches!(ai.stack.first(), Some(AiStep::Plan { .. })),
+        "the Wait leaf must finish on cycle {cycles}, not one later"
+    );
 }
 
 #[test]

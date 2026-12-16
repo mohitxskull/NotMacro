@@ -1,6 +1,7 @@
 //! Situation metrics, plan arbitration and leaf execution.
 
 use notmacro_engine::prelude::system;
+use notmacro_engine::prelude::Ecs;
 use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::Position;
 use notmacro_engine::prelude::Simulation;
@@ -10,7 +11,7 @@ use super::plan::{AiPlan, AiState};
 use crate::world::buildings::BuildingKind;
 use crate::world::map::{MAP_H, MAP_W};
 use crate::world::units::PLAYER_TEAM;
-use crate::world::{Order, Team, UnitKind};
+use crate::world::{Order, StableId, Team, UnitKind};
 
 /// The AI keeps at most this many orders queued.
 const AI_MAX_QUEUE: usize = 3;
@@ -28,6 +29,17 @@ pub(super) struct AiMetrics {
 }
 
 impl AiMetrics {
+    /// Per-team army size at the current scale, used by plan scoring.
+    ///
+    /// This is the average of the two live armies, so at the shipped
+    /// 3,000-unit slice it is 1,500 per team at match start (the starting
+    /// slice) and it shrinks as the field does. Deriving it from the world
+    /// keeps the AI's thresholds proportional without duplicating the spawn
+    /// counts as a magic constant.
+    pub(super) fn army_reference(&self) -> i32 {
+        ((self.army + self.enemy_army) / 2).max(1)
+    }
+
     /// Counts units and checks whether an enemy unit is close to the AI base.
     fn gather(world: &AiWorld<'_>, team: u8) -> Self {
         let home = world
@@ -108,7 +120,10 @@ pub(super) fn run_leaf(world: &mut AiWorld<'_>, team: u8, plan: AiPlan, state: A
 
 /// Queues one affordable unit, choosing the kind with a keyed stream.
 ///
-/// Always finishes so a full queue or empty treasury never blocks movement.
+/// Returns [`Step::Running`] only while the production queue is full and a
+/// barracks still exists to drain it (waiting keeps the plan from spinning).
+/// It finishes in every other case, including a destroyed barracks and an
+/// unaffordable unit, so production can never block movement forever.
 fn produce(world: &mut AiWorld<'_>, team: u8) -> Step {
     if world.queue_len(team) >= AI_MAX_QUEUE {
         // Wait for the queue to drain, but only while production can actually
@@ -186,7 +201,7 @@ fn order_move(world: &mut AiWorld<'_>, team: u8, target: (i32, i32)) {
             })
             .map(|(entity, _, _)| entity),
     );
-    units.sort_unstable_by_key(|entity| entity.to_bits().get());
+    sort_units_by_stable(ecs, units);
     for index in 0..units.len() {
         let entity = units[index];
         if let Ok(mut order) = ecs.get_mut::<Order>(entity) {
@@ -196,4 +211,16 @@ fn order_move(world: &mut AiWorld<'_>, team: u8, target: (i32, i32)) {
             };
         }
     }
+}
+
+/// Orders the reusable unit buffer by persistent identity.
+///
+/// `hecs` handles are runtime locators: after a restore they need not follow
+/// spawn order, so anything that walks units in a fixed order must key on
+/// [`StableId`] to stay deterministic across save/load.
+pub(super) fn sort_units_by_stable(ecs: &Ecs, units: &mut [Entity]) {
+    units.sort_unstable_by_key(|entity| {
+        ecs.get::<StableId>(*entity)
+            .map_or(u64::MAX, |stable| stable.get())
+    });
 }
