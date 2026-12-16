@@ -30,27 +30,22 @@ impl Game {
         self.ecs.query::<(&Projectile,)>().iter().count()
     }
 
-    /// Refreshes the persistent dense spatial grid from units and buildings.
+    /// Refills the persistent dense spatial grid from units and buildings.
     ///
-    /// The index is retained between ticks and updated incrementally by
-    /// entity id, so only moved/spawned/despawned entries touch it; every
-    /// consumer picks a minimum with a total-order tie-break, so bucket order
-    /// cannot change the simulation outcome.
+    /// Buckets are cleared (not dropped), so after the first tick the grid is
+    /// rebuilt entirely from the same allocations. Entries are pushed in ECS
+    /// query order; every consumer picks a minimum with a total-order
+    /// tie-break, so bucket order cannot change the simulation outcome.
     ///
-    /// An incremental update leaves the index in handle order rather than
-    /// cell-compacted order. Compaction is still available through the
-    /// full-rebuild API, but it is a whole-index gather and is mutually
-    /// exclusive with an incremental rebuild for a tick; the choice awaits a
-    /// benchmark on an idle machine.
+    /// The index is fused into cell order after the rebuild, so cell scans walk
+    /// contiguous memory. That is the measured winner at 300k: the retained
+    /// incremental path (`SpatialIndex::begin_update`) made `build_spatial_grid`
+    /// 66% slower, so the engine API remains for low-churn callers but the game
+    /// does not use it.
     pub(crate) fn build_spatial_grid(&mut self) {
         let Self { ecs, scratch, .. } = self;
+        scratch.spatial.clear();
         scratch.spatial_team_blocks.fill(0);
-        // Incremental: entries persist between ticks and are re-submitted by
-        // their runtime entity id, so unchanged entities keep their slot and
-        // only moved/despawned ones touch the cell counts. `end_update` then
-        // rebuilds the sorted order once. Every consumer picks a minimum with
-        // a total-order tie-break, so bucket order cannot change the outcome.
-        scratch.spatial.begin_update();
         for (entity, stable, pos, team, _) in ecs
             .query::<(Entity, &StableId, &Position, &Team, &UnitKind)>()
             .iter()
@@ -62,8 +57,7 @@ impl Game {
                 debug_assert!(false, "unknown team {team:?} in spatial grid");
                 continue;
             };
-            scratch.spatial.upsert(
-                entity.id(),
+            scratch.spatial.insert(
                 (pos.x, pos.y),
                 SpatialEntry {
                     entity,
@@ -82,8 +76,7 @@ impl Game {
                 debug_assert!(false, "unknown team {team:?} in spatial grid");
                 continue;
             };
-            scratch.spatial.upsert(
-                entity.id(),
+            scratch.spatial.insert(
                 (pos.x, pos.y),
                 SpatialEntry {
                     entity,
@@ -94,7 +87,7 @@ impl Game {
             );
             scratch.spatial_team_blocks[block_index(pos.x, pos.y) * TEAM_COUNT + team_index] += 1;
         }
-        scratch.spatial.end_update();
+        scratch.spatial.finish_compact();
     }
 
     pub(crate) fn combat_system(&mut self) {

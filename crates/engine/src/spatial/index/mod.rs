@@ -23,21 +23,19 @@ struct Slot<T> {
     value: Option<T>,
     cell: u32,
     id: u64,
-    /// Caller key for incremental updates, or `None` when inserted through
-    /// the handle API.
-    key: Option<u32>,
-    /// Update generation this slot was last seen in.
-    seen: u32,
+    /// Caller key for incremental updates, or `u32::MAX` when inserted through
+    /// the handle API. Fits the padding of the default layout, so keyed support
+    /// costs the hot path no extra bytes.
+    key: u32,
 }
 
 impl<T> Slot<T> {
-    fn new(value: T, cell: u32, id: u64, key: Option<u32>) -> Self {
+    fn new(value: T, cell: u32, id: u64, key: u32) -> Self {
         Self {
             value: Some(value),
             cell,
             id,
             key,
-            seen: 0,
         }
     }
 }
@@ -99,7 +97,12 @@ pub struct SpatialIndex<T> {
     compacted: bool,
     /// Caller key -> slot + 1, for incremental updates.
     keys: std::collections::HashMap<u32, u32>,
-    /// Generation for `Slot::seen`.
+    /// Parallel to `slots`: update generation each slot was last seen in.
+    ///
+    /// Empty unless an incremental update has run, so the default layout pays
+    /// nothing for it.
+    slot_seen: Vec<u32>,
+    /// Generation for `slot_seen`.
     seen_epoch: u32,
     /// Whether an update bracket is open.
     updating: bool,
@@ -127,6 +130,7 @@ impl<T> SpatialIndex<T> {
             spare: Vec::new(),
             compacted: false,
             keys: std::collections::HashMap::new(),
+            slot_seen: Vec::new(),
             seen_epoch: 0,
             updating: false,
         }
@@ -172,6 +176,7 @@ impl<T> SpatialIndex<T> {
         self.dirty = true;
         self.compacted = false;
         self.keys.clear();
+        self.slot_seen.clear();
         self.updating = false;
     }
 
@@ -182,18 +187,21 @@ impl<T> SpatialIndex<T> {
         self.next_id += 1;
         let slot = match self.free.pop() {
             Some(index) => {
-                self.slots[index as usize] = Slot::new(value, cell, id, None);
+                self.slots[index as usize] = Slot::new(value, cell, id, u32::MAX);
                 index
             }
             None => {
-                self.slots.push(Slot::new(value, cell, id, None));
+                self.slots.push(Slot::new(value, cell, id, u32::MAX));
                 (self.slots.len() - 1) as u32
             }
         };
         if self.updating {
             // A handle-inserted entry inside an incremental bracket counts as
             // seen, so `end_update` does not remove it.
-            self.slots[slot as usize].seen = self.seen_epoch;
+            if self.slot_seen.len() <= slot as usize {
+                self.slot_seen.resize(slot as usize + 1, 0);
+            }
+            self.slot_seen[slot as usize] = self.seen_epoch;
         }
         self.live += 1;
         self.dirty = true;
@@ -228,8 +236,8 @@ impl<T> SpatialIndex<T> {
             return None;
         }
         let value = slot.value.take()?;
-        if let Some(key) = slot.key {
-            self.keys.remove(&key);
+        if slot.key != u32::MAX {
+            self.keys.remove(&slot.key);
         }
         self.free.push(handle.slot);
         self.live -= 1;

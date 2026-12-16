@@ -7,6 +7,10 @@
 //! moved entities are re-bucketed, and entries that are not re-submitted are
 //! removed. The cell order is then rebuilt once.
 //!
+//! The per-slot bookkeeping (caller key, seen generation) fits in the slot's
+//! existing padding plus one parallel `Vec<u32>` that only exists once an
+//! update has run, so the default handle-based layout pays nothing for it.
+//!
 //! # Determinism
 //!
 //! The order is the same documented order as [`SpatialIndex::finish`]:
@@ -21,9 +25,8 @@
 //!
 //! `insert`/`update`/`remove` may be called inside a bracket: `end_update`
 //! recomputes the cell counts and the live total from the slots, so it cannot
-//! leave a hole or a duplicate in the order table. The key map is only touched
-//! by the keyed operations (and by `remove`, which drops the removed slot's
-//! key).
+//! leave a hole or a duplicate in the order table. Do not call `compact` inside
+//! a bracket (it permutes the slots the update bookkeeping is indexed by).
 
 use super::{Slot, SpatialIndex};
 
@@ -39,31 +42,35 @@ impl<T> SpatialIndex<T> {
         self.updating = true;
         self.seen_epoch = self.seen_epoch.wrapping_add(1);
         if self.seen_epoch == 0 {
-            for slot in &mut self.slots {
-                slot.seen = 0;
-            }
+            self.slot_seen.fill(0);
             self.seen_epoch = 1;
+        }
+        if self.slot_seen.len() < self.slots.len() {
+            self.slot_seen.resize(self.slots.len(), 0);
         }
     }
 
     /// Inserts or moves the entry registered under `key`.
     ///
     /// `key` is a caller-chosen identifier (for example a runtime entity id);
-    /// re-submitting a key replaces that entry. Any `u32` is a valid key - the
-    /// map is sparse, so a large key costs no more than a small one. Must be
-    /// called between [`SpatialIndex::begin_update`] and
-    /// [`SpatialIndex::end_update`].
+    /// re-submitting a key replaces that entry. `u32::MAX` is reserved as the
+    /// "no key" sentinel and panics. Must be called between
+    /// [`SpatialIndex::begin_update`] and [`SpatialIndex::end_update`].
     pub fn upsert(&mut self, key: u32, (x, y): (i32, i32), value: T) {
+        assert!(
+            key != u32::MAX,
+            "u32::MAX is reserved as the no-key sentinel"
+        );
         debug_assert!(self.updating, "call begin_update first");
         let cell = self.grid.cell_index(x, y) as u32;
         let epoch = self.seen_epoch;
         if let Some(&mapped) = self.keys.get(&key) {
             let index = (mapped - 1) as usize;
             let slot = &mut self.slots[index];
-            if slot.value.is_some() && slot.key == Some(key) {
-                slot.seen = epoch;
+            if slot.value.is_some() && slot.key == key {
                 slot.value = Some(value);
                 slot.cell = cell;
+                self.slot_seen[index] = epoch;
                 return;
             }
         }
@@ -71,15 +78,18 @@ impl<T> SpatialIndex<T> {
         self.next_id += 1;
         let index = match self.free.pop() {
             Some(index) => {
-                self.slots[index as usize] = Slot::new(value, cell, id, Some(key));
+                self.slots[index as usize] = Slot::new(value, cell, id, key);
                 index
             }
             None => {
-                self.slots.push(Slot::new(value, cell, id, Some(key)));
+                self.slots.push(Slot::new(value, cell, id, key));
                 (self.slots.len() - 1) as u32
             }
         };
-        self.slots[index as usize].seen = epoch;
+        if self.slot_seen.len() <= index as usize {
+            self.slot_seen.resize(index as usize + 1, 0);
+        }
+        self.slot_seen[index as usize] = epoch;
         self.keys.insert(key, index + 1);
     }
 
@@ -94,11 +104,13 @@ impl<T> SpatialIndex<T> {
         self.updating = false;
         let epoch = self.seen_epoch;
         for index in 0..self.slots.len() {
+            let seen = self.slot_seen.get(index).copied().unwrap_or(0);
             let slot = &mut self.slots[index];
-            if slot.value.is_some() && slot.seen != epoch {
+            if slot.value.is_some() && seen != epoch {
                 slot.value = None;
-                if let Some(key) = slot.key {
-                    self.keys.remove(&key);
+                if slot.key != u32::MAX {
+                    self.keys.remove(&slot.key);
+                    slot.key = u32::MAX;
                 }
                 self.free.push(index as u32);
             }

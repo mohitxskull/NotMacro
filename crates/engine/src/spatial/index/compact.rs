@@ -47,16 +47,15 @@ impl<T> SpatialIndex<T> {
         for &slot in &self.order {
             let source = &mut self.slots[slot as usize];
             let position = target.len();
-            if let Some(key) = source.key {
+            if source.key != u32::MAX {
                 // Keep the incremental key map pointing at the moved slot.
-                self.keys.insert(key, position as u32 + 1);
+                self.keys.insert(source.key, position as u32 + 1);
             }
             target.push(Slot {
                 value: source.value.take(),
                 cell: source.cell,
                 id: source.id,
                 key: source.key,
-                seen: source.seen,
             });
         }
         self.order.clear();
@@ -201,8 +200,7 @@ impl<T> SpatialIndex<T> {
             value: None,
             cell: 0,
             id: 0,
-            key: None,
-            seen: 0,
+            key: u32::MAX,
         });
         for &cell in &self.occupied {
             self.cursor[cell as usize] = self.starts[cell as usize];
@@ -213,15 +211,14 @@ impl<T> SpatialIndex<T> {
                 let cell = slot.cell as usize;
                 let at = &mut self.cursor[cell];
                 let position = *at as usize;
-                if let Some(key) = slot.key {
-                    keys.insert(key, position as u32 + 1);
+                if slot.key != u32::MAX {
+                    keys.insert(slot.key, position as u32 + 1);
                 }
                 target[position] = Slot {
                     value: Some(value),
                     cell: slot.cell,
                     id: slot.id,
                     key: slot.key,
-                    seen: slot.seen,
                 };
                 *at += 1;
             }
