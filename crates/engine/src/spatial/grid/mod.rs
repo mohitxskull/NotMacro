@@ -2,6 +2,10 @@
 
 use std::fmt;
 
+mod rect;
+
+pub use rect::CellRect;
+
 /// Number of sub-tile units in one world unit for the fixed-point helpers.
 ///
 /// The simulation stores sub-tile positions as integers scaled by this value
@@ -163,34 +167,46 @@ impl Grid {
 
     /// Squared world distance from `pos` to the nearest point of cell
     /// `(cx, cy)`: zero when `pos` is inside the cell.
+    ///
+    /// Computed in `i128` and saturated at [`i64::MAX`], so extreme
+    /// coordinates (for example `pos` at `i32::MIN` with a large cell size)
+    /// cannot overflow, and the result is still safe to compare against any
+    /// radius bound.
     pub fn cell_distance_sq(&self, pos: (i32, i32), cx: i32, cy: i32) -> i64 {
-        let cell_size = i64::from(self.cell_size);
-        let left = i64::from(cx) * cell_size;
-        let top = i64::from(cy) * cell_size;
-        let dx = axis_distance(i64::from(pos.0), left, left + cell_size - 1);
-        let dy = axis_distance(i64::from(pos.1), top, top + cell_size - 1);
-        dx * dx + dy * dy
+        let cell_size = i128::from(self.cell_size);
+        let left = i128::from(cx) * cell_size;
+        let top = i128::from(cy) * cell_size;
+        let dx = axis_distance(i128::from(pos.0), left, left + cell_size - 1);
+        let dy = axis_distance(i128::from(pos.1), top, top + cell_size - 1);
+        saturate(saturating_hypot(dx, dy))
     }
 
     /// Like [`Grid::cell_distance_sq`], for fixed-point coordinates in
     /// [`SUBTILE`]ths of a world unit.
+    ///
+    /// Also computed in `i128` and saturated at [`i64::MAX`]: the fixed-point
+    /// scale is [`SUBTILE`] times larger, so the intermediate products are the
+    /// ones that overflow first.
     pub fn cell_distance_fixed_sq(&self, fx: i32, fy: i32, cx: i32, cy: i32) -> i64 {
-        let scale = i64::from(self.cell_size) * i64::from(SUBTILE);
-        let left = i64::from(cx) * scale;
-        let top = i64::from(cy) * scale;
+        let scale = i128::from(self.cell_size) * i128::from(SUBTILE);
+        let left = i128::from(cx) * scale;
+        let top = i128::from(cy) * scale;
         let right = left + scale - 1;
         let bottom = top + scale - 1;
-        let dx = axis_distance(i64::from(fx), left, right);
-        let dy = axis_distance(i64::from(fy), top, bottom);
-        dx * dx + dy * dy
+        let dx = axis_distance(i128::from(fx), left, right);
+        let dy = axis_distance(i128::from(fy), top, bottom);
+        saturate(saturating_hypot(dx, dy))
     }
 
     /// Visits every in-grid cell of the Chebyshev ring `ring` around
-    /// `(cx, cy)`, in a fixed order (top row, bottom row, then left/right
-    /// columns). Ring 0 is the centre cell.
+    /// `(cx, cy)`, in a fixed order. Ring 0 is the centre cell; a larger ring
+    /// visits its top row, then its bottom row, then its left and right
+    /// columns (the corners belong to the rows).
     ///
     /// Rings that cannot intersect the grid are skipped, so an absurd `ring`
-    /// (up to `i32::MAX`) is cheap instead of a multi-billion iteration loop.
+    /// (up to `i32::MAX`), a centre far outside the grid or a thin huge grid is
+    /// cheap instead of a multi-billion iteration loop. Inside a visited ring
+    /// only rows and columns that intersect the grid are walked.
     pub fn for_each_cell_in_ring(&self, cx: i32, cy: i32, ring: i32, mut visit: impl FnMut(usize)) {
         let cells_w = i64::from(self.cells_w);
         let cells_h = i64::from(self.cells_h);
@@ -198,40 +214,69 @@ impl Grid {
         let cy = i64::from(cy);
         let ring = i64::from(ring.max(0));
 
-        // The largest Chebyshev distance from `(cx, cy)` to an in-grid cell
-        // (+1 because ring `k` is exactly `k` cells away).
-        let reach = cx
-            .max(cells_w - 1 - cx)
-            .max(cy.max(cells_h - 1 - cy))
-            .max(0)
-            + 1;
-        if ring > reach {
+        // Chebyshev distance from the centre to the grid rectangle: the
+        // smallest ring that can touch the grid.
+        let gap_x = if cx < 0 {
+            -cx
+        } else if cx >= cells_w {
+            cx - (cells_w - 1)
+        } else {
+            0
+        };
+        let gap_y = if cy < 0 {
+            -cy
+        } else if cy >= cells_h {
+            cy - (cells_h - 1)
+        } else {
+            0
+        };
+        // Chebyshev distance to the farthest grid corner: the largest ring
+        // that can still touch the grid.
+        let far_x = cx.abs().max((cx - (cells_w - 1)).abs());
+        let far_y = cy.abs().max((cy - (cells_h - 1)).abs());
+        if ring < gap_x.max(gap_y) || ring > far_x.max(far_y) {
             return;
         }
 
-        let mut emit = |x: i64, y: i64| {
-            if x >= 0 && y >= 0 && x < cells_w && y < cells_h {
-                visit(self.cell_offset(x as i32, y as i32));
-            }
-        };
         if ring == 0 {
-            emit(cx, cy);
+            // The guard above proves the centre is inside the grid.
+            visit(self.cell_offset(cx as i32, cy as i32));
             return;
         }
-        for dx in -ring..=ring {
-            emit(cx + dx, cy - ring);
-            emit(cx + dx, cy + ring);
+
+        // Top and bottom rows, clipped to the grid's columns. An out-of-grid
+        // row is skipped whole, so a thin huge grid stays cheap.
+        let x_start = (cx - ring).max(0);
+        let x_end = (cx + ring).min(cells_w - 1);
+        if x_start <= x_end {
+            for y in [cy - ring, cy + ring] {
+                if y >= 0 && y < cells_h {
+                    for x in x_start..=x_end {
+                        visit(self.cell_offset(x as i32, y as i32));
+                    }
+                }
+            }
         }
-        for dy in (-ring + 1)..ring {
-            emit(cx - ring, cy + dy);
-            emit(cx + ring, cy + dy);
+
+        // Left and right columns without the corners the rows already
+        // emitted. An out-of-grid column is skipped whole.
+        let y_start = (cy - ring + 1).max(0);
+        let y_end = (cy + ring - 1).min(cells_h - 1);
+        if y_start <= y_end {
+            for x in [cx - ring, cx + ring] {
+                if x >= 0 && x < cells_w {
+                    for y in y_start..=y_end {
+                        visit(self.cell_offset(x as i32, y as i32));
+                    }
+                }
+            }
         }
     }
 }
 
-/// Distance from `value` to the inclusive interval `[lo, hi]` (i64 maths so
-/// `value - hi` cannot overflow for extreme `i32` inputs).
-fn axis_distance(value: i64, lo: i64, hi: i64) -> i64 {
+/// Distance from `value` to the inclusive interval `[lo, hi]` (i128 maths so
+/// extreme coordinates cannot overflow).
+fn axis_distance(value: i128, lo: i128, hi: i128) -> i128 {
     if value < lo {
         lo - value
     } else if value > hi {
@@ -241,73 +286,19 @@ fn axis_distance(value: i64, lo: i64, hi: i64) -> i64 {
     }
 }
 
-/// An inclusive rectangle of cells, used to describe a query footprint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CellRect {
-    min_cx: i32,
-    min_cy: i32,
-    max_cx: i32,
-    max_cy: i32,
+/// Saturates a squared distance to [`i64::MAX`].
+///
+/// The inputs are non-negative, so saturation is monotone: `i64::MAX` means
+/// "at least this far", which still compares correctly against any bound that
+/// fits in `i64`.
+fn saturate(distance_sq: i128) -> i64 {
+    i64::try_from(distance_sq).unwrap_or(i64::MAX)
 }
 
-impl CellRect {
-    /// A rectangle spanning `min..=max` on both axes (bounds are normalised).
-    pub fn new(min_cx: i32, min_cy: i32, max_cx: i32, max_cy: i32) -> Self {
-        Self {
-            min_cx: min_cx.min(max_cx),
-            min_cy: min_cy.min(max_cy),
-            max_cx: max_cx.max(min_cx),
-            max_cy: max_cy.max(min_cy),
-        }
-    }
-
-    /// Whether `(cx, cy)` lies inside the rectangle.
-    pub fn contains(&self, cx: i32, cy: i32) -> bool {
-        cx >= self.min_cx && cx <= self.max_cx && cy >= self.min_cy && cy <= self.max_cy
-    }
-
-    /// Smallest X cell.
-    pub fn min_x(&self) -> i32 {
-        self.min_cx
-    }
-
-    /// Smallest Y cell.
-    pub fn min_y(&self) -> i32 {
-        self.min_cy
-    }
-
-    /// Largest X cell.
-    pub fn max_x(&self) -> i32 {
-        self.max_cx
-    }
-
-    /// Largest Y cell.
-    pub fn max_y(&self) -> i32 {
-        self.max_cy
-    }
-
-    /// Number of cells on the X axis (saturating for a full-range rectangle).
-    pub fn width(&self) -> i32 {
-        self.max_cx.saturating_sub(self.min_cx).saturating_add(1)
-    }
-
-    /// Number of cells on the Y axis (saturating for a full-range rectangle).
-    pub fn height(&self) -> i32 {
-        self.max_cy.saturating_sub(self.min_cy).saturating_add(1)
-    }
-
-    /// Total number of cells covered, saturating at `usize::MAX`.
-    pub fn area(&self) -> usize {
-        (self.width().max(0) as usize).saturating_mul(self.height().max(0) as usize)
-    }
-
-    /// The part of this rectangle that lies inside `grid`.
-    pub fn clamped(&self, grid: &Grid) -> Self {
-        Self::new(
-            self.min_cx.clamp(0, grid.cells_w() - 1),
-            self.min_cy.clamp(0, grid.cells_h() - 1),
-            self.max_cx.clamp(0, grid.cells_w() - 1),
-            self.max_cy.clamp(0, grid.cells_h() - 1),
-        )
-    }
+/// `dx * dx + dy * dy` in `i128`, saturating at `i128::MAX`.
+///
+/// `i128` alone is not enough for the widest grid/cell combinations (`dx` can
+/// exceed 2^63 and its square 2^126), so each operation saturates.
+fn saturating_hypot(dx: i128, dy: i128) -> i128 {
+    dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
 }

@@ -1,6 +1,8 @@
 //! Geometry and index behaviour driven through the public `spatial` surface.
 
 mod compaction;
+mod incremental;
+mod ring;
 
 use super::{CellRect, Grid, SpatialIndex, MAX_CELLS};
 
@@ -275,98 +277,45 @@ fn a_recycled_slot_sorts_at_its_slot_index_not_insertion_time() {
 }
 
 #[test]
-fn compaction_preserves_every_cell_and_its_order() {
-    let mut index = SpatialIndex::new(grid());
-    for step in 0..300 {
-        index.insert((step % 64, (step * 7) % 48), step);
-    }
-    index.finish();
-
-    let cells = index.occupied().to_vec();
-    let before: Vec<Vec<i32>> = cells
-        .iter()
-        .map(|&cell| index.cell(cell as usize).copied().collect())
-        .collect();
-
-    index.compact();
-    assert!(index.is_compacted());
-    let after: Vec<Vec<i32>> = cells
-        .iter()
-        .map(|&cell| index.cell(cell as usize).copied().collect())
-        .collect();
-    let contiguous: Vec<Vec<i32>> = cells
-        .iter()
-        .map(|&cell| index.cell_contiguous(cell as usize).copied().collect())
-        .collect();
+fn extreme_cell_distances_saturate_instead_of_overflowing() {
+    // A huge cell with the most negative position: each axis distance is 2^31,
+    // so the true sum is exactly 2^63 and must saturate, not wrap negative.
+    let huge = Grid::new(i32::MAX, i32::MAX, i32::MAX).expect("1x1 grid of huge cells");
+    assert_eq!(huge.cell_distance_sq((i32::MIN, i32::MIN), 0, 0), i64::MAX);
     assert_eq!(
-        before, after,
-        "the default query is unchanged by compaction"
+        huge.cell_distance_fixed_sq(i32::MIN, i32::MIN, 0, 0),
+        i64::MAX
     );
-    assert_eq!(
-        before, contiguous,
-        "the contiguous query returns the same entries in the same order"
-    );
+    // The fixed-point cell origin itself overflows i64 for huge cells: the
+    // computation must saturate, not wrap into a false "inside the cell".
+    assert_eq!(huge.cell_distance_fixed_sq(0, 0, i32::MAX, 0), i64::MAX);
+    // The largest representable position on a small grid stays exact.
+    let exact = grid().cell_distance_sq((i32::MAX, i32::MAX), 0, 0);
+    assert!(exact > 0 && exact < i64::MAX, "unexpected {exact}");
 }
 
 #[test]
-fn cell_contiguous_without_compaction_falls_back_to_cell_order() {
+fn a_rect_disjoint_from_the_grid_is_empty() {
     let mut index = SpatialIndex::new(grid());
-    index.insert((0, 0), 'a');
-    index.insert((0, 0), 'b');
+    index.insert((63, 47), "corner");
     index.finish();
-    assert!(!index.is_compacted());
-    assert_eq!(
-        index.cell_contiguous(0).copied().collect::<Vec<_>>(),
-        index.cell(0).copied().collect::<Vec<_>>()
-    );
-}
 
-#[test]
-fn compaction_never_aliases_a_handle_to_another_entry() {
-    let mut index = SpatialIndex::new(grid());
-    let handles: Vec<_> = (0..50)
-        .map(|step| index.insert((step % 8, step % 6), step))
-        .collect();
-    index.finish();
-    index.compact();
+    // Clamping each endpoint independently would collapse this onto the
+    // corner cell (31, 23) and yield the entry.
+    let disjoint = CellRect::new(100, 100, 200, 200).clamped(&index.grid());
+    assert_eq!(disjoint.area(), 0);
+    assert!(!disjoint.contains(31, 23));
+    let mut found = Vec::new();
+    index.for_each_in_rect(CellRect::new(100, 100, 200, 200), |value| {
+        found.push(*value);
+    });
+    assert!(found.is_empty(), "disjoint rect yielded {found:?}");
 
-    for (step, &handle) in handles.iter().enumerate() {
-        // A handle may still point at its own entry (if the entry happened not
-        // to move), but it must never resolve to a different one.
-        assert!(
-            index.get(handle).is_none() || index.get(handle) == Some(&(step as i32)),
-            "handle {step} was aliased"
-        );
-    }
-}
-
-#[test]
-fn repeated_compaction_reuses_capacity_and_is_deterministic() {
-    fn build(index: &mut SpatialIndex<u32>) {
-        index.clear();
-        for step in 0..200u32 {
-            index.insert((((step * 3) % 64) as i32, ((step * 5) % 48) as i32), step);
-        }
-        index.finish();
-        index.compact();
-    }
-
-    let mut index = SpatialIndex::new(grid());
-    build(&mut index);
-    let capacity = index.capacity();
-    let first: Vec<u32> = index
-        .occupied()
-        .iter()
-        .flat_map(|&cell| index.cell_contiguous(cell as usize).copied())
-        .collect();
-    build(&mut index);
-    assert_eq!(index.capacity(), capacity, "compaction reallocated");
-    let second: Vec<u32> = index
-        .occupied()
-        .iter()
-        .flat_map(|&cell| index.cell_contiguous(cell as usize).copied())
-        .collect();
-    assert_eq!(first, second, "same operations, same compacted order");
+    let mut found = Vec::new();
+    index.for_each_in_rect(CellRect::new(-50, -50, -1, -1), |value| {
+        found.push(*value);
+    });
+    assert!(found.is_empty(), "negative disjoint rect yielded {found:?}");
 }
 
 #[test]
@@ -384,4 +333,14 @@ fn iteration_is_deterministic_for_the_same_operations() {
         out
     }
     assert_eq!(run(), run());
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "compact() inside an update bracket")]
+fn compact_inside_an_update_bracket_is_rejected() {
+    let mut index = SpatialIndex::new(grid());
+    index.begin_update();
+    index.upsert(1, (0, 0), 10);
+    index.compact();
 }

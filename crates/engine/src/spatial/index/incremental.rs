@@ -25,8 +25,9 @@
 //!
 //! `insert`/`update`/`remove` may be called inside a bracket: `end_update`
 //! recomputes the cell counts and the live total from the slots, so it cannot
-//! leave a hole or a duplicate in the order table. Do not call `compact` inside
-//! a bracket (it permutes the slots the update bookkeeping is indexed by).
+//! leave a hole or a duplicate in the order table. Do not call `compact` or
+//! `finish_compact` inside a bracket (they permute the slots the update
+//! bookkeeping is indexed by); debug builds assert. `clear` ends a bracket.
 
 use super::{Slot, SpatialIndex};
 
@@ -68,9 +69,14 @@ impl<T> SpatialIndex<T> {
             let index = (mapped - 1) as usize;
             let slot = &mut self.slots[index];
             if slot.value.is_some() && slot.key == key {
+                let moved = slot.cell != cell;
                 slot.value = Some(value);
                 slot.cell = cell;
                 self.slot_seen[index] = epoch;
+                if moved {
+                    self.dirty = true;
+                    self.compacted = false;
+                }
                 return;
             }
         }
@@ -91,6 +97,11 @@ impl<T> SpatialIndex<T> {
         }
         self.slot_seen[index as usize] = epoch;
         self.keys.insert(key, index + 1);
+        // A newly allocated (or recycled tombstone) slot is a new live entry,
+        // and the grouping no longer matches the slots.
+        self.live += 1;
+        self.dirty = true;
+        self.compacted = false;
     }
 
     /// Ends the bracket: removes unseen entries and rebuilds the cell order.
@@ -99,8 +110,19 @@ impl<T> SpatialIndex<T> {
     /// recomputed from the slots, so handle-API mutations inside the bracket
     /// are absorbed rather than leaving the order table inconsistent. Queries
     /// are valid afterwards; the compacted slot layout is not maintained.
+    ///
+    /// If no bracket is open (for example because [`SpatialIndex::clear`]
+    /// ended it), debug builds assert and release builds repair the query state
+    /// with [`SpatialIndex::finish`] and return the current live total, so an
+    /// abandoned bracket cannot drop entries or leave stale cell slices.
     pub fn end_update(&mut self) -> usize {
         debug_assert!(self.updating, "no incremental update in progress");
+        if !self.updating {
+            // `clear` ends the bracket and leaves the index dirty: rebuild so
+            // queries never read a stale order table, then report the truth.
+            self.finish();
+            return self.live;
+        }
         self.updating = false;
         let epoch = self.seen_epoch;
         for index in 0..self.slots.len() {

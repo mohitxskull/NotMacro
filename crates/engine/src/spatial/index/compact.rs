@@ -22,6 +22,11 @@ impl<T> SpatialIndex<T> {
     /// cell index and, inside a cell, by the order `finish` produced, so
     /// [`SpatialIndex::cell_contiguous`] scans memory linearly.
     ///
+    /// Must not be called inside an incremental update bracket (see
+    /// [`SpatialIndex::begin_update`](super::SpatialIndex::begin_update)): it
+    /// permutes the slots that bracket's bookkeeping is indexed by. Debug
+    /// builds assert.
+    ///
     /// # Handle invalidation
     ///
     /// Every [`Handle`](super::Handle) obtained before this call becomes
@@ -36,6 +41,7 @@ impl<T> SpatialIndex<T> {
     /// O(live) moves. The previous allocation is kept as a spare so repeated
     /// rebuild/compact cycles do not allocate.
     pub fn compact(&mut self) {
+        debug_assert!(!self.updating, "compact() inside an update bracket");
         debug_assert!(!self.dirty, "compact() requires finish()");
         if self.dirty {
             return;
@@ -178,8 +184,10 @@ impl<T> SpatialIndex<T> {
     /// `order` is the identity, entries ascend by cell (and keep the previous
     /// per-cell order), handles are invalidated and the spare allocation is
     /// rotated for the next rebuild. Default [`SpatialIndex::finish`] behaviour
-    /// is untouched.
+    /// is untouched. Must not be called inside an incremental update bracket;
+    /// debug builds assert.
     pub fn finish_compact(&mut self) {
+        debug_assert!(!self.updating, "finish_compact() inside an update bracket");
         if !self.dirty {
             if !self.compacted {
                 self.compact();
@@ -189,38 +197,40 @@ impl<T> SpatialIndex<T> {
         self.dirty = false;
         self.compacted = false;
         let live = self.regroup();
-        if live == 0 {
-            self.compacted = true;
-            return;
-        }
 
+        // The empty case still rotates the spare allocation and clears the
+        // free list, exactly like `compact()` with zero live entries, so a
+        // later insert reuses the same slots on both paths.
         let mut target = std::mem::take(&mut self.spare);
         target.clear();
-        target.resize_with(live, || Slot {
-            value: None,
-            cell: 0,
-            id: 0,
-            key: u32::MAX,
-        });
-        for &cell in &self.occupied {
-            self.cursor[cell as usize] = self.starts[cell as usize];
-        }
-        let keys = &mut self.keys;
-        for slot in self.slots.iter_mut() {
-            if let Some(value) = slot.value.take() {
-                let cell = slot.cell as usize;
-                let at = &mut self.cursor[cell];
-                let position = *at as usize;
-                if slot.key != u32::MAX {
-                    keys.insert(slot.key, position as u32 + 1);
+        target.reserve(live);
+        if live != 0 {
+            target.resize_with(live, || Slot {
+                value: None,
+                cell: 0,
+                id: 0,
+                key: u32::MAX,
+            });
+            for &cell in &self.occupied {
+                self.cursor[cell as usize] = self.starts[cell as usize];
+            }
+            let keys = &mut self.keys;
+            for slot in self.slots.iter_mut() {
+                if let Some(value) = slot.value.take() {
+                    let cell = slot.cell as usize;
+                    let at = &mut self.cursor[cell];
+                    let position = *at as usize;
+                    if slot.key != u32::MAX {
+                        keys.insert(slot.key, position as u32 + 1);
+                    }
+                    target[position] = Slot {
+                        value: Some(value),
+                        cell: slot.cell,
+                        id: slot.id,
+                        key: slot.key,
+                    };
+                    *at += 1;
                 }
-                target[position] = Slot {
-                    value: Some(value),
-                    cell: slot.cell,
-                    id: slot.id,
-                    key: slot.key,
-                };
-                *at += 1;
             }
         }
         self.order.clear();

@@ -295,3 +295,80 @@ fn handle_api_mixing_inside_update_is_consistent() {
     assert_eq!(index.len(), 2);
     assert_eq!(collected(&index), collected(&full));
 }
+
+#[test]
+fn finish_compact_on_an_emptied_index_matches_finish_then_compact() {
+    fn emptied() -> SpatialIndex<u32> {
+        let mut index = SpatialIndex::new(grid());
+        let handles: Vec<_> = (0..8u32)
+            .map(|step| index.insert(((step % 4) as i32, (step % 3) as i32), step))
+            .collect();
+        for handle in handles {
+            index.remove(handle);
+        }
+        index
+    }
+    fn refilled(index: &mut SpatialIndex<u32>) -> Vec<u32> {
+        for step in 0..5 {
+            index.insert((2, 2), step);
+        }
+        index.finish();
+        index.cell(grid().cell_index(2, 2)).copied().collect()
+    }
+
+    let mut separate = emptied();
+    separate.finish();
+    separate.compact();
+    let mut fused = emptied();
+    fused.finish_compact();
+    assert!(fused.is_compacted());
+    // The empty path must clear the free list and rotate the spare allocation
+    // like compact() does, or later inserts reuse slots in another order.
+    assert_eq!(refilled(&mut separate), refilled(&mut fused));
+    assert_eq!(separate.len(), fused.len());
+}
+
+#[test]
+fn upsert_keeps_live_and_dirty_consistent_inside_a_bracket() {
+    fn collected(index: &SpatialIndex<u32>) -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = index
+            .occupied()
+            .iter()
+            .flat_map(|&cell| index.cell(cell as usize).map(move |&value| (cell, value)))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    let mut index = SpatialIndex::new(grid());
+    index.begin_update();
+    index.upsert(1, (0, 0), 10);
+    index.upsert(2, (8, 8), 20);
+    assert_eq!(index.len(), 2);
+    // finish() inside the bracket must see the correct live total.
+    index.finish();
+    let old_cell = grid().cell_index(8, 8);
+    let new_cell = grid().cell_index(16, 16);
+    assert_eq!(index.cell(old_cell).copied().collect::<Vec<_>>(), [20]);
+    // Moving an existing key must mark the grouping dirty by itself: the next
+    // finish() has to rebuild the order (a no-op would keep the stale cell).
+    index.upsert(2, (16, 16), 21);
+    index.finish();
+    assert!(
+        index.cell(old_cell).next().is_none(),
+        "the old cell must be empty after the move"
+    );
+    assert_eq!(index.cell(new_cell).copied().collect::<Vec<_>>(), [21]);
+    // A new key must also keep the live total right.
+    index.upsert(3, (24, 24), 30);
+    assert_eq!(index.len(), 3);
+    index.finish();
+    assert_eq!(index.end_update(), 3);
+
+    let mut full = SpatialIndex::new(grid());
+    full.insert((0, 0), 10);
+    full.insert((16, 16), 21);
+    full.insert((24, 24), 30);
+    full.finish();
+    assert_eq!(collected(&index), collected(&full));
+}

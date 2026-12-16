@@ -167,6 +167,10 @@ impl<T> SpatialIndex<T> {
     ///
     /// O(1) apart from dropping the entries themselves: the cell stamps are
     /// invalidated by the next generation instead of being cleared here.
+    ///
+    /// This also ends an open incremental update bracket (see
+    /// [`SpatialIndex::begin_update`]): there is nothing left for a later
+    /// [`SpatialIndex::end_update`] to close.
     pub fn clear(&mut self) {
         self.slots.clear();
         self.free.clear();
