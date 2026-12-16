@@ -283,3 +283,30 @@ fn snapshot_and_save_round_trips_preserve_checksum_for_random_sessions() {
         );
     }
 }
+
+#[test]
+fn a_container_header_that_disagrees_with_the_payload_is_rejected() {
+    use notmacro_engine::prelude::PersistenceError;
+
+    let mut game = Game::new(11);
+    for _ in 0..3 {
+        game.tick();
+    }
+    let save = SaveFile::from_snapshot(game.sim().seed, game.sim().tick, &game);
+    let mut loaded = Game::new(11);
+
+    for bad in [
+        SaveFile::new(save.seed() + 1, save.tick(), save.payload().to_vec()),
+        SaveFile::new(save.seed(), save.tick() + 1, save.payload().to_vec()),
+    ] {
+        assert!(
+            matches!(
+                bad.restore_into(&mut loaded),
+                Err(PersistenceError::HeaderMismatch { .. })
+            ),
+            "a header that disagrees with the payload must be rejected"
+        );
+    }
+    save.restore_into(&mut loaded)
+        .expect("matching header restores");
+}

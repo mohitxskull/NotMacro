@@ -41,9 +41,14 @@ impl Snapshot for Game {
         }
     }
 
+    /// The simulation's seed and tick, so [`SaveFile::restore_into`] can reject
+    /// a container whose header disagrees with the payload.
+    fn header(&self) -> Option<(u64, u64)> {
+        Some((self.sim.seed, self.sim.tick))
+    }
+
     fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
         let save = SectionedSave::from_bytes(bytes)?;
-
         // --- FORMAT ---------------------------------------------------------
         let mut format = ByteReader::new(required(&save, KEY_FORMAT)?);
         format.magic(FORMAT_MAGIC)?;
