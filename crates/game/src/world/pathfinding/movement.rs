@@ -90,26 +90,24 @@ impl Game {
         {
             let Self { ecs, scratch, .. } = self;
             scratch.move_snapshot.clear();
-            scratch.move_snapshot.extend(
-                ecs.query::<(Entity, &StableId, &Position, &Order, &UnitKind)>()
-                    .iter()
-                    .map(|(entity, stable, pos, order, kind)| {
-                        (entity, *stable, *pos, *order, *kind)
-                    }),
-            );
+            scratch.flow_targets.clear();
+            // Collect destinations in the same pass that copies the snapshot:
+            // the post-sort scan re-read the whole 300k-entry vector only to
+            // filter MoveTo orders.
+            for (entity, stable, pos, order, kind) in ecs
+                .query::<(Entity, &StableId, &Position, &Order, &UnitKind)>()
+                .iter()
+            {
+                if let Order::MoveTo { x, y } = *order {
+                    scratch.flow_targets.push((x, y));
+                }
+                scratch
+                    .move_snapshot
+                    .push((entity, *stable, *pos, *order, *kind));
+            }
             scratch
                 .move_snapshot
                 .sort_unstable_by_key(|(_, stable, _, _, _)| *stable);
-
-            scratch.flow_targets.clear();
-            scratch
-                .flow_targets
-                .extend(scratch.move_snapshot.iter().filter_map(
-                    |(_, _, _, order, _)| match *order {
-                        Order::MoveTo { x, y } => Some((x, y)),
-                        _ => None,
-                    },
-                ));
             scratch.flow_targets.sort_unstable();
             scratch.flow_targets.dedup();
         }
