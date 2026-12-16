@@ -28,6 +28,14 @@ pub enum LockstepError {
         /// Tick the late input was for.
         tick: u64,
     },
+    /// Input arrived for a tick too far past the confirmed timeline.
+    #[error("input for tick {tick} is beyond the horizon (highest accepted tick is {horizon})")]
+    InputTooFar {
+        /// Tick of the rejected input.
+        tick: u64,
+        /// Highest tick that would have been accepted.
+        horizon: u64,
+    },
     /// Two different payloads were submitted for the same `(tick, player)`.
     #[error("conflicting input for tick {tick}, player {player:?}")]
     ConflictingInput {

@@ -200,10 +200,23 @@ impl<S: SessionState> RollbackSession<S> {
         let confirmed_now = self.inputs.confirmed_tick();
         if confirmed_now > confirmed_before {
             if confirmed_before < self.current_tick {
-                self.rollback_to(confirmed_before, confirmed_before)?;
+                match self.rollback_to(confirmed_before, confirmed_before) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        if matches!(&error, LockstepError::RollbackTooFar { .. }) {
+                            // The confirmed tick fell behind the state ring, so
+                            // that region can never be re-simulated. Adopt the
+                            // new confirmed timeline instead of retrying the
+                            // same impossible rollback on every later input.
+                            self.confirmed_tick = confirmed_now;
+                            self.prune_history();
+                        }
+                        return Err(error);
+                    }
+                }
             }
             self.confirmed_tick = confirmed_now;
-            self.prune_inputs();
+            self.prune_history();
         }
         Ok(())
     }
@@ -225,7 +238,7 @@ impl<S: SessionState> RollbackSession<S> {
         }
         let tick = self.current_tick;
         self.simulate_one(u64::MAX)?;
-        self.prune_inputs();
+        self.prune_history();
         Ok(tick)
     }
 
@@ -272,14 +285,16 @@ impl<S: SessionState> RollbackSession<S> {
     /// was, verifying that ticks below `verify_below` did not change.
     fn rollback_to(&mut self, tick: u64, verify_below: u64) -> LockstepResult<()> {
         let target = self.current_tick;
-        let state = self
-            .ring
-            .truncate_from(tick)
-            .ok_or(LockstepError::RollbackTooFar {
+        let Some(state) = self.ring.get(tick).map(ToOwned::to_owned) else {
+            return Err(LockstepError::RollbackTooFar {
                 tick,
                 oldest: self.ring.oldest_tick().unwrap_or(tick),
-            })?;
+            });
+        };
+        // Restore before dropping any stored state: a failed restore must leave
+        // the ring intact so the rollback can be retried.
         self.state.restore(&state)?;
+        let _ = self.ring.truncate_from(tick);
         self.current_tick = tick;
         self.rollbacks = self.rollbacks.wrapping_add(1);
         while self.current_tick < target {
@@ -321,9 +336,15 @@ impl<S: SessionState> RollbackSession<S> {
         Ok(())
     }
 
-    fn prune_inputs(&mut self) {
+    fn prune_history(&mut self) {
         let oldest = self.ring.oldest_tick().unwrap_or(self.current_tick);
         let limit = oldest.min(self.inputs.confirmed_tick());
         self.inputs.prune_before(limit);
+        // Checksums below the ring's oldest tick can never be verified or
+        // rolled back to again, so keeping them would grow the map for the
+        // whole session.
+        if let Some(oldest) = self.ring.oldest_tick() {
+            self.checksums = self.checksums.split_off(&oldest);
+        }
     }
 }

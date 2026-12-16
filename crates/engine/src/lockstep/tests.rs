@@ -1,5 +1,8 @@
 //! Whole-module tests for the lockstep session layer.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crate::persistence::{ByteReader, ByteWriter, PersistenceError, Snapshot};
 use crate::sim::{Simulation, StateHash};
 
@@ -13,6 +16,7 @@ struct TestWorld {
     simulation: Simulation,
     value: u64,
     slots: Vec<i32>,
+    fail_restore: Rc<Cell<bool>>,
 }
 
 impl TestWorld {
@@ -21,6 +25,7 @@ impl TestWorld {
             simulation: Simulation::new(seed),
             value: 0,
             slots: vec![0; 2],
+            fail_restore: Rc::new(Cell::new(false)),
         }
     }
 }
@@ -39,6 +44,11 @@ impl Snapshot for TestWorld {
     }
 
     fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
+        if self.fail_restore.get() {
+            return Err(PersistenceError::InvalidState {
+                reason: "injected restore failure",
+            });
+        }
         let mut reader = ByteReader::new(bytes);
         self.simulation.restore(reader.bytes()?)?;
         self.value = reader.u64()?;
@@ -157,6 +167,69 @@ fn rollback_beyond_the_ring_is_reported() {
         error,
         LockstepError::RollbackTooFar { tick: 0, .. }
     ));
+}
+
+#[test]
+fn a_too_far_rollback_does_not_wedge_later_inputs() {
+    // Regression: the input buffer's confirmed cursor advanced before the
+    // rollback failed, so every later input retried the same impossible
+    // rollback.
+    let mut session =
+        RollbackSession::new(TestWorld::new(5), config(0).with_ring_capacity(2)).unwrap();
+    for tick in 0..5u64 {
+        session.submit_local(tick, [1u8]).unwrap();
+        session.advance().unwrap();
+    }
+    let error = session
+        .submit_remote(0, PlayerId::new(1), [2u8])
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        LockstepError::RollbackTooFar { tick: 0, .. }
+    ));
+
+    // The session adopted the new confirmed timeline, so a later input is
+    // accepted instead of replaying the failed rollback.
+    session.submit_remote(5, PlayerId::new(1), [3u8]).unwrap();
+}
+
+#[test]
+fn checksums_below_the_ring_are_pruned() {
+    let mut session =
+        RollbackSession::new(TestWorld::new(5), config(0).with_ring_capacity(4)).unwrap();
+    for tick in 0..10u64 {
+        session.submit_local(tick, [1u8]).unwrap();
+        session.advance().unwrap();
+    }
+    assert_eq!(session.oldest_snapshot(), Some(6));
+    assert_eq!(session.checksum_at(0), None);
+    assert_eq!(session.checksum_at(5), None);
+    assert!(session.checksum_at(6).is_some());
+    assert!(session.checksum_at(9).is_some());
+}
+
+#[test]
+fn a_failed_restore_does_not_destroy_the_rollback_ring() {
+    // Regression: the ring was truncated before restoring, so a restore error
+    // made the same region impossible to roll back to afterwards.
+    let world = TestWorld::new(5);
+    let fail = Rc::clone(&world.fail_restore);
+    let mut session = RollbackSession::new(world, config(0)).unwrap();
+    for tick in 0..6u64 {
+        session.submit_local(tick, [1u8]).unwrap();
+        session.advance().unwrap();
+    }
+
+    fail.set(true);
+    let error = session
+        .submit_remote(0, PlayerId::new(1), [2u8])
+        .unwrap_err();
+    assert!(matches!(error, LockstepError::Restore(_)));
+
+    // The ring still holds tick 0, so the rollback succeeds on retry.
+    fail.set(false);
+    session.submit_remote(1, PlayerId::new(1), [2u8]).unwrap();
+    assert_eq!(session.rollbacks(), 1);
 }
 
 #[test]

@@ -46,7 +46,7 @@ mod transport;
 mod tests;
 
 pub use error::{LockstepError, LockstepResult};
-pub use input::{FrameInputs, InputBuffer, PlayerId};
+pub use input::{FrameInputs, InputBuffer, PlayerId, INPUT_HORIZON};
 pub use ring::StateRing;
 pub use session::{RollbackSession, SessionConfig, SessionState};
 pub use sync::SyncTestSession;

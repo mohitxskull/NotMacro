@@ -5,6 +5,14 @@ use std::collections::BTreeMap;
 
 use super::{LockstepError, LockstepResult};
 
+/// How many ticks ahead of the confirmed tick an input may be stored.
+///
+/// An input further ahead cannot be used by a bounded rollback window and would
+/// let a peer's input maps grow without bound, so [`InputBuffer`] rejects it
+/// with [`LockstepError::InputTooFar`]. The highest accepted tick is
+/// `confirmed_tick + INPUT_HORIZON` (saturating).
+pub const INPUT_HORIZON: u64 = 4096;
+
 /// Stable identifier for one player in a session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlayerId(u16);
@@ -88,6 +96,10 @@ pub struct InputBuffer {
     remote: BTreeMap<u64, FrameInputs>,
     local_inputs: BTreeMap<u64, Vec<u8>>,
     confirmed_tick: u64,
+    /// Newest input per player dropped by pruning, kept so prediction for
+    /// later ticks does not depend on how much rollback history a peer has
+    /// pruned.
+    pruned_latest: BTreeMap<PlayerId, (u64, Vec<u8>)>,
 }
 
 impl InputBuffer {
@@ -103,7 +115,9 @@ impl InputBuffer {
             return Err(LockstepError::NoPlayers);
         }
         players.sort_unstable();
-        players.dedup();
+        if let Some(pair) = players.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(LockstepError::DuplicatePlayer(pair[0]));
+        }
         if !players.contains(&local) {
             return Err(LockstepError::UnknownLocalPlayer(local));
         }
@@ -113,6 +127,7 @@ impl InputBuffer {
             remote: BTreeMap::new(),
             local_inputs: BTreeMap::new(),
             confirmed_tick: 0,
+            pruned_latest: BTreeMap::new(),
         })
     }
 
@@ -155,6 +170,7 @@ impl InputBuffer {
         if tick < self.confirmed_tick {
             return Err(LockstepError::StaleInput { tick });
         }
+        self.check_horizon(tick)?;
         match self.local_inputs.entry(tick) {
             Entry::Occupied(entry) => {
                 if entry.get() != &payload {
@@ -201,6 +217,7 @@ impl InputBuffer {
                 None => Err(LockstepError::StaleInput { tick }),
             };
         }
+        self.check_horizon(tick)?;
         let inserted = {
             let frame = self.remote.entry(tick).or_default();
             match frame.inputs.entry(player) {
@@ -246,110 +263,89 @@ impl InputBuffer {
     /// Drops stored inputs older than `tick`.
     ///
     /// The session calls this with the state ring's oldest tick: nothing older
-    /// can be rolled back to, so nothing older needs to be kept.
+    /// can be rolled back to, so nothing older needs to be kept for replay.
+    /// Each player's newest input below `tick` is remembered anyway, because
+    /// prediction for later ticks repeats it and must not depend on how much
+    /// history a peer happened to prune.
     pub fn prune_before(&mut self, tick: u64) {
+        for index in 0..self.players.len() {
+            let player = self.players[index];
+            let latest = if player == self.local {
+                self.local_inputs
+                    .range(..tick)
+                    .next_back()
+                    .map(|(&at, payload)| (at, payload.clone()))
+            } else {
+                self.remote.range(..tick).rev().find_map(|(&at, frame)| {
+                    frame
+                        .inputs
+                        .get(&player)
+                        .map(|payload| (at, payload.clone()))
+                })
+            };
+            if let Some((at, payload)) = latest {
+                let newer = self
+                    .pruned_latest
+                    .get(&player)
+                    .is_none_or(|(known, _)| at > *known);
+                if newer {
+                    self.pruned_latest.insert(player, (at, payload));
+                }
+            }
+        }
         self.remote = self.remote.split_off(&tick);
         self.local_inputs = self.local_inputs.split_off(&tick);
     }
 
     fn latest_known(&self, player: PlayerId, tick: u64) -> Option<Vec<u8>> {
-        if player == self.local {
+        let stored = if player == self.local {
             self.local_inputs
                 .range(..=tick)
                 .next_back()
-                .map(|(_, payload)| payload.clone())
+                .map(|(&at, payload)| (at, payload.clone()))
         } else {
             // Each player keeps its own last-known value: the newest remote
             // frame may belong to another player entirely, so scan backwards
             // until this player appears.
-            self.remote
-                .range(..=tick)
-                .rev()
-                .find_map(|(_, frame)| frame.inputs.get(&player))
-                .cloned()
+            self.remote.range(..=tick).rev().find_map(|(&at, frame)| {
+                frame
+                    .inputs
+                    .get(&player)
+                    .map(|payload| (at, payload.clone()))
+            })
+        };
+        let pruned = self
+            .pruned_latest
+            .get(&player)
+            .filter(|(at, _)| *at <= tick)
+            .map(|(at, payload)| (*at, payload.clone()));
+        match (stored, pruned) {
+            (Some((at, payload)), Some((pruned_at, pruned))) => {
+                Some(if at >= pruned_at { payload } else { pruned })
+            }
+            (Some((_, payload)), None) | (None, Some((_, payload))) => Some(payload),
+            (None, None) => None,
         }
     }
 
+    /// Rejects an input further than [`INPUT_HORIZON`] ticks past the confirmed
+    /// timeline.
+    fn check_horizon(&self, tick: u64) -> LockstepResult<()> {
+        let horizon = self.confirmed_tick.saturating_add(INPUT_HORIZON);
+        if tick > horizon {
+            return Err(LockstepError::InputTooFar { tick, horizon });
+        }
+        Ok(())
+    }
+
     fn advance_cursor(&mut self) {
-        while self.is_confirmed(self.confirmed_tick) {
-            self.confirmed_tick = self.confirmed_tick.saturating_add(1);
+        // `confirmed_tick` is the next tick to confirm, so it stops at the
+        // last representable tick instead of wrapping or spinning forever.
+        while self.confirmed_tick != u64::MAX && self.is_confirmed(self.confirmed_tick) {
+            self.confirmed_tick += 1;
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{FrameInputs, InputBuffer, PlayerId};
-    use crate::lockstep::LockstepError;
-
-    fn players() -> [PlayerId; 2] {
-        [PlayerId::new(0), PlayerId::new(1)]
-    }
-
-    #[test]
-    fn a_tick_confirms_only_when_every_player_is_known() {
-        let mut buffer = InputBuffer::new(PlayerId::new(0), players()).unwrap();
-        buffer.submit_local(0, [1u8]).unwrap();
-        assert!(!buffer.is_confirmed(0));
-        buffer.submit_remote(0, PlayerId::new(1), [2u8]).unwrap();
-        assert!(buffer.is_confirmed(0));
-        assert_eq!(buffer.confirmed_tick(), 1);
-    }
-
-    #[test]
-    fn missing_inputs_repeat_the_last_known_value() {
-        let mut buffer = InputBuffer::new(PlayerId::new(0), players()).unwrap();
-        buffer.submit_local(0, [7u8]).unwrap();
-        buffer.submit_remote(0, PlayerId::new(1), [9u8]).unwrap();
-        buffer.submit_local(1, [8u8]).unwrap();
-        let frame = buffer.inputs_for(1);
-        assert_eq!(frame.get(PlayerId::new(0)), &[8]);
-        assert_eq!(
-            frame.get(PlayerId::new(1)),
-            &[9],
-            "remote input is predicted"
-        );
-    }
-
-    #[test]
-    fn prediction_keeps_each_players_last_confirmed_input() {
-        // Regression: the newest remote frame belongs to p2, but p1's last
-        // confirmed input is older and must still be predicted.
-        let players = [PlayerId::new(0), PlayerId::new(1), PlayerId::new(2)];
-        let mut buffer = InputBuffer::new(PlayerId::new(0), players).unwrap();
-        buffer.submit_remote(0, PlayerId::new(1), [11u8]).unwrap();
-        buffer.submit_remote(5, PlayerId::new(2), [22u8]).unwrap();
-
-        let frame = buffer.inputs_for(6);
-        assert_eq!(
-            frame.get(PlayerId::new(1)),
-            &[11],
-            "p1 repeats its tick-0 input even though tick 5 is newer"
-        );
-        assert_eq!(frame.get(PlayerId::new(2)), &[22]);
-    }
-
-    #[test]
-    fn conflicting_inputs_are_rejected() {
-        let mut buffer = InputBuffer::new(PlayerId::new(0), players()).unwrap();
-        buffer.submit_remote(0, PlayerId::new(1), [1u8]).unwrap();
-        assert_eq!(
-            buffer.submit_remote(0, PlayerId::new(1), [2u8]),
-            Err(LockstepError::ConflictingInput {
-                tick: 0,
-                player: PlayerId::new(1)
-            })
-        );
-        assert!(buffer.submit_remote(0, PlayerId::new(1), [1u8]).is_ok());
-    }
-
-    #[test]
-    fn frame_inputs_are_ordered_and_default_empty() {
-        let mut frame = FrameInputs::new();
-        frame.insert(PlayerId::new(2), [2u8]);
-        frame.insert(PlayerId::new(0), [0u8]);
-        let order: Vec<u16> = frame.iter().map(|(player, _)| player.get()).collect();
-        assert_eq!(order, vec![0, 2]);
-        assert_eq!(frame.get(PlayerId::new(9)), &[] as &[u8]);
-    }
-}
+mod tests;
