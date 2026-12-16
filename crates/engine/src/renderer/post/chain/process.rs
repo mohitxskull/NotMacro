@@ -93,21 +93,45 @@ impl PostProcess {
 
         // Full-screen triangle: (-1,-1), (3,-1), (-1,3).
         let vertices: [f32; 6] = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
-        let (vao, vbo) = unsafe {
-            let vao = gl.create_vertex_array()?;
-            gl.bind_vertex_array(Some(vao));
+        // Built in a fallible closure so a GL failure can be cleaned up: the
+        // constructor owns the targets and programs above, so returning
+        // through `?` would strand them.
+        let quad: Result<(glow::VertexArray, glow::Buffer), EngineError> = unsafe {
+            (|| {
+                let vao = gl.create_vertex_array()?;
+                gl.bind_vertex_array(Some(vao));
 
-            let vbo = gl.create_buffer()?;
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            let mut vertex_bytes = Vec::new();
-            extend_f32_bytes(&mut vertex_bytes, &vertices);
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &vertex_bytes, glow::STATIC_DRAW);
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+                let vbo = match gl.create_buffer() {
+                    Ok(vbo) => vbo,
+                    Err(error) => {
+                        gl.delete_vertex_array(vao);
+                        return Err(error.into());
+                    }
+                };
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                let mut vertex_bytes = Vec::new();
+                extend_f32_bytes(&mut vertex_bytes, &vertices);
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &vertex_bytes, glow::STATIC_DRAW);
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
 
-            gl.bind_vertex_array(None);
-            gl.bind_buffer(glow::ARRAY_BUFFER, None);
-            (vao, vbo)
+                gl.bind_vertex_array(None);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                Ok((vao, vbo))
+            })()
+        };
+        let (vao, vbo) = match quad {
+            Ok(pair) => pair,
+            Err(error) => {
+                resources.remove_render_target(scene);
+                for level in &levels {
+                    level.release(resources);
+                }
+                resources.remove_program(bright.shader);
+                resources.remove_program(blur.shader);
+                resources.remove_program(composite.shader);
+                return Err(error);
+            }
         };
 
         Ok(Self {

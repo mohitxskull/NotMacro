@@ -66,6 +66,37 @@ fn plan_scores_follow_the_army_scale() {
 }
 
 #[test]
+fn plan_score_bands_never_tie_at_the_top() {
+    // The bands are disjoint by construction, so select_plan's keyed tie-break
+    // is defensive. Pin that across the plausible metric range: a future
+    // scoring change that reintroduces a top tie would also silently make the
+    // plan depend on the RNG stream.
+    for army in [0, 1, 2, 10, 100, 500, 1_000, 1_500, 3_000] {
+        for enemy_army in [0, 1, 2, 500, 1_500, 3_000] {
+            for enemy_near_home in [false, true] {
+                let metrics = AiMetrics {
+                    army,
+                    enemy_army,
+                    enemy_near_home,
+                };
+                let mut scores: Vec<i32> = AiPlan::ALL
+                    .iter()
+                    .map(|plan| plan.score(&metrics))
+                    .collect();
+                scores.sort_unstable();
+                let top = *scores.last().expect("four plans");
+                assert_eq!(
+                    scores.iter().filter(|score| **score == top).count(),
+                    1,
+                    "top score {top} ties for army {army}, enemy {enemy_army}, \
+                     near home {enemy_near_home}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn plan_selection_is_deterministic() {
     let game = Game::new(1234);
     // Under threat Defend strictly outranks Attack, so no RNG tie-break is

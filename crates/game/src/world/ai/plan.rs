@@ -89,7 +89,9 @@ impl AiPlan {
             }
             AiPlan::Attack => {
                 if metrics.army > 0 && metrics.army >= attack_at {
-                    500 + (300 * metrics.army / reference).min(300)
+                    // `reference` is 0 when one side has a single unit and the
+                    // other none (endgame): guard the division like Expand.
+                    500 + (300 * metrics.army / reference.max(1)).min(300)
                 } else {
                     0
                 }

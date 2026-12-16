@@ -90,6 +90,11 @@ impl Snapshot for Game {
         // --- AI -------------------------------------------------------------
         let mut ai = AiManager::new(AI_TEAM);
         ai.restore_state(required(&save, KEY_AI)?)?;
+        // The HSM restores any roster team; the game's AI only controls its
+        // own, so a save that hands it another team is rejected here.
+        if ai.team() != AI_TEAM {
+            return Err(PersistenceError::InvalidTag { tag: ai.team() });
+        }
 
         // --- FOG ------------------------------------------------------------
         let mut fog_reader = ByteReader::new(required(&save, KEY_FOG)?);

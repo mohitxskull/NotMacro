@@ -10,7 +10,9 @@ use super::sections::{
     KEY_AI, KEY_COMMANDS, KEY_ENTITIES, KEY_FOG, KEY_FORMAT, KEY_OUTCOME, KEY_QUEUES,
     KEY_RESOURCES, KEY_SIM, KEY_TILES,
 };
-use crate::world::{Game, Order, PlayerCommand, Projectile, StableId, UnitKind, MAP_W, TEAM_COUNT};
+use crate::world::{
+    Game, Order, PlayerCommand, Projectile, StableId, UnitKind, MAP_W, PLAYER_TEAM, TEAM_COUNT,
+};
 
 fn snapshot_of(game: &Game) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -135,7 +137,7 @@ fn malformed_containers_are_rejected_without_panicking() {
 #[test]
 fn corrupted_section_payloads_are_rejected_without_panicking() {
     let save = SectionedSave::from_bytes(&valid_snapshot()).expect("valid container");
-    let cases: [(&str, Vec<u8>); 10] = [
+    let cases: [(&str, Vec<u8>); 11] = [
         ("format magic", corrupt(&save, KEY_FORMAT, |p| p[0] ^= 0xFF)),
         (
             "sim accumulator",
@@ -163,6 +165,10 @@ fn corrupted_section_payloads_are_rejected_without_panicking() {
         (
             "ai team",
             corrupt(&save, KEY_AI, |p| p[0] = TEAM_COUNT as u8),
+        ),
+        (
+            "ai team is the player's",
+            corrupt(&save, KEY_AI, |p| p[0] = PLAYER_TEAM),
         ),
         ("fog length", corrupt(&save, KEY_FOG, |p| p[0] ^= 0xFF)),
         (

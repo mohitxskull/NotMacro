@@ -168,13 +168,14 @@ pub(crate) fn lowest_building(
     // with a total-order minimum gives the same answer as ordered iteration
     // without the engine's ordered-iteration scratch allocation.
     let mut found: Option<(StableId, Entity, Position)> = None;
-    for (entity, stable, pos, building, owner) in ecs
-        .query::<(Entity, &StableId, &Position, &Building, &Team)>()
+    for (entity, stable, pos, building, owner, health) in ecs
+        .query::<(Entity, &StableId, &Position, &Building, &Team, &Health)>()
         .iter()
     {
         if building.team() == team
             && owner.0 == team
             && building.kind() == kind
+            && !health.is_dead()
             && found.is_none_or(|(best, _, _)| *stable < best)
         {
             found = Some((*stable, entity, *pos));

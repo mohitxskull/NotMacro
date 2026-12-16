@@ -20,7 +20,9 @@ pub(super) struct BloomLevel {
 
 impl BloomLevel {
     /// Schedule every target of this level for deletion.
-    pub(super) fn release(self, resources: &mut Resources) {
+    ///
+    /// Takes `&self` so a failed constructor can release a list it still owns.
+    pub(super) fn release(&self, resources: &mut Resources) {
         resources.remove_render_target(self.bright);
         resources.remove_render_target(self.ping);
         resources.remove_render_target(self.pong);

@@ -99,7 +99,12 @@ impl Camera2D {
         self.integer_scaling = enabled;
     }
 
-    fn effective_zoom(&self) -> f32 {
+    /// Pixels per world unit actually used by the projection.
+    ///
+    /// [`Camera2D::zoom`] is the raw setting; with integer scaling the
+    /// projection rounds it up to whole pixels (at least 1), so screen-space
+    /// drawing must divide by this value rather than by the raw zoom.
+    pub fn effective_zoom(&self) -> f32 {
         if self.integer_scaling {
             self.zoom.round().max(1.0)
         } else {

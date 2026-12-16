@@ -65,19 +65,6 @@ pub(super) fn text_width(content: &str, scale: f32) -> f32 {
     content.chars().count() as f32 * GLYPH_ADVANCE * scale
 }
 
-/// Effective pixels-per-world-unit used by the camera projection.
-///
-/// [`Camera2D::zoom`] is the raw setting; with integer scaling the projection
-/// rounds it up to at least 1. Screen-space drawing must divide by the same
-/// value, otherwise the UI is drawn too small.
-pub(super) fn effective_zoom(camera: &Camera2D) -> f32 {
-    if camera.integer_scaling() {
-        camera.zoom().round().max(1.0)
-    } else {
-        camera.zoom().max(1e-4)
-    }
-}
-
 /// Fills a screen-space rectangle with a solid colour.
 pub(super) fn fill(
     renderer: &mut Renderer,
@@ -87,7 +74,7 @@ pub(super) fn fill(
     rect: Rect,
     color: [f32; 4],
 ) {
-    let zoom = effective_zoom(camera);
+    let zoom = camera.effective_zoom();
     let center = camera.screen_to_world(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, w, h);
     renderer.submit(DrawCommand::Rect {
         x: center.x,
@@ -115,7 +102,7 @@ pub(super) fn text(
     content: &str,
 ) {
     let atlas = assets.atlas_handle();
-    let zoom = effective_zoom(camera);
+    let zoom = camera.effective_zoom();
     let advance = GLYPH_ADVANCE * style.scale;
     let glyph_h = GLYPH_HEIGHT * style.scale;
     let mut cursor = pos.x;
@@ -202,16 +189,14 @@ pub(super) fn button(
 mod tests {
     use notmacro_engine::prelude::{Camera2D, Vec2};
 
-    use super::effective_zoom;
-
     #[test]
     fn effective_zoom_matches_the_projection() {
         let mut camera = Camera2D::new(Vec2::ZERO, 2.4);
-        assert!((effective_zoom(&camera) - 2.4).abs() < 1e-6);
+        assert!((camera.effective_zoom() - 2.4).abs() < 1e-6);
         camera.set_integer_scaling(true);
-        assert_eq!(effective_zoom(&camera), 2.0);
+        assert_eq!(camera.effective_zoom(), 2.0);
         camera.set_zoom(0.25);
         // Integer scaling never goes below 1 px per world unit.
-        assert_eq!(effective_zoom(&camera), 1.0);
+        assert_eq!(camera.effective_zoom(), 1.0);
     }
 }

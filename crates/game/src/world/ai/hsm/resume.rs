@@ -4,7 +4,8 @@ use notmacro_engine::prelude::PersistenceError;
 use notmacro_engine::prelude::{Cadence, StateHash};
 
 use super::super::plan::{AiPlan, AiState, AiSub};
-use super::{AiManager, AiStep, AI_DECISION_PERIOD, AI_TEAM};
+use super::{AiManager, AiStep, AI_DECISION_PERIOD};
+use crate::world::TEAM_COUNT;
 
 impl AiManager {
     /// Mixes the HSM state into a state checksum.
@@ -77,10 +78,10 @@ impl AiManager {
     pub(crate) fn restore_state(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
         let mut cursor = Cursor::new(bytes);
         let team = cursor.u8()?;
-        // The AI only ever controls AI_TEAM. Anything else (including the
-        // player's team) is a crafted save trying to hand the AI another
-        // team's units, so reject it instead of restoring it.
-        if team != AI_TEAM {
+        // The HSM is generic over a team (`AiManager::new(team)`); only the
+        // roster bound belongs here. The game enforces that *its* AI is
+        // AI_TEAM when it restores the section.
+        if usize::from(team) >= TEAM_COUNT {
             return Err(PersistenceError::InvalidTag { tag: team });
         }
         let count = cursor.u32()? as usize;
@@ -118,14 +119,16 @@ impl AiManager {
 
 /// Rejects a restored stack the HSM could never produce.
 ///
-/// The stack is a sequence of `Plan`/`Sub`/`Leaf` frames. Each frame must sit
-/// at its position, agree with its parent (the sub belongs to the plan, the
-/// state belongs to the sub) and carry a timer within its state's bound. A
-/// crafted save could otherwise inject a `u32::MAX` wait or a leaf whose state
-/// contradicts the frame that resumes it.
+/// The stack is empty or exactly one `Plan`/`Sub`/`Leaf` triple (the HSM only
+/// ever pushes and pops whole triples). Each frame must sit at its position,
+/// agree with its parent (the sub belongs to the plan, the state belongs to
+/// the sub) and carry a timer within its state's bound. A crafted save could
+/// otherwise inject a `u32::MAX` wait, a leaf whose state contradicts the
+/// frame that resumes it, or a second triple that `current_plan` and the top
+/// leaf disagree about.
 fn validate_stack(stack: &[AiStep]) -> Result<(), PersistenceError> {
-    if !stack.len().is_multiple_of(3) {
-        return Err(invalid("AI stack is not a whole number of frames"));
+    if !stack.is_empty() && stack.len() != 3 {
+        return Err(invalid("AI stack is not one plan/sub/leaf triple"));
     }
     for (index, step) in stack.iter().enumerate() {
         let previous = index.checked_sub(1).and_then(|prev| stack.get(prev));
@@ -252,15 +255,20 @@ mod tests {
     }
 
     #[test]
-    fn restore_rejects_a_save_that_gives_the_ai_the_players_team() {
-        let mut manager = AiManager::new(AI_TEAM);
-        let bytes = [PLAYER_TEAM, 0, 0, 0, 0];
-        assert!(matches!(
-            manager.restore_state(&bytes),
-            Err(PersistenceError::InvalidTag { tag }) if tag == PLAYER_TEAM
-        ));
-        assert_eq!(manager.team, AI_TEAM, "a failed restore changes nothing");
-        assert!(manager.stack.is_empty());
+    fn the_hsm_restores_any_roster_team() {
+        // The HSM is generic over a team (`AiManager::new(team)`); the game
+        // rejects a save that gives its AI another team at the section
+        // boundary (covered by the persist tests).
+        let mut source = AiManager::new(PLAYER_TEAM);
+        source.stack = triple(AiPlan::Expand, AiSub::Gather, AiState::Wait, 1);
+        let mut bytes = Vec::new();
+        source.snapshot_state(&mut bytes).expect("small stack");
+
+        let mut restored = AiManager::new(AI_TEAM);
+        restored
+            .restore_state(&bytes)
+            .expect("roster team is valid");
+        assert_eq!(restored.team, PLAYER_TEAM);
     }
 
     #[test]
@@ -303,6 +311,16 @@ mod tests {
         let stack = triple(AiPlan::Attack, AiSub::MoveTo, AiState::Wait, 2);
         let restored = restore_stack(stack.clone()).expect("valid stack");
         assert_eq!(restored.stack, stack);
+    }
+
+    #[test]
+    fn restore_rejects_a_second_triple() {
+        let mut stack = triple(AiPlan::Attack, AiSub::MoveTo, AiState::Wait, 2);
+        stack.extend(triple(AiPlan::Expand, AiSub::Gather, AiState::Wait, 2));
+        assert!(matches!(
+            restore_stack(stack),
+            Err(PersistenceError::InvalidState { .. })
+        ));
     }
 
     #[test]

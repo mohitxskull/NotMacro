@@ -4,7 +4,6 @@ use notmacro_engine::prelude::{Camera2D, DrawCommand, Renderer};
 use notmacro_game::world::{Game, TileKind, MAP_H, MAP_W};
 
 use super::super::assets::Assets;
-use super::super::ui::effective_zoom;
 use super::super::TILE;
 use super::fog::{draw_fog_runs, fog_state};
 use super::{LAYER_TERRAIN, LAYER_UI};
@@ -39,7 +38,7 @@ fn dominant_tile(counts: [u32; 3]) -> TileKind {
 
 /// Clamped tile rectangle covered by the camera.
 fn tile_bounds(camera: &Camera2D, w: f32, h: f32) -> (i32, i32, i32, i32) {
-    let zoom = effective_zoom(camera);
+    let zoom = camera.effective_zoom();
     let half_w = w * 0.5 / zoom;
     let half_h = h * 0.5 / zoom;
     (

@@ -134,7 +134,7 @@ pub(super) fn update_camera(
         state.camera_target = state.camera.position();
     }
     if input.pan != Vec2::ZERO {
-        state.camera_target += input.pan.normalize() * 600.0 * dtf / state.camera.zoom();
+        state.camera_target += input.pan.normalize() * 600.0 * dtf / state.camera.effective_zoom();
     }
     state.camera_target = clamp_to_map(state.camera_target);
     state
