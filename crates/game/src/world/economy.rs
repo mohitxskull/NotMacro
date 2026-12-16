@@ -39,9 +39,13 @@ impl Resources {
         self.minerals >= cost
     }
 
-    /// Adds income (or any positive adjustment).
+    /// Adds income (or any positive adjustment), saturating at `i32::MAX`.
+    ///
+    /// Saturating instead of `+=`: the stockpile is persisted, and a restored
+    /// value near the maximum must not overflow (panic in debug, wrap into a
+    /// negative balance in release) on the next income tick.
     pub fn add(&mut self, amount: i32) {
-        self.minerals += amount;
+        self.minerals = self.minerals.saturating_add(amount);
     }
 
     /// Deducts a cost. Callers check [`Resources::can_afford`] first.
@@ -76,5 +80,24 @@ impl Game {
                 pool.add(hqs * INCOME_PER_HQ);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_saturates_instead_of_overflowing() {
+        let mut pool = Resources::new(i32::MAX - 2);
+        pool.add(5);
+        assert_eq!(pool.minerals(), i32::MAX);
+
+        pool.add(i32::MAX);
+        assert_eq!(pool.minerals(), i32::MAX);
+
+        let mut small = Resources::new(10);
+        small.add(5);
+        assert_eq!(small.minerals(), 15);
     }
 }

@@ -38,6 +38,18 @@ pub enum PersistenceError {
     /// Bytes were left over after the last section.
     #[error("trailing bytes after the end of the persistence container")]
     TrailingBytes,
+    /// The bytes decoded, but they describe a state the simulation cannot
+    /// produce (an out-of-map coordinate, an unallocated entity id, a negative
+    /// stockpile, a duplicated inbox key, ...).
+    ///
+    /// Kept apart from [`PersistenceError::Truncated`]: the payload was
+    /// structurally complete, so a caller can tell a damaged file from one that
+    /// is well-formed but impossible.
+    #[error("invalid persisted state: {reason}")]
+    InvalidState {
+        /// What invariant the decoded state violated.
+        reason: &'static str,
+    },
     /// The integrity checksum did not match the container contents.
     #[error("persistence checksum mismatch: stored {found:#010x}, computed {expected:#010x}")]
     ChecksumMismatch {

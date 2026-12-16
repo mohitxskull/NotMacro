@@ -44,9 +44,31 @@
 //! This replaces the old approach of storing `Entity::to_bits()` and driving
 //! the `hecs` allocator (despawn/respawn LIFO) until the generation bits
 //! matched, which depended on allocator internals.
+//!
+//! References are validated against the *allocated* id space
+//! (`< next_stable_id`), not the live entity set: a projectile may legitimately
+//! outlive its target, and combat runs before cleanup, so a reference to an
+//! already-despawned id is valid persistent state. Ids that were never handed
+//! out are rejected.
+//!
+//! ## Remaining stable-id risk
+//!
+//! Restore rejects the one counter value that cannot be incremented again
+//! (`u64::MAX`), but it cannot cap a large-but-valid counter: [`StableIndex`]
+//! is a dense `Vec` indexed by id, so a crafted save with a huge id counter
+//! (or a huge per-entity id) can still force a huge allocation on insert or on
+//! the next spawn. Ids are exactly the number of entities ever spawned, which
+//! the save format does not bound, so a complete fix needs a sparse index or an
+//! explicit allocation cap in `identity.rs`; this module only documents it.
+//!
+//! [`StableIndex`]: crate::world::identity::StableIndex
 
 mod entities;
 mod format;
 mod sections;
+mod validate;
+
+#[cfg(test)]
+mod tests;
 
 pub(super) use format::{FORMAT_MAGIC, FORMAT_VERSION};

@@ -2,6 +2,7 @@
 
 use notmacro_engine::prelude::{ByteReader, Ecs, Health, PersistenceError, Position, Velocity};
 
+use super::super::validate;
 use super::{
     SavedEntity, C_BUILDING, C_COOLDOWN, C_HEALTH, C_ORDER, C_POSITION, C_PROJECTILE, C_SELECTED,
     C_TEAM, C_UNIT_KIND, C_VELOCITY, ORDER_ATTACK, ORDER_IDLE, ORDER_MOVE,
@@ -12,6 +13,7 @@ use crate::world::{Order, Projectile, StableId, Team};
 pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), PersistenceError> {
     let mut reader = ByteReader::new(bytes);
     let next_stable_id = reader.u64()?;
+    validate::next_stable_id(next_stable_id)?;
     let count = reader.u32()? as usize;
     // At least a stable id and a mask per entity.
     if count > reader.remaining() / 12 {
@@ -94,6 +96,7 @@ pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
     {
         return Err(PersistenceError::Truncated);
     }
+    validate::references(&entities, next_stable_id)?;
     Ok((entities, next_stable_id))
 }
 

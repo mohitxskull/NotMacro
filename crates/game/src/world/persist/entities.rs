@@ -4,7 +4,7 @@ use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{ByteWriter, PersistenceError};
 use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
 
-use super::FORMAT_VERSION;
+use super::{validate, FORMAT_VERSION};
 use crate::world::{
     AttackCooldown, Building, BuildingKind, Game, Order, Projectile, Selected, StableId, Team,
     UnitKind,
@@ -116,17 +116,17 @@ impl Game {
 /// One live entity's stable identity plus whichever components it carries.
 #[derive(Default)]
 pub(super) struct SavedEntity {
-    stable: StableId,
-    position: Option<Position>,
-    velocity: Option<Velocity>,
-    health: Option<Health>,
-    team: Option<u8>,
-    unit_kind: Option<u8>,
-    selected: Option<bool>,
-    order: Option<Order>,
-    cooldown: Option<u32>,
-    building: Option<(u8, u8)>,
-    projectile: Option<Projectile>,
+    pub(super) stable: StableId,
+    pub(super) position: Option<Position>,
+    pub(super) velocity: Option<Velocity>,
+    pub(super) health: Option<Health>,
+    pub(super) team: Option<u8>,
+    pub(super) unit_kind: Option<u8>,
+    pub(super) selected: Option<bool>,
+    pub(super) order: Option<Order>,
+    pub(super) cooldown: Option<u32>,
+    pub(super) building: Option<(u8, u8)>,
+    pub(super) projectile: Option<Projectile>,
 }
 
 /// Rejects a team byte from a save that no live team corresponds to.
@@ -225,11 +225,16 @@ impl SavedEntity {
     }
 
     /// Spawns this entity's component bundle, returning the new handle.
-    fn spawn_into(&self, ecs: &mut Ecs) -> Result<Entity, PersistenceError> {
+    ///
+    /// Coordinates are validated first: a structurally complete save can still
+    /// carry a position or target the simulation can never produce, and those
+    /// would index map-sized arrays out of bounds on the next tick.
+    pub(super) fn spawn_into(&self, ecs: &mut Ecs) -> Result<Entity, PersistenceError> {
         let mask = self.mask();
         let position = self.position.ok_or(PersistenceError::Truncated)?;
         match mask {
             UNIT_MASK => {
+                let position = validate::tile_position(position)?;
                 let velocity = self.velocity.ok_or(PersistenceError::Truncated)?;
                 let health = self.health.ok_or(PersistenceError::Truncated)?;
                 let team = valid_team(self.team.ok_or(PersistenceError::Truncated)?)?;
@@ -240,6 +245,9 @@ impl SavedEntity {
                 };
                 let selected = self.selected.ok_or(PersistenceError::Truncated)?;
                 let order = self.order.ok_or(PersistenceError::Truncated)?;
+                if let Order::MoveTo { x, y } = order {
+                    validate::move_target(x, y)?;
+                }
                 let cooldown = self.cooldown.ok_or(PersistenceError::Truncated)?;
                 Ok(ecs.spawn((
                     position,
@@ -254,6 +262,7 @@ impl SavedEntity {
                 )))
             }
             BUILDING_MASK => {
+                let position = validate::tile_position(position)?;
                 let health = self.health.ok_or(PersistenceError::Truncated)?;
                 let team = valid_team(self.team.ok_or(PersistenceError::Truncated)?)?;
                 let (kind, building_team) = self.building.ok_or(PersistenceError::Truncated)?;
@@ -275,6 +284,7 @@ impl SavedEntity {
                 let velocity = self.velocity.ok_or(PersistenceError::Truncated)?;
                 let projectile = self.projectile.ok_or(PersistenceError::Truncated)?;
                 valid_team(projectile.team.0)?;
+                validate::projectile(projectile, position)?;
                 Ok(ecs.spawn((position, velocity, projectile, self.stable)))
             }
             _ => Err(PersistenceError::UnsupportedSchema {

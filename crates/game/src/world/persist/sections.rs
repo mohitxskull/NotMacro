@@ -1,7 +1,7 @@
 //! Sectioned snapshot encoding and restore.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use notmacro_engine::prelude::Simulation;
 use notmacro_engine::prelude::{ByteReader, ByteWriter, PersistenceError, SectionedSave, Snapshot};
@@ -18,16 +18,17 @@ use super::{FORMAT_MAGIC, FORMAT_VERSION};
 
 // --- Section keys -----------------------------------------------------------
 
-const KEY_FORMAT: u32 = 0x00;
-const KEY_SIM: u32 = 0x01;
-const KEY_TILES: u32 = 0x02;
-const KEY_ENTITIES: u32 = 0x03;
-const KEY_RESOURCES: u32 = 0x04;
-const KEY_QUEUES: u32 = 0x05;
-const KEY_OUTCOME: u32 = 0x06;
-const KEY_AI: u32 = 0x07;
-const KEY_FOG: u32 = 0x08;
-const KEY_COMMANDS: u32 = 0x09;
+// Visible to the persistence tests so they can target one section by name.
+pub(super) const KEY_FORMAT: u32 = 0x00;
+pub(super) const KEY_SIM: u32 = 0x01;
+pub(super) const KEY_TILES: u32 = 0x02;
+pub(super) const KEY_ENTITIES: u32 = 0x03;
+pub(super) const KEY_RESOURCES: u32 = 0x04;
+pub(super) const KEY_QUEUES: u32 = 0x05;
+pub(super) const KEY_OUTCOME: u32 = 0x06;
+pub(super) const KEY_AI: u32 = 0x07;
+pub(super) const KEY_FOG: u32 = 0x08;
+pub(super) const KEY_COMMANDS: u32 = 0x09;
 
 impl Snapshot for Game {
     fn snapshot(&self, out: &mut Vec<u8>) {
@@ -112,17 +113,7 @@ impl Snapshot for Game {
         let delay = commands.u64()?;
         let next_sequence = commands.u64()?;
         let pending_count = commands.u32()? as usize;
-        // Tick + sequence + length prefix per command.
-        if pending_count > commands.remaining() / 20 {
-            return Err(PersistenceError::Truncated);
-        }
-        let mut pending = Vec::with_capacity(pending_count);
-        for _ in 0..pending_count {
-            let tick = commands.u64()?;
-            let sequence = commands.u64()?;
-            let command = PlayerCommand::from_bytes(commands.bytes()?)?;
-            pending.push((tick, sequence, command));
-        }
+        let pending = decode_pending(&mut commands, pending_count, next_sequence)?;
         commands.finish()?;
 
         // Everything parsed cleanly: commit the new state.
@@ -195,7 +186,7 @@ impl Game {
         save.insert(KEY_OUTCOME, outcome);
 
         let mut ai = Vec::new();
-        self.ai.snapshot_state(&mut ai);
+        self.ai.snapshot_state(&mut ai)?;
         save.insert(KEY_AI, ai);
 
         let mut fog = Vec::new();
@@ -265,7 +256,15 @@ fn decode_resources(bytes: &[u8]) -> Result<[Resources; TEAM_COUNT], Persistence
     }
     let mut resources = [Resources::default(); TEAM_COUNT];
     for pool in &mut resources {
-        pool.set(reader.i32()?);
+        let minerals = reader.i32()?;
+        // Spending is gated on `can_afford`, so a real stockpile never goes
+        // negative; a negative one would only be a corrupt value.
+        if minerals < 0 {
+            return Err(PersistenceError::InvalidState {
+                reason: "negative mineral stockpile",
+            });
+        }
+        pool.set(minerals);
     }
     reader.finish()?;
     Ok(resources)
@@ -302,6 +301,88 @@ fn decode_queues(
     Ok(queues)
 }
 
+/// Decodes the pending-command entries, rejecting keys the inbox could not
+/// have produced.
+fn decode_pending(
+    commands: &mut ByteReader<'_>,
+    pending_count: usize,
+    next_sequence: u64,
+) -> Result<Vec<(u64, u64, PlayerCommand)>, PersistenceError> {
+    // Tick + sequence + length prefix per command.
+    if pending_count > commands.remaining() / 20 {
+        return Err(PersistenceError::Truncated);
+    }
+    let mut pending = Vec::with_capacity(pending_count);
+    let mut keys = BTreeSet::new();
+    for _ in 0..pending_count {
+        let tick = commands.u64()?;
+        let sequence = commands.u64()?;
+        // Two entries under the same key would silently collapse into one in
+        // the inbox's map, losing a command.
+        if !keys.insert((tick, sequence)) {
+            return Err(PersistenceError::InvalidState {
+                reason: "duplicate pending command key",
+            });
+        }
+        // A pending command's sequence is always below the counter that will
+        // be handed to the next command; otherwise the next schedule would
+        // reuse its key and overwrite it.
+        if sequence >= next_sequence {
+            return Err(PersistenceError::InvalidState {
+                reason: "next command sequence is not ahead of a pending command",
+            });
+        }
+        let command = PlayerCommand::from_bytes(commands.bytes()?)?;
+        pending.push((tick, sequence, command));
+    }
+    Ok(pending)
+}
+
 fn required(save: &SectionedSave, key: u32) -> Result<&[u8], PersistenceError> {
     save.get(key).ok_or(PersistenceError::Truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use notmacro_engine::prelude::ByteWriter;
+
+    use super::*;
+
+    fn pending_bytes(entries: &[(u64, u64, PlayerCommand)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut writer = ByteWriter::new(&mut out);
+        for (tick, sequence, command) in entries {
+            writer.u64(*tick);
+            writer.u64(*sequence);
+            writer.bytes(&command.to_bytes()).expect("command fits");
+        }
+        out
+    }
+
+    #[test]
+    fn duplicate_pending_command_keys_are_rejected() {
+        let bytes = pending_bytes(&[(5, 7, PlayerCommand::Stop), (5, 7, PlayerCommand::Stop)]);
+        let mut reader = ByteReader::new(&bytes);
+        assert!(matches!(
+            decode_pending(&mut reader, 2, 8),
+            Err(PersistenceError::InvalidState { .. })
+        ));
+    }
+
+    #[test]
+    fn a_next_sequence_behind_a_pending_entry_is_rejected() {
+        let bytes = pending_bytes(&[(5, 7, PlayerCommand::Stop)]);
+
+        let mut reader = ByteReader::new(&bytes);
+        assert!(matches!(
+            decode_pending(&mut reader, 1, 7),
+            Err(PersistenceError::InvalidState { .. })
+        ));
+
+        let mut reader = ByteReader::new(&bytes);
+        assert_eq!(
+            decode_pending(&mut reader, 1, 8).expect("sequence is ahead"),
+            vec![(5, 7, PlayerCommand::Stop)]
+        );
+    }
 }
