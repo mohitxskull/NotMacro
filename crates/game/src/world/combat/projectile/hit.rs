@@ -76,18 +76,19 @@ pub(super) fn nearest_hit(
     let cell_size_fx = i64::from(geometry.cell_size()) * i64::from(FX_PER_TILE);
     let fx = i64::from(projectile.fx);
     let fy = i64::from(projectile.fy);
-    let cell_of = |value: i64| {
-        value
-            .div_euclid(cell_size_fx)
-            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-    };
-    let min_cx = cell_of(fx - HIT_RADIUS_FX);
-    let max_cx = cell_of(fx + HIT_RADIUS_FX);
-    let min_cy = cell_of(fy - HIT_RADIUS_FX);
-    let max_cy = cell_of(fy + HIT_RADIUS_FX);
-
-    let own_cx = cell_of(fx);
-    let own_cy = cell_of(fy);
+    // One division per axis: the radius box is at most one cell wider on each
+    // side than the containing cell, decided from the sub-cell offset.
+    let clamp = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let quotient_x = fx.div_euclid(cell_size_fx);
+    let quotient_y = fy.div_euclid(cell_size_fx);
+    let offset_x = fx - quotient_x * cell_size_fx;
+    let offset_y = fy - quotient_y * cell_size_fx;
+    let own_cx = clamp(quotient_x);
+    let own_cy = clamp(quotient_y);
+    let min_cx = clamp(quotient_x - i64::from(u8::from(offset_x < HIT_RADIUS_FX)));
+    let max_cx = clamp(quotient_x + i64::from(u8::from(offset_x + HIT_RADIUS_FX >= cell_size_fx)));
+    let min_cy = clamp(quotient_y - i64::from(u8::from(offset_y < HIT_RADIUS_FX)));
+    let max_cy = clamp(quotient_y + i64::from(u8::from(offset_y + HIT_RADIUS_FX >= cell_size_fx)));
 
     let mut hit: Option<(i64, Entity)> = None;
     // Own cell first: lower bound zero and the densest chance of a close hit,
