@@ -34,26 +34,26 @@ const FX_PER_TILE: i32 = 16;
 fn consider_swept_entry(
     entry: &SpatialEntry,
     from: (i32, i32),
-    vx: i64,
-    vy: i64,
-    len2: i64,
+    vx: i128,
+    vy: i128,
+    len2: i128,
     team: Team,
     hit: &mut Option<(i128, StableId, Entity)>,
 ) {
     if entry.team == team {
         return;
     }
-    // i128: a Position is any i32, so the offsets and their products can
-    // exceed i64 when squared and scaled by len2.
+    // i128: a Position is any i32, so the offsets alone can exceed i64. The
+    // segment is one projectile step, bounded by the projectile speed (64 fx
+    // per axis, enforced by the only caller), so every product fits in i128
+    // with room to spare.
     let px = i128::from(entry.pos.x) * 16 - i128::from(from.0);
     let py = i128::from(entry.pos.y) * 16 - i128::from(from.1);
-    let vx = i128::from(vx);
-    let vy = i128::from(vy);
-    let denom = i128::from(len2.max(1));
+    let denom = len2.max(1);
     let dot = px * vx + py * vy;
     let key = if dot <= 0 {
         (px * px + py * py) * denom
-    } else if dot >= i128::from(len2) {
+    } else if dot >= len2 {
         let qx = px - vx;
         let qy = py - vy;
         (qx * qx + qy * qy) * denom
@@ -105,17 +105,30 @@ pub(super) fn nearest_swept_hit(
     let min_cy = clamp(min_fy.div_euclid(cell_size_fx));
     let max_cy = clamp(max_fy.div_euclid(cell_size_fx));
 
-    let vx = i64::from(to.0) - i64::from(from.0);
-    let vy = i64::from(to.1) - i64::from(from.1);
+    let vx = i128::from(to.0) - i128::from(from.0);
+    let vy = i128::from(to.1) - i128::from(from.1);
     let len2 = vx * vx + vy * vy;
 
+    // Intersect the segment's cell box with the legacy rectangle once, so a
+    // corrupt, map-spanning position cannot turn this into a huge loop.
+    let (rect_min_x, rect_min_y, rect_max_x, rect_max_y) = rect.bounds();
+    let min_cx = min_cx.max(rect_min_x);
+    let max_cx = max_cx.min(rect_max_x);
+    let min_cy = min_cy.max(rect_min_y);
+    let max_cy = max_cy.min(rect_max_y);
+    if min_cx > max_cx || min_cy > max_cy {
+        return None;
+    }
+
     let mut hit: Option<(i128, StableId, Entity)> = None;
-    // `rect.contains` proves the cell is inside the grid, so the row-major
-    // offset is the plain multiply (no clamping).
+    // The range is inside the rectangle, hence inside the grid, so the
+    // row-major offset is the plain multiply (no clamping).
     let cell_index =
         |cell_x: i32, cell_y: i32| cell_y as usize * geometry.cells_w() as usize + cell_x as usize;
     for cell_y in min_cy..=max_cy {
         for cell_x in min_cx..=max_cx {
+            // The range is the intersection with the rectangle, so this only
+            // documents the invariant; it keeps the footprint check explicit.
             if !rect.contains(cell_x, cell_y) {
                 continue;
             }
@@ -145,8 +158,8 @@ mod tests {
         team: Team,
     ) -> Option<(i128, StableId, Entity)> {
         let mut hit = None;
-        let vx = i64::from(to.0) - i64::from(from.0);
-        let vy = i64::from(to.1) - i64::from(from.1);
+        let vx = i128::from(to.0) - i128::from(from.0);
+        let vy = i128::from(to.1) - i128::from(from.1);
         let len2 = vx * vx + vy * vy;
         let span = 2 * QUERY_CELL;
         let min_x = (from.0.min(to.0) >> 4) - span;
@@ -200,6 +213,84 @@ mod tests {
             (low, second),
             "an exact-distance tie must pick the lower stable id, not the lower handle"
         );
+    }
+
+    /// Independent reference: exact Euclidean distance from a tile point to
+    /// the segment, via float projection. Shares no code with the integer
+    /// implementation under test.
+    fn float_distance(p: (i32, i32), from: (i32, i32), to: (i32, i32)) -> f64 {
+        let (ax, ay) = (f64::from(from.0), f64::from(from.1));
+        let (bx, by) = (f64::from(to.0), f64::from(to.1));
+        let (px, py) = (f64::from(p.0) * 16.0, f64::from(p.1) * 16.0);
+        let (vx, vy) = (bx - ax, by - ay);
+        let len2 = vx * vx + vy * vy;
+        let t = if len2 == 0.0 {
+            0.0
+        } else {
+            (((px - ax) * vx + (py - ay) * vy) / len2).clamp(0.0, 1.0)
+        };
+        let (cx, cy) = (ax + t * vx, ay + t * vy);
+        ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+    }
+
+    #[test]
+    fn swept_hit_classification_matches_a_float_reference() {
+        let mut ecs = Ecs::new();
+        let entity = ecs.spawn(());
+        let geometry = Grid::new(MAP_W, MAP_H, 1).expect("map grid");
+        let mut grid = SpatialIndex::new(geometry);
+        let mut state = 0xDEAD_BEEF_1234_5678u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let mut hits = 0usize;
+        let mut checked = 0usize;
+        for _ in 0..600 {
+            let from = (
+                (20 + next() % 200) as i32 * 16,
+                (20 + next() % 200) as i32 * 16,
+            );
+            let to = (
+                from.0 + (next() % 129) as i32 - 64,
+                from.1 + (next() % 129) as i32 - 64,
+            );
+            // Cluster the entry around the segment's midpoint so the sample
+            // contains both hits and misses.
+            let ex = ((from.0 + to.0) / 32 + (next() % 9) as i32 - 4).clamp(1, MAP_W - 2);
+            let ey = ((from.1 + to.1) / 32 + (next() % 9) as i32 - 4).clamp(1, MAP_H - 2);
+            grid.clear();
+            grid.insert(
+                (ex, ey),
+                SpatialEntry {
+                    entity,
+                    stable: StableId::new(1),
+                    pos: Position::new(ex, ey),
+                    team: Team(1),
+                },
+            );
+            grid.finish();
+
+            let expected = float_distance((ex, ey), from, to);
+            // Skip the ambiguous band right at the hit boundary: the integer
+            // test is exact and the reference is float.
+            if (expected - 14.0).abs() < 0.05 {
+                continue;
+            }
+            let rect = QueryRect::around(Position::new(to.0 >> 4, to.1 >> 4));
+            let got = nearest_swept_hit(&grid, rect, from, to, Team(0)).is_some();
+            assert_eq!(
+                got,
+                expected <= 14.0,
+                "entry ({ex}, {ey}) from {from:?} to {to:?}: distance {expected}"
+            );
+            checked += 1;
+            hits += usize::from(got);
+        }
+        assert!(checked > 500 && hits > 20, "checked {checked}, hits {hits}");
     }
 
     #[test]
