@@ -6,6 +6,26 @@ use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W, TILE_FOREST, TILE_G
 use crate::world::{Game, Team, UnitKind, PLAYER_TEAM};
 use notmacro_engine::prelude::{EntityHandle as Entity, Position};
 
+#[test]
+fn extreme_eye_positions_do_not_overflow() {
+    let opaque = |_: i32, _: i32| false;
+    for eye in [
+        Position::new(i32::MAX, i32::MAX),
+        Position::new(i32::MIN, i32::MIN),
+        Position::new(i32::MAX, i32::MIN),
+        Position::new(i32::MIN, i32::MAX),
+    ] {
+        let mut out = Vec::new();
+        collect_visible_tiles(eye, VISION, &opaque, &mut out);
+        assert!(
+            out.is_empty(),
+            "an off-map eye at ({}, {}) sees nothing",
+            eye.x,
+            eye.y
+        );
+    }
+}
+
 fn tile_visible_set(eye: Position, radius: i32, walls: &[(i32, i32)]) -> Vec<bool> {
     let mut seen = vec![false; (MAP_W * MAP_H) as usize];
     let mut out = Vec::new();

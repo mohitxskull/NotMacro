@@ -2,7 +2,7 @@
 
 use notmacro_engine::prelude::Position;
 
-use super::super::map::{in_bounds, tile_index};
+use super::super::map::{in_bounds, tile_index, MAP_H, MAP_W};
 
 /// A rational slope `num / den` with `den > 0`.
 ///
@@ -101,8 +101,12 @@ fn cast_light(
         let mut blocked = false;
         while dx <= 0 {
             dx += 1;
-            let x = eye.x + dx * xx + dy * xy;
-            let y = eye.y + dx * yx + dy * yy;
+            // i64: an eye position near an i32 extreme plus the octant offset
+            // would overflow i32 before the map bounds reject it.
+            let x =
+                i64::from(eye.x) + i64::from(dx) * i64::from(xx) + i64::from(dy) * i64::from(xy);
+            let y =
+                i64::from(eye.y) + i64::from(dx) * i64::from(yx) + i64::from(dy) * i64::from(yy);
             let left = slope(2 * dx as i64 - 1, 2 * dy as i64 + 1);
             let right = slope(2 * dx as i64 + 1, 2 * dy as i64 - 1);
 
@@ -113,10 +117,13 @@ fn cast_light(
                 break;
             }
 
-            let in_map = in_bounds(x, y);
-            let here_opaque = !in_map || opaque(x, y);
-            if in_map && dx * dx + dy * dy <= radius * radius {
-                out.push(tile_index(x, y));
+            let in_map = x >= 0 && y >= 0 && x < i64::from(MAP_W) && y < i64::from(MAP_H);
+            let here_opaque = !in_map || opaque(x as i32, y as i32);
+            if in_map
+                && i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
+                    <= i64::from(radius) * i64::from(radius)
+            {
+                out.push(tile_index(x as i32, y as i32));
             }
 
             if blocked {
