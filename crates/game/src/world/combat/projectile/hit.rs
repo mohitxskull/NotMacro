@@ -4,7 +4,7 @@ use notmacro_engine::prelude::EntityHandle as Entity;
 
 use crate::world::combat::projectile::targeting::QueryRect;
 use crate::world::scratch::SpatialEntry;
-use crate::world::Projectile;
+use crate::world::{Projectile, Team};
 
 use notmacro_engine::prelude::SpatialIndex;
 
@@ -15,17 +15,27 @@ const HIT_RADIUS_FX: i64 = 14;
 const FX_PER_TILE: i32 = 16;
 
 /// Folds one candidate entry into the running nearest-hit minimum.
-fn consider_entry(entry: &SpatialEntry, projectile: &Projectile, hit: &mut Option<(i64, Entity)>) {
-    if entry.team == projectile.team {
+///
+/// The projectile's hot fields are passed by value so the loop does not reload
+/// them through the struct reference for every entry.
+#[inline]
+fn consider_entry(
+    entry: &SpatialEntry,
+    fx: i32,
+    fy: i32,
+    team: Team,
+    hit: &mut Option<(i64, Entity)>,
+) {
+    if entry.team == team {
         return;
     }
-    let dx = entry.pos.x as i64 * 16 - projectile.fx as i64;
+    let dx = entry.pos.x as i64 * 16 - i64::from(fx);
     // Per-axis rejection before squaring: |dx| > radius already proves the
     // squared distance is out of range (same result, two cheap compares).
     if dx.abs() > HIT_RADIUS_FX {
         return;
     }
-    let dy = entry.pos.y as i64 * 16 - projectile.fy as i64;
+    let dy = entry.pos.y as i64 * 16 - i64::from(fy);
     if dy.abs() > HIT_RADIUS_FX {
         return;
     }
@@ -82,10 +92,19 @@ pub(super) fn nearest_hit(
     let mut hit: Option<(i64, Entity)> = None;
     // Own cell first: lower bound zero and the densest chance of a close hit,
     // which then prunes the rest.
-    if rect.contains(own_cx, own_cy) {
-        for entry in grid.cell_contiguous(geometry.cell_offset(own_cx, own_cy)) {
-            consider_entry(entry, projectile, &mut hit);
+    // `rect.contains` proved the cell is inside the grid, so the row-major
+    // offset is the plain multiply (no clamping).
+    let cell_index =
+        |cell_x: i32, cell_y: i32| cell_y as usize * geometry.cells_w() as usize + cell_x as usize;
+    let scan = |cell_x: i32, cell_y: i32, hit: &mut Option<(i64, Entity)>| {
+        for entry in grid.cell_contiguous(cell_index(cell_x, cell_y)) {
+            consider_entry(entry, projectile.fx, projectile.fy, projectile.team, hit);
         }
+    };
+    // Own cell first: lower bound zero and the densest chance of a close hit,
+    // which then prunes the rest.
+    if rect.contains(own_cx, own_cy) {
+        scan(own_cx, own_cy, &mut hit);
     }
     for cell_y in min_cy..=max_cy {
         for cell_x in min_cx..=max_cx {
@@ -97,9 +116,7 @@ pub(super) fn nearest_hit(
             {
                 continue;
             }
-            for entry in grid.cell_contiguous(geometry.cell_offset(cell_x, cell_y)) {
-                consider_entry(entry, projectile, &mut hit);
-            }
+            scan(cell_x, cell_y, &mut hit);
         }
     }
     hit
@@ -130,7 +147,13 @@ mod tests {
                     continue;
                 }
                 for entry in grid.cell(grid.grid().cell_offset(cx, cy)) {
-                    consider_entry(entry, projectile, &mut hit);
+                    consider_entry(
+                        entry,
+                        projectile.fx,
+                        projectile.fy,
+                        projectile.team,
+                        &mut hit,
+                    );
                 }
             }
         }
