@@ -19,8 +19,7 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Maximum nesting depth tracked per thread. Deeper scopes still count toward
-/// the enclosing frame.
+/// Maximum nesting depth tracked per thread; deeper scopes count toward the enclosing frame.
 const MAX_SCOPE_DEPTH: usize = 64;
 
 /// Wraps a global allocator and records allocation statistics.
@@ -87,9 +86,8 @@ struct Frame {
 /// Maximum distinct scope names aggregated per thread.
 ///
 /// The per-thread state is a fixed array, never a `Vec`: a global allocator
-/// must not use a thread-local whose type has a destructor, because
-/// initialising it allocates (and the runtime aborts with
-/// "the global allocator may not use TLS with destructors").
+/// must not use a thread-local with a destructor, because initialising it
+/// allocates (the runtime aborts with "the global allocator may not use TLS with destructors").
 const MAX_SCOPE_NAMES: usize = 32;
 
 #[derive(Clone, Copy, Debug)]
@@ -127,8 +125,8 @@ impl ThreadState {
     fn record_alloc(&mut self, bytes: usize) {
         if self.depth > 0 {
             let frame = &mut self.frames[self.depth - 1];
-            frame.allocations += 1;
-            frame.bytes += bytes;
+            frame.allocations = frame.allocations.saturating_add(1);
+            frame.bytes = frame.bytes.saturating_add(bytes);
         }
     }
 
@@ -157,8 +155,8 @@ impl ThreadState {
     fn add_total(&mut self, frame: Frame) {
         for total in &mut self.totals[..self.total_count] {
             if total.name == frame.name {
-                total.allocations += frame.allocations;
-                total.bytes += frame.bytes;
+                total.allocations = total.allocations.saturating_add(frame.allocations);
+                total.bytes = total.bytes.saturating_add(frame.bytes);
                 return;
             }
         }
@@ -218,7 +216,8 @@ fn record_realloc(old: usize, new: usize) {
     } else {
         LIVE_BYTES.fetch_sub(old - new, Ordering::Relaxed);
     }
-    with_state(|state| state.record_alloc(new));
+    // Attribute only the growth, like the process-wide live-bytes accounting.
+    with_state(|state| state.record_alloc(new.saturating_sub(old)));
 }
 
 /// Snapshot the process-wide counters.
@@ -346,7 +345,8 @@ mod tests {
     fn nested_scopes_attribute_exclusively() {
         {
             let _outer = scope("test.outer");
-            let kept = Vec::<u8>::with_capacity(1024);
+            let mut kept = Vec::<u8>::with_capacity(1024);
+            kept.reserve(2048);
             {
                 let _inner = scope("test.inner");
                 let nested = Vec::<u8>::with_capacity(512);
@@ -357,7 +357,7 @@ mod tests {
 
         let report = report();
         assert_eq!(line(&report, "test.inner").bytes, 512);
-        assert_eq!(line(&report, "test.outer").bytes, 1024);
+        assert_eq!(line(&report, "test.outer").bytes, 2048, "growth only");
     }
 
     #[test]

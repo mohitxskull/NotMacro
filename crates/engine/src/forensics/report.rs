@@ -31,7 +31,7 @@ impl DesyncReport {
     pub fn new(expected: &[Checksum], actual: &[Checksum]) -> Self {
         Self {
             divergence: first_divergence(expected, actual),
-            ticks_compared: expected.len().min(actual.len()),
+            ticks_compared: common_ticks(expected, actual),
             ..Self::default()
         }
     }
@@ -135,6 +135,32 @@ impl DesyncReport {
         out.push_str("]}");
         out
     }
+}
+
+/// Distinct ticks both logs record and agree on before the first divergence.
+///
+/// Mirrors [`first_divergence`]'s walk: repeated ticks count once, and a tick
+/// only counts when both logs have it with the same checksum, so this is not
+/// merely the shorter log's length.
+fn common_ticks(expected: &[Checksum], actual: &[Checksum]) -> usize {
+    let mut common = 0;
+    let mut i = 0;
+    let mut j = 0;
+    while i < expected.len() && j < actual.len() {
+        let (expected_tick, expected_hash) = expected[i];
+        let (actual_tick, actual_hash) = actual[j];
+        if expected_tick != actual_tick || expected_hash != actual_hash {
+            break;
+        }
+        common += 1;
+        while i < expected.len() && expected[i].0 == expected_tick {
+            i += 1;
+        }
+        while j < actual.len() && actual[j].0 == actual_tick {
+            j += 1;
+        }
+    }
+    common
 }
 
 /// Formats an optional checksum for the text report.

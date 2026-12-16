@@ -70,6 +70,11 @@ impl Ecs {
     ///
     /// Iteration order follows hecs archetype storage, so use
     /// [`Ecs::for_each_ordered`] whenever order can affect the result.
+    ///
+    /// Despite taking `&self`, `Q` may yield `&mut T` items, and this path does
+    /// **not** feed change detection: a type-erased `hecs::Query` does not
+    /// reveal which component types it writes. Use [`Ecs::for_each_mut`] when
+    /// the mutations must be observed by [`Ecs::changes`].
     pub fn query<Q: Query>(&self) -> QueryBorrow<'_, Q> {
         self.world.query::<Q>()
     }

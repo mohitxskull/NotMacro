@@ -14,6 +14,11 @@ impl<'scope> Clone for Scope<'scope> {
 
 impl<'scope> Scope<'scope> {
     /// Queues `job`, which may borrow data living at least as long as `'scope`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the scope has already finished: once its body returned and
+    /// every job completed, no further job may borrow the scope's data.
     pub fn spawn<F>(&self, job: F)
     where
         F: FnOnce() + Send + 'scope,

@@ -118,6 +118,22 @@ fn report_renders_text_and_json() {
 }
 
 #[test]
+fn ticks_compared_counts_only_shared_ticks_before_the_divergence() {
+    let expected = [(0, 0x11), (1, 0x22), (2, 0x33)];
+    let actual = [(0, 0x11), (2, 0x33), (3, 0x44)];
+    let report = DesyncReport::new(&expected, &actual);
+    assert_eq!(report.divergence.expect("logs differ").tick, 1);
+    assert_eq!(
+        report.ticks_compared, 1,
+        "only tick 0 is shared before tick 1 diverges; min(len) would say 3"
+    );
+
+    let agreeing = DesyncReport::new(&expected, &expected);
+    assert_eq!(agreeing.divergence, None);
+    assert_eq!(agreeing.ticks_compared, expected.len());
+}
+
+#[test]
 fn json_escapes_command_strings() {
     let report = DesyncReport::default()
         .with_minimisation(&["a\"b\nc\\d"], |candidate: &[&str]| !candidate.is_empty());

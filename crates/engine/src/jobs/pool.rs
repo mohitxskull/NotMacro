@@ -189,6 +189,11 @@ impl JobPool {
     }
 
     fn stop(&mut self) {
+        if self.handles.is_empty() {
+            // Already stopped: `shutdown` consumes the pool and `Drop` then
+            // runs again, so the flag/store/join work must happen only once.
+            return;
+        }
         // Set the flag while holding the queue lock so a worker cannot check
         // it, then miss the notification, and wait forever.
         {
@@ -277,10 +282,14 @@ impl JobPool {
             Err(payload) => {
                 // The body's own panic is the primary cause; drop any job one.
                 let _ = lock(&state.panic).take();
+                // Attribute a leftover wrapper panic to this failed scope, so
+                // an unrelated later scope does not re-raise it.
+                let _ = lock(&self.inner.worker_panic).take();
                 resume_unwind(payload);
             }
         };
         if let Some(payload) = lock(&state.panic).take() {
+            let _ = lock(&self.inner.worker_panic).take();
             resume_unwind(payload);
         }
         // A wrapper panic is an internal invariant breach. It is reported only

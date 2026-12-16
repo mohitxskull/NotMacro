@@ -107,6 +107,10 @@ impl Simulation {
     /// `state.word_pos`; `tick` and the draw counter are restored as well. The
     /// accumulator is clock state, not RNG state, and is left untouched (use
     /// [`Simulation::snapshot`] / [`Simulation::restore`] for a full capture).
+    ///
+    /// `word_pos` addresses the 68-bit ChaCha20 stream; bits above that range
+    /// are ignored (the underlying `set_word_pos` truncates them), unlike
+    /// [`Simulation::restore`], which rejects an out-of-range position.
     pub fn restore_rng_state(&mut self, state: &RngState) {
         self.seed = state.seed;
         self.tick = state.tick;
@@ -137,13 +141,13 @@ impl Simulation {
     /// Restores state written by [`Simulation::snapshot`].
     ///
     /// Nothing is changed if `bytes` is malformed, has trailing data, or holds
-    /// out-of-range values: `acc_ns` above
+    /// out-of-range values: `acc_ns` strictly above
     /// [`MAX_ACCUMULATOR_NS`](super::clock::MAX_ACCUMULATOR_NS) (the cap
-    /// [`Simulation::accumulate`] saturates at, so every public-API state
-    /// round-trips while an all-ones corrupted payload is rejected) or
-    /// `word_pos` beyond the generator's addressable range (a corrupted
-    /// position would silently truncate the RNG sequence). `tick` is a
-    /// free-running counter with no invalid value.
+    /// [`Simulation::accumulate`] saturates at, so the cap itself and every
+    /// other public-API state round-trip while an all-ones corrupted payload is
+    /// rejected) or `word_pos` beyond the generator's addressable range (a
+    /// corrupted position would silently truncate the RNG sequence). `tick` is
+    /// a free-running counter with no invalid value.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), PersistenceError> {
         let mut reader = ByteReader::new(bytes);
         let tick = reader.u64()?;

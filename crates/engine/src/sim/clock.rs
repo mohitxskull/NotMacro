@@ -34,13 +34,15 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 /// tick is an exact integer in accumulator units.
 const NANOS_PER_TICK_SCALED: u64 = NANOS_PER_SECOND;
 
-/// Largest accumulator value any code path may hold.
+/// Inclusive cap on the clock accumulator.
 ///
-/// [`Simulation::accumulate`] saturates here and [`Simulation::restore`]
-/// rejects anything larger. The value is one below `u64::MAX`, so an
+/// [`Simulation::accumulate`] saturates at this value and
+/// [`Simulation::restore`] accepts it, rejecting only larger values: the cap is
+/// reachable through the public API. It is one below `u64::MAX`, so an
 /// all-ones payload (the natural result of corruption) is distinguishable
-/// from every state the public API can produce. A huge accumulator is
-/// harmless: [`Simulation::step_due_ticks`] drains at most one frame per call.
+/// from every state the public API can produce. A healthy, drained clock is
+/// below one tick, far below the cap; a huge accumulator is harmless because
+/// [`Simulation::step_due_ticks`] drains at most one frame per call.
 pub(crate) const MAX_ACCUMULATOR_NS: u64 = u64::MAX - 1;
 
 /// Whole ticks a single [`Simulation::advance`] or

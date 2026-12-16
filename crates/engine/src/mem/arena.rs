@@ -26,8 +26,9 @@ impl Arena {
 
     /// Allocate `size` bytes aligned to `align`.
     ///
-    /// Returns `None` only if `align` is not a power of two or the size/offset
-    /// arithmetic overflows. The buffer grows geometrically when needed.
+    /// Returns `None` if `align` is not a power of two, the size/offset
+    /// arithmetic overflows, or the buffer cannot grow to hold the request.
+    /// The buffer grows geometrically when needed.
     pub fn alloc_bytes(&mut self, size: usize, align: usize) -> Option<&mut [u8]> {
         if align == 0 || !align.is_power_of_two() {
             return None;
@@ -35,8 +36,8 @@ impl Arena {
         // The aligned start is computed from the real address of the buffer,
         // so the returned slice is aligned no matter how the Vec was placed.
         let worst_case = self.offset.checked_add(size)?.checked_add(align - 1)?;
-        if worst_case > self.buffer.len() {
-            self.grow(worst_case);
+        if worst_case > self.buffer.len() && !self.grow(worst_case) {
+            return None;
         }
 
         let base = self.buffer.as_ptr() as usize;
@@ -46,7 +47,9 @@ impl Arena {
         let end = relative.checked_add(size)?;
         if end > self.buffer.len() {
             // Recompute after a grow: the base address may have changed.
-            self.grow(end);
+            if !self.grow(end) {
+                return None;
+            }
             return self.alloc_bytes(size, align);
         }
         self.offset = end;
@@ -73,11 +76,20 @@ impl Arena {
         &self.buffer[..self.offset]
     }
 
-    fn grow(&mut self, needed: usize) {
+    /// Grows the buffer to hold at least `needed` bytes.
+    ///
+    /// Returns `false`, leaving the buffer unchanged, when the capacity cannot
+    /// be reserved (an unsatisfiable size or an allocation failure).
+    fn grow(&mut self, needed: usize) -> bool {
         let doubled = self.buffer.len().saturating_mul(2);
         let rounded = needed.checked_next_power_of_two().unwrap_or(needed);
         let target = rounded.max(doubled).max(16);
+        let additional = target - self.buffer.len();
+        if self.buffer.try_reserve(additional).is_err() {
+            return false;
+        }
         self.buffer.resize(target, 0);
+        true
     }
 }
 
@@ -203,6 +215,16 @@ mod tests {
         assert_eq!(arena.capacity(), capacity);
         assert!(arena.alloc_bytes(32, 1).is_some());
         assert_eq!(arena.capacity(), capacity, "reset must not shrink");
+    }
+
+    #[test]
+    fn arena_returns_none_for_unsatisfiable_requests() {
+        let mut arena = Arena::new(8);
+        assert!(arena.alloc_bytes(usize::MAX, 1).is_none());
+        assert!(
+            arena.alloc_bytes(16, 16).is_some(),
+            "a rejected request leaves the arena usable"
+        );
     }
 
     #[test]

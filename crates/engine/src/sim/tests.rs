@@ -248,6 +248,24 @@ fn rng_state_restore_replays_the_same_draws() {
 }
 
 #[test]
+fn rng_state_restore_truncates_an_out_of_range_word_pos() {
+    let base = RngState {
+        seed: 7,
+        tick: 0,
+        word_pos: 5,
+        draws: 0,
+    };
+    let mut truncated = Simulation::new(base.seed);
+    truncated.restore_rng_state(&RngState {
+        word_pos: (1u128 << 68) + base.word_pos,
+        ..base
+    });
+    let mut exact = Simulation::new(base.seed);
+    exact.restore_rng_state(&base);
+    assert_eq!(truncated.rng_state(), exact.rng_state());
+}
+
+#[test]
 fn simulation_snapshot_round_trip_is_exact() {
     let mut sim = Simulation::new(0xDEAD_BEEF);
     sim.step_due_ticks(0.25);

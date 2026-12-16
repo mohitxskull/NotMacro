@@ -101,3 +101,31 @@ fn captured_values_are_dropped_exactly_once() {
     });
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn worker_panic_is_not_re_raised_by_a_later_scope() {
+    let pool = JobPool::new(1);
+    let stray: PanicPayload = Box::new("stray wrapper panic");
+    *lock(&pool.inner.worker_panic) = Some(stray);
+
+    let body_panic = catch_unwind(AssertUnwindSafe(|| {
+        pool.scope(|_| panic!("body panic"));
+    }));
+    assert!(body_panic.is_err(), "the body panic reaches the caller");
+
+    let later = catch_unwind(AssertUnwindSafe(|| {
+        pool.scope(|_| ());
+    }));
+    assert!(
+        later.is_ok(),
+        "a later scope must not re-raise a panic from an earlier one"
+    );
+}
+
+#[test]
+fn shutdown_joins_workers_only_once() {
+    let mut pool = JobPool::new(2);
+    pool.stop();
+    assert!(pool.handles.is_empty(), "handles are joined once");
+    pool.stop(); // no-op; `Drop` runs it once more after `shutdown` too
+}
