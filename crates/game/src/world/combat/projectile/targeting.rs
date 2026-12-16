@@ -11,6 +11,10 @@ use crate::world::{StableId, Team, TEAM_COUNT};
 /// The historical broadphase queried a 3x3 block of 16-tile cells around a
 /// position; the spatial index is finer now, but every consumer must consider
 /// exactly the entries in that rectangle for the simulation to stay identical.
+///
+/// Bounds are in tiles. Consumers compare them against grid cell coordinates,
+/// which assumes one-tile cells (the game's broadphase grid); with coarser
+/// cells the comparison can only include extra cells, never exclude one.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct QueryRect {
     min_cx: i32,
@@ -381,6 +385,28 @@ mod tests {
                         team.0
                     );
                 }
+            }
+        }
+
+        // The rectangle clamps at the map edges, and an out-of-map query point
+        // is clamped into the grid: cover both against the reference.
+        for pos in [
+            Position::new(0, 0),
+            Position::new(MAP_W - 1, 0),
+            Position::new(0, MAP_H - 1),
+            Position::new(MAP_W - 1, MAP_H - 1),
+            Position::new(-10, -10),
+            Position::new(MAP_W + 10, MAP_H + 10),
+        ] {
+            for team in [Team(0), Team(1)] {
+                assert_eq!(
+                    nearest_enemy(pos, team, &grid, &team_blocks, RANGE),
+                    brute_force(pos, team, &grid),
+                    "search diverged at the edge ({}, {}) for team {} ({count} entries)",
+                    pos.x,
+                    pos.y,
+                    team.0
+                );
             }
         }
     }

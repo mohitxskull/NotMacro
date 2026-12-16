@@ -29,8 +29,9 @@ impl<T> SpatialIndex<T> {
     ///
     /// # Handle invalidation
     ///
-    /// Every [`Handle`](super::Handle) obtained before this call becomes
-    /// stale, because slot indices are reassigned by cell order. Stale
+    /// [`Handle`](super::Handle)s obtained before this call must not be
+    /// relied on: slot indices are reassigned by cell order, so an entry that
+    /// did not move may keep its handle while every other one changes. Stale
     /// handles are rejected safely (`get`, `remove` and `update` compare the
     /// stored id), never aliased to another entry. Call this only when
     /// handles are not kept across it - for example when an index is rebuilt

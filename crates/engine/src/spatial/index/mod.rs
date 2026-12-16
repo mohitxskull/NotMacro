@@ -54,9 +54,10 @@ impl<T> Slot<T> {
 ///
 /// # Determinism
 ///
-/// Cells are visited in ascending row-major order and entries inside a cell
-/// follow their handle slot index, so iteration is fully determined by the
-/// sequence of index operations.
+/// Cell-based queries visit cells in ascending row-major order, circle queries
+/// visit rings around the centre, and entries inside a cell follow their
+/// handle slot index, so iteration is fully determined by the sequence of
+/// index operations.
 ///
 /// Slots are recycled: after a [`SpatialIndex::remove`], the freed slot is
 /// handed to the next [`SpatialIndex::insert`], so a cell's order is insertion
