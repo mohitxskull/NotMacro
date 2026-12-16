@@ -21,7 +21,7 @@ use std::hint::black_box;
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 
 use notmacro_engine::anim::{AnimationClip, Animator};
-use notmacro_engine::jobs::par_map_deterministic;
+use notmacro_engine::jobs::{par_map_deterministic, par_map_in, JobPool};
 use notmacro_engine::persistence::SectionedSave;
 use notmacro_engine::procedural::UvRect;
 use notmacro_engine::renderer::DrawCommand;
@@ -58,10 +58,21 @@ fn jobs_benches(c: &mut Criterion) {
     let items: Vec<u64> = (0..4096).collect();
     let mut group = c.benchmark_group("engine.jobs");
     group.throughput(Throughput::Elements(items.len() as u64));
+    // An owned pool, so `par_map_4w` measures four lanes: the shared pool is
+    // sized to the machine, which made the old number depend on the host's
+    // core count despite the name.
+    let pool = JobPool::new(4);
     group.bench_function("par_map_4w", |b| {
         b.iter(|| {
-            let out = par_map_deterministic(&items, 4, |index, value| index as u64 ^ value);
+            let out = par_map_in(&pool, &items, |index, value| index as u64 ^ value);
             black_box(out.len());
+        });
+    });
+    // The shared-pool path is what the game's unit-row checksum calls.
+    group.bench_function("par_map_shared", |b| {
+        b.iter(|| {
+            let out = par_map_deterministic(&items, 4, |index, value| index as u64 ^ value);
+            black_box(&out);
         });
     });
     group.finish();

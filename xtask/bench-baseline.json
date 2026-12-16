@@ -1,7 +1,8 @@
 {
   "benchmarks": {
     "engine.anim/animator_update": 14.810440960036228,
-    "engine.jobs/par_map_4w": 120908.90909090907,
+    "engine.jobs/par_map_4w": 20118.288954635107,
+    "engine.jobs/par_map_shared": 144339.5055970149,
     "engine.persist/sectioned_decode": 40317.05732539066,
     "engine.persist/sectioned_encode": 41069.55305745629,
     "engine.render/batcher_rebuild_10k": 2556833.333333333,
