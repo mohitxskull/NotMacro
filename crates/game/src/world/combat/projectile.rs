@@ -17,7 +17,7 @@ mod hit;
 mod homing;
 mod targeting;
 
-use hit::nearest_hit;
+use hit::nearest_swept_hit;
 use homing::homing_velocity;
 use targeting::{integer_sqrt, nearest_enemy, QueryRect};
 
@@ -266,12 +266,19 @@ impl Game {
                 }
             }
 
+            let from = (projectile.fx, projectile.fy);
             projectile.fx = projectile.fx.wrapping_add(velocity.dx);
             projectile.fy = projectile.fy.wrapping_add(velocity.dy);
             let new_pos = Position::new(projectile.fx >> 4, projectile.fy >> 4);
 
             let rect = QueryRect::around(new_pos);
-            let hit = nearest_hit(&scratch.spatial, rect, &projectile);
+            let hit = nearest_swept_hit(
+                &scratch.spatial,
+                rect,
+                from,
+                (projectile.fx, projectile.fy),
+                projectile.team,
+            );
 
             if let Some((_, _, target)) = hit {
                 scratch.impacts.push((target, projectile.damage, new_pos));
