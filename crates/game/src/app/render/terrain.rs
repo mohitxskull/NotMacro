@@ -39,13 +39,14 @@ fn dominant_tile(counts: [u32; 3]) -> TileKind {
 /// Clamped tile rectangle covered by the camera.
 fn tile_bounds(camera: &Camera2D, w: f32, h: f32) -> (i32, i32, i32, i32) {
     let zoom = camera.effective_zoom();
+    let position = camera.effective_position(w, h);
     let half_w = w * 0.5 / zoom;
     let half_h = h * 0.5 / zoom;
     (
-        (((camera.position().x - half_w) / TILE).floor() as i32).clamp(0, MAP_W - 1),
-        (((camera.position().x + half_w) / TILE).ceil() as i32).clamp(0, MAP_W - 1),
-        (((camera.position().y - half_h) / TILE).floor() as i32).clamp(0, MAP_H - 1),
-        (((camera.position().y + half_h) / TILE).ceil() as i32).clamp(0, MAP_H - 1),
+        (((position.x - half_w) / TILE).floor() as i32).clamp(0, MAP_W - 1),
+        (((position.x + half_w) / TILE).ceil() as i32).clamp(0, MAP_W - 1),
+        (((position.y - half_h) / TILE).floor() as i32).clamp(0, MAP_H - 1),
+        (((position.y + half_h) / TILE).ceil() as i32).clamp(0, MAP_H - 1),
     )
 }
 

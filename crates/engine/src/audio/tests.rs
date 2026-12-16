@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use super::bus::SharedBusGains;
+use super::system::MAX_PENDING;
 use super::*;
 
 /// An `Audio` with no device, optionally wired to a test receiver.
@@ -77,4 +78,19 @@ fn update_discards_events_without_a_receiver() {
     audio.play_sfx(sfx::ZAP, 0.0, 0.0);
     audio.update();
     assert!(audio.pending.is_empty());
+    // The dead sender is torn down, so nothing is accepted afterwards.
+    assert!(audio.tx.is_none(), "a disconnected sender must be dropped");
+}
+
+#[test]
+fn the_staging_queue_is_bounded() {
+    let mut audio = test_audio(None);
+    for _ in 0..(MAX_PENDING + 10) {
+        audio.play_sfx(sfx::ZAP, 0.0, 0.0);
+    }
+    assert_eq!(
+        audio.pending.len(),
+        MAX_PENDING,
+        "the backlog must be capped"
+    );
 }

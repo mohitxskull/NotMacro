@@ -26,7 +26,10 @@ pub fn blit(dst: &mut RgbaImage, src: &RgbaImage, dx: u32, dy: u32) {
 /// past `i32::MAX`), and the scan is clipped to the image, so the cost depends
 /// on the image size rather than on the radius.
 pub fn filled_circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, color: [u8; 4]) {
-    let r = i64::from(r.max(0));
+    if r < 0 {
+        return;
+    }
+    let r = i64::from(r);
     let cx = i64::from(cx);
     let cy = i64::from(cy);
     let r2 = r * r;
@@ -103,5 +106,13 @@ mod tests {
         assert_eq!(img.get_pixel(5, 3).0, color);
         // A corner outside the circle stays untouched.
         assert_eq!(img.get_pixel(7, 7).0, [0, 0, 0, 0]);
+
+        // A negative radius draws nothing (not even the centre pixel).
+        let mut img = RgbaImage::new(8, 8);
+        filled_circle(&mut img, 3, 3, -2, color);
+        assert!(img.pixels().all(|pixel| pixel.0 == [0, 0, 0, 0]));
+        // Radius zero is exactly the centre pixel.
+        filled_circle(&mut img, 3, 3, 0, color);
+        assert_eq!(img.get_pixel(3, 3).0, color);
     }
 }

@@ -10,6 +10,7 @@ use winit::event::{ElementState, MouseButton as WinitMouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 
+use super::buttons::ButtonLatch;
 use super::{Engine, EngineEvent, EngineHandler, FrameContext, MouseButton};
 use crate::error::EngineError;
 
@@ -111,8 +112,7 @@ impl Engine {
             started: now,
             last_frame: now,
             next_frame: now,
-            held: [false; 2],
-            latched: [false; 2],
+            buttons: ButtonLatch::default(),
         };
         let result = catch_unwind(AssertUnwindSafe({
             let app = &mut app;
@@ -149,10 +149,9 @@ struct App<H: EngineHandler> {
     last_frame: Instant,
     /// Earliest time the next frame may start while the loop is paced.
     next_frame: Instant,
-    /// Physical state of the left/right mouse buttons and their one-frame
-    /// press latches: a press+release between two frames is still seen.
-    held: [bool; 2],
-    latched: [bool; 2],
+    /// Left/right mouse buttons with their one-frame press latch: a
+    /// press+release between two frames is still seen.
+    buttons: ButtonLatch,
 }
 
 impl<H: EngineHandler> App<H> {
@@ -160,8 +159,8 @@ impl<H: EngineHandler> App<H> {
     /// real release is applied after it.
     fn sync_buttons(&mut self) {
         let input = self.engine.context.input_mut();
-        input.mouse_left = self.held[0] || self.latched[0];
-        input.mouse_right = self.held[1] || self.latched[1];
+        input.mouse_left = self.buttons.effective(0);
+        input.mouse_right = self.buttons.effective(1);
     }
 }
 
@@ -214,8 +213,7 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
             }
 
             WindowEvent::Focused(focused) => {
-                self.held = [false; 2];
-                self.latched = [false; 2];
+                self.buttons.release_all();
                 let input = self.engine.context.input_mut();
                 input.focused = focused;
                 if !focused {
@@ -260,8 +258,7 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
                     _ => (MouseButton::Other, None),
                 };
                 if let Some(index) = index {
-                    self.held[index] = pressed;
-                    self.latched[index] |= pressed;
+                    self.buttons.record(index, pressed);
                     self.sync_buttons();
                 }
                 dispatched = Some(EngineEvent::MouseInput {
@@ -321,7 +318,7 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
                 let _ = self.engine.surface.swap_buffers(&self.engine.gl_context);
                 // The frame has seen the latched press; from now on the
                 // snapshot reflects the physical button state again.
-                self.latched = [false; 2];
+                self.buttons.frame_seen();
                 self.sync_buttons();
 
                 // App code asked to quit: stop the loop so teardown can release

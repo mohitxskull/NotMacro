@@ -17,7 +17,7 @@ use super::{priority, sfx, AudioBus};
 /// The audio callback drains the channel in real time, so this only bounds the
 /// game-thread staging queue: a frame that never calls [`Audio::update`] (or a
 /// caller that queues faster than it flushes) cannot grow it without limit.
-const MAX_PENDING: usize = 1024;
+pub(super) const MAX_PENDING: usize = 1024;
 
 /// An event sent from the game thread to the audio callback.
 ///

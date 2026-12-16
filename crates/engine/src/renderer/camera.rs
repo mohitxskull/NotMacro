@@ -119,7 +119,7 @@ impl Camera2D {
     /// so it also accounts for the half-pixel offset of odd viewport sizes:
     /// `position * zoom - screen / 2` is rounded to an integer, which makes
     /// `world_to_screen` integral for every whole world coordinate.
-    fn effective_position(&self, screen_width: f32, screen_height: f32) -> Vec2 {
+    pub fn effective_position(&self, screen_width: f32, screen_height: f32) -> Vec2 {
         if self.integer_scaling {
             let zoom = self.effective_zoom();
             let half = Vec2::new(screen_width.max(1.0), screen_height.max(1.0)) * 0.5;

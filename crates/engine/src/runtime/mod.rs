@@ -10,6 +10,7 @@
 //!   that drives redraws, events and frame callbacks.
 
 mod app;
+mod buttons;
 mod config;
 mod engine;
 mod engine_state;
