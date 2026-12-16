@@ -25,7 +25,7 @@ use std::alloc::System;
 use notmacro_engine::prelude::{
     counters, ReplayPlayer, ReplayRecorder, Snapshot, TrackingAllocator,
 };
-use notmacro_game::world::{Game, PlayerCommand, UnitKind};
+use notmacro_game::world::{Game, GameOutcome, PlayerCommand, UnitKind};
 
 #[global_allocator]
 static ALLOCATOR: TrackingAllocator<System> = TrackingAllocator::new(System);
@@ -136,9 +136,14 @@ fn all_systems_soak() {
                 "projectile count grew unboundedly at tick {tick}: {}",
                 game.projectile_count()
             );
+            // A decided match can raze every building afterwards (surviving
+            // units keep fighting), but an ongoing one cannot: the outcome is
+            // derived from the HQ counts. This used to hold unconditionally
+            // only because attack orders on buildings were never chased.
             assert!(
-                game.building_count(0) + game.building_count(1) >= 1,
-                "every building disappeared at tick {tick}"
+                game.building_count(0) + game.building_count(1) >= 1
+                    || game.outcome() != GameOutcome::Ongoing,
+                "every building disappeared while the game is still ongoing at tick {tick}"
             );
         }
 
