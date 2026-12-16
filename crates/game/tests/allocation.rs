@@ -13,7 +13,9 @@
 
 use std::alloc::System;
 
-use notmacro_engine::mem::{counters, report, scope, AllocCounters, TrackingAllocator};
+use notmacro_engine::mem::{
+    counters, report, scope, AllocCounters, AllocReport, TrackingAllocator,
+};
 use notmacro_engine::prelude::DrawCommand;
 use notmacro_game::world::Game;
 
@@ -26,6 +28,20 @@ fn delta(before: AllocCounters, after: AllocCounters) -> (usize, usize) {
         after.allocations - before.allocations,
         after.bytes_allocated - before.bytes_allocated,
     )
+}
+
+/// Allocations attributed to `name` on this thread.
+///
+/// The process-wide counters also count allocations made by other threads
+/// (the test harness's own machinery under load), so the zero-allocation
+/// assertions use the per-thread scope totals: the claim is about the
+/// simulation thread's measured loop.
+fn scope_totals(report: &AllocReport, name: &str) -> (usize, usize) {
+    report
+        .scopes
+        .iter()
+        .find(|scope| scope.name == name)
+        .map_or((0, 0), |scope| (scope.allocations, scope.bytes))
 }
 
 /// Ticks measured after warm-up.
@@ -74,17 +90,19 @@ fn steady_state_ticking_and_draw_commands_do_not_allocate() {
     drop(tick_scope);
 
     let (tick_allocs, tick_bytes) = delta(before, after);
-    let per_unit = tick_allocs as f64 / units.max(1) as f64 / MEASURED_TICKS as f64;
+    let (scoped_allocs, scoped_bytes) = scope_totals(&report(), "tick");
+    let per_unit = scoped_allocs as f64 / units.max(1) as f64 / MEASURED_TICKS as f64;
     let min = per_tick.iter().map(|(a, _)| *a).min().unwrap_or(0);
     let max = per_tick.iter().map(|(a, _)| *a).max().unwrap_or(0);
     println!(
-        "tick allocations: {tick_allocs} over {MEASURED_TICKS} ticks ({tick_bytes} bytes), \
-         {units} units -> {per_unit:.3} allocs/unit/tick (per-tick {min}..={max})"
+        "tick allocations: {scoped_allocs} in the measured scope over {MEASURED_TICKS} ticks \
+         ({scoped_bytes} bytes), {units} units -> {per_unit:.3} allocs/unit/tick \
+         (per-tick process-wide {min}..={max}; process-wide total {tick_allocs} / {tick_bytes} bytes)"
     );
     assert_eq!(
-        tick_allocs, 0,
-        "steady-state ticking allocated {tick_allocs} times ({tick_bytes} bytes) \
-         over {MEASURED_TICKS} ticks"
+        scoped_allocs, 0,
+        "steady-state ticking allocated {scoped_allocs} times ({scoped_bytes} bytes) on the \
+         simulation thread over {MEASURED_TICKS} ticks (process-wide delta {tick_allocs})"
     );
 
     // --- Render command building ------------------------------------------
@@ -105,12 +123,14 @@ fn steady_state_ticking_and_draw_commands_do_not_allocate() {
     let after = counters();
     drop(draw_scope);
     let (draw_allocs, draw_bytes) = delta(before, after);
+    let (draw_scoped, draw_scoped_bytes) = scope_totals(&report(), "draw_commands");
     println!(
-        "draw-command allocations: {draw_allocs} ({draw_bytes} bytes) for {} commands",
+        "draw-command allocations: {draw_scoped} in the measured scope ({draw_scoped_bytes} bytes) \
+         for {} commands (process-wide delta {draw_allocs} / {draw_bytes} bytes)",
         commands.len()
     );
     assert_eq!(
-        draw_allocs, 0,
+        draw_scoped, 0,
         "building DrawCommands into reserved capacity allocated"
     );
 
