@@ -113,11 +113,15 @@ impl Particles {
             *accumulator = 0.0;
             return 0;
         }
-        let requested = accumulator.floor().max(0.0) as u32;
-        *accumulator -= requested as f32;
+        let pending = accumulator.floor().max(0.0);
         // More than the capacity can never be alive at once, so the excess is
-        // dropped instead of looping over billions of ring writes.
-        let spawned = requested.min(self.slots.len() as u32);
+        // dropped instead of looping over billions of ring writes. The whole
+        // part is consumed either way (only the fraction carries over):
+        // subtracting just the spawned count would let a backlog above
+        // `u32::MAX` grow forever.
+        let capacity = self.slots.len() as f32;
+        let spawned = pending.min(capacity) as u32;
+        *accumulator -= pending;
         self.spawn_burst(emitter, x, y, spawned);
         spawned
     }
@@ -239,6 +243,23 @@ mod tests {
         assert_eq!(spawned, 8);
         assert_eq!(particles.len(), 8);
         assert!(accumulator.is_finite());
+        assert!((0.0..1.0).contains(&accumulator));
+
+        // A backlog beyond u32::MAX is dropped, not carried: the carry is
+        // only the fraction, so repeated calls cannot grow it forever.
+        let mut accumulator = 0.0;
+        let huge = Emitter {
+            rate: 1.0e12,
+            ..Emitter::DEFAULT
+        };
+        let spawned = particles.emit_continuous(&huge, 0.0, 0.0, 1.0e9, &mut accumulator);
+        assert_eq!(spawned, 8);
+        assert!(
+            (0.0..1.0).contains(&accumulator),
+            "the excess must be dropped, got {accumulator}"
+        );
+        let spawned = particles.emit_continuous(&huge, 0.0, 0.0, 1.0e9, &mut accumulator);
+        assert_eq!(spawned, 8);
         assert!((0.0..1.0).contains(&accumulator));
     }
 
