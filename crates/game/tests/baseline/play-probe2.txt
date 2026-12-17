@@ -1,0 +1,24 @@
+delay 2 pending checksum 8671354671783516047 vs 5982179331443050784
+rear selected 311
+rear ordered 311
+group 100 idle moving attacking exact [1, 310, 0, 1]
+group 200 idle moving attacking exact [1, 310, 0, 1]
+group 300 idle moving attacking exact [1, 310, 0, 1]
+Move { x: 40, y: 128 } distinct=2365 shared=548 max=Some(4)
+selected 1500
+tick 1 displaced 580 idle/move/attack/hiddenExplored [0, 1166, 334, 2] leftmost Some((67, 107)) checksum 12875014190658186006
+tick 2 displaced 1108 idle/move/attack/hiddenExplored [72, 1166, 262, 0] leftmost Some((67, 103)) checksum 10199290961045920266
+tick 30 displaced 1414 idle/move/attack/hiddenExplored [43, 1161, 271, 7] leftmost Some((53, 115)) checksum 548183735572913255
+tick 180 displaced 1327 idle/move/attack/hiddenExplored [30, 1160, 191, 91] leftmost Some((36, 124)) checksum 15089129357508544258
+AttackMove { x: 40, y: 128 } distinct=2365 shared=548 max=Some(4)
+selected 1500
+tick 1 displaced 580 idle/move/attack/hiddenExplored [0, 1166, 334, 2] leftmost Some((67, 107)) checksum 12875014190658186006
+tick 2 displaced 1108 idle/move/attack/hiddenExplored [72, 1166, 262, 0] leftmost Some((67, 103)) checksum 10199290961045920266
+tick 30 displaced 1414 idle/move/attack/hiddenExplored [43, 1161, 271, 7] leftmost Some((53, 115)) checksum 548183735572913255
+tick 180 displaced 1327 idle/move/attack/hiddenExplored [30, 1160, 191, 91] leftmost Some((36, 124)) checksum 15089129357508544258
+Stop distinct=2365 shared=548 max=Some(4)
+selected 1500
+tick 1 displaced 0 idle/move/attack/hiddenExplored [1156, 0, 344, 0] leftmost Some((68, 102)) checksum 7477719103660924748
+tick 2 displaced 100 idle/move/attack/hiddenExplored [1231, 0, 269, 0] leftmost Some((68, 102)) checksum 12869932177968274423
+tick 30 displaced 213 idle/move/attack/hiddenExplored [1190, 0, 287, 4] leftmost Some((68, 102)) checksum 1333769277660970973
+tick 180 displaced 126 idle/move/attack/hiddenExplored [1213, 0, 158, 90] leftmost Some((68, 102)) checksum 7120776275709344731

@@ -1,0 +1,89 @@
+// Temporary diagnostic. Run as a notmacro-game example.
+use notmacro_engine::prelude::Position;
+use notmacro_game::world::*;
+use std::collections::BTreeMap;
+fn main() {
+    let mut a = Game::new(0x12345678);
+    let mut b = Game::new(0x12345678);
+    for _ in 0..10 {
+        a.tick();
+        b.tick();
+    }
+    a.push_local_command(PlayerCommand::Stop);
+    println!(
+        "delay {} pending checksum {} vs {}",
+        a.command_delay(),
+        a.checksum(),
+        b.checksum()
+    );
+    let mut c = Game::new(0x12345678);
+    println!("rear selected {}", c.select_in_rect(68, 100, 79, 156));
+    println!("rear ordered {}", c.issue_move(40, 128));
+    for i in 1..=300 {
+        c.tick();
+        if i % 100 == 0 {
+            let mut counts = [0; 4];
+            for (p, s, o) in c.ecs().query::<(&Position, &Selected, &Order)>().iter() {
+                if s.0 {
+                    counts[match o {
+                        Order::Idle => 0,
+                        Order::MoveTo { .. } => 1,
+                        Order::Attack { .. } => 2,
+                    }] += 1;
+                    if p.x == 40 && p.y == 128 {
+                        counts[3] += 1;
+                    }
+                }
+            }
+            println!("group {i} idle moving attacking exact {counts:?}");
+        }
+    }
+    for cmd in [
+        PlayerCommand::Move { x: 40, y: 128 },
+        PlayerCommand::AttackMove { x: 40, y: 128 },
+        PlayerCommand::Stop,
+    ] {
+        let mut g = Game::new(0x12345678);
+        let mut tiles = BTreeMap::new();
+        g.for_each_sprite(|s| *tiles.entry((s.x as i32, s.y as i32)).or_insert(0usize) += 1);
+        println!(
+            "{cmd:?} distinct={} shared={} max={:?}",
+            tiles.len(),
+            tiles.values().filter(|n| **n > 1).count(),
+            tiles.values().max()
+        );
+        println!("selected {}", g.select_in_rect(0, 0, 255, 255));
+        g.push_command(cmd);
+        let mut before = BTreeMap::new();
+        g.for_each_sprite(|s| {
+            before.insert(s.id, (s.x, s.y));
+        });
+        for tick in 1..=180 {
+            g.tick();
+            if [1, 2, 30, 180].contains(&tick) {
+                let mut stats = [0; 4];
+                let mut pos = Vec::new();
+                for (p, t, o) in g.ecs().query::<(&Position, &Team, &Order)>().iter() {
+                    if t.0 == 0 {
+                        stats[match o {
+                            Order::Idle => 0,
+                            Order::MoveTo { .. } => 1,
+                            Order::Attack { .. } => 2,
+                        }] += 1;
+                        pos.push((p.x, p.y));
+                    } else if !g.is_visible(p.x, p.y) && g.is_explored(p.x, p.y) {
+                        stats[3] += 1;
+                    }
+                }
+                let mut displaced = 0;
+                g.for_each_sprite(|s| {
+                    if s.selected && before.get(&s.id) != Some(&(s.x, s.y)) {
+                        displaced += 1;
+                    }
+                });
+                pos.sort();
+                println!("tick {tick} displaced {displaced} idle/move/attack/hiddenExplored {:?} leftmost {:?} checksum {:?}",stats,pos.first(),g.checksum());
+            }
+        }
+    }
+}
