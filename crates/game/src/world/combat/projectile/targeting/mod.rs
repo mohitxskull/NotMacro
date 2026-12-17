@@ -1,4 +1,4 @@
-//! Nearest-enemy selection and integer square root.
+//! Nearest-enemy selection, integer line of sight and integer square root.
 
 use notmacro_engine::prelude::{Grid, Position, SpatialIndex};
 
@@ -6,11 +6,13 @@ use crate::world::map::{MAP_H, MAP_W};
 use crate::world::scratch::{SpatialEntry, QUERY_CELL, SPATIAL_BLOCKS_H, SPATIAL_BLOCKS_W};
 use crate::world::{StableId, Team, TEAM_COUNT};
 
-/// The legacy 3x3-block query footprint that defines combat behaviour.
+/// The legacy 3x3-block query footprint used by the projectile sweep.
 ///
 /// The historical broadphase queried a 3x3 block of 16-tile cells around a
-/// position; the spatial index is finer now, but every consumer must consider
-/// exactly the entries in that rectangle for the simulation to stay identical.
+/// position; the projectile sweep still intersects the segment's cell box with
+/// it. Target acquisition no longer uses it: [`QueryRect::disc`] derives the
+/// candidate bounds from the acquisition radius, so the result cannot depend
+/// on which 16-tile block the shooter happens to stand in.
 ///
 /// Bounds are in tiles. Consumers compare them against grid cell coordinates,
 /// which assumes one-tile cells (the game's broadphase grid); with coarser
@@ -24,7 +26,7 @@ pub(super) struct QueryRect {
 }
 
 impl QueryRect {
-    /// The footprint around `pos`, clamped to the map, in grid cells.
+    /// The legacy footprint around `pos`, clamped to the map, in grid cells.
     pub(super) fn around(pos: Position) -> Self {
         let bx = pos.x.div_euclid(QUERY_CELL).clamp(0, SPATIAL_BLOCKS_W - 1) * QUERY_CELL;
         let by = pos.y.div_euclid(QUERY_CELL).clamp(0, SPATIAL_BLOCKS_H - 1) * QUERY_CELL;
@@ -33,6 +35,23 @@ impl QueryRect {
             max_cx: (bx + 2 * QUERY_CELL - 1).min(MAP_W - 1),
             min_cy: (by - QUERY_CELL).max(0),
             max_cy: (by + 2 * QUERY_CELL - 1).min(MAP_H - 1),
+        }
+    }
+
+    /// The bounding box of the disc of `radius` tiles around `pos`, clamped to
+    /// the map.
+    ///
+    /// This is the acquisition footprint: every tile within `radius` of `pos`
+    /// is inside the box, independent of block alignment. The box may be empty
+    /// (`min > max`) when `pos` lies far outside the map; [`Self::contains`] is
+    /// then false everywhere.
+    pub(super) fn disc(pos: Position, radius: i32) -> Self {
+        let radius = radius.max(0);
+        Self {
+            min_cx: pos.x.saturating_sub(radius).max(0),
+            max_cx: pos.x.saturating_add(radius).min(MAP_W - 1),
+            min_cy: pos.y.saturating_sub(radius).max(0),
+            max_cy: pos.y.saturating_add(radius).min(MAP_H - 1),
         }
     }
 
@@ -54,7 +73,7 @@ impl QueryRect {
             .max(self.max_cy - cy)
     }
 
-    /// The legacy block range `(min_x, max_x, min_y, max_y)` covered.
+    /// The block range `(min_x, max_x, min_y, max_y)` covered.
     fn block_range(&self) -> (i32, i32, i32, i32) {
         (
             self.min_cx / QUERY_CELL,
@@ -68,8 +87,8 @@ impl QueryRect {
     /// rectangle) holding an enemy, or `None` when the rectangle has none.
     ///
     /// Chebyshev distance is a lower bound on Euclidean distance, so a value
-    /// above the sight range proves there is no candidate, and the value minus
-    /// one bounds the first ring that can contain one.
+    /// above the acquisition radius proves there is no candidate, and the value
+    /// minus one bounds the first ring that can contain one.
     fn nearest_enemy_block(&self, team_blocks: &[u32], pos: Position, team: Team) -> Option<i32> {
         let (bx0, bx1, by0, by1) = self.block_range();
         let mut best: Option<i32> = None;
@@ -111,56 +130,87 @@ fn axis_distance(value: i32, lo: i32, hi: i32) -> i32 {
     distance.min(i64::from(i32::MAX)) as i32
 }
 
-/// Folds one candidate entry into the running minimum.
-///
-/// Ties on distance are broken by stable id, so the result never depends on the
-/// order the entries were visited in.
-fn consider_entry(
-    entry: &SpatialEntry,
+/// One acquisition search: the running nearest candidate and the sight test.
+struct Search<'a, F: Fn(i32, i32) -> bool> {
     pos: Position,
     team: Team,
+    /// Squared acquisition radius.
     limit: i64,
-    best: &mut Option<(i64, StableId)>,
-) {
-    if entry.team == team {
-        return;
+    grid: &'a SpatialIndex<SpatialEntry>,
+    /// Whether an in-bounds tile blocks line of sight.
+    blocked: &'a F,
+    best: Option<(i64, StableId)>,
+}
+
+impl<F: Fn(i32, i32) -> bool> Search<'_, F> {
+    /// Folds one candidate entry into the running minimum.
+    ///
+    /// Ties on distance are broken by stable id, so the result never depends on
+    /// the order the entries were visited in. A candidate with no line of sight
+    /// is rejected without updating the bound: a farther visible enemy may
+    /// still be the answer.
+    fn consider(&mut self, entry: &SpatialEntry) {
+        if entry.team == self.team {
+            return;
+        }
+        let distance = self.pos.distance_squared(entry.pos);
+        if distance > self.limit {
+            return;
+        }
+        let candidate = (distance, entry.stable);
+        // Only a candidate that could beat the running best needs the sight
+        // test: entries arrive in ring order, so most are already too far.
+        if self.best.is_some_and(|current| {
+            candidate.0 > current.0 || (candidate.0 == current.0 && candidate.1 >= current.1)
+        }) {
+            return;
+        }
+        if !line_of_sight(self.pos, entry.pos, self.blocked) {
+            return;
+        }
+        self.best = Some(candidate);
     }
-    let distance = pos.distance_squared(entry.pos);
-    if distance > limit {
-        return;
-    }
-    let candidate = (distance, entry.stable);
-    if best.is_none_or(|current| {
-        candidate.0 < current.0 || (candidate.0 == current.0 && candidate.1 < current.1)
-    }) {
-        *best = Some(candidate);
+
+    /// Visits one cell of the acquisition rings, keeping the running minimum.
+    fn scan_cell(&mut self, geometry: Grid, cell_x: i32, cell_y: i32) {
+        let bound = self.best.map_or(self.limit, |(distance, _)| distance);
+        if geometry.cell_distance_sq((self.pos.x, self.pos.y), cell_x, cell_y) > bound {
+            return;
+        }
+        let cell = geometry.cell_offset(cell_x, cell_y);
+        for entry in self.grid.cell_contiguous(cell) {
+            self.consider(entry);
+        }
     }
 }
 
-/// The nearest enemy within `range` tiles of `pos`, if any.
+/// The nearest visible enemy within `range` tiles of `pos`, if any.
 ///
 /// Walks the broadphase grid ring by ring, from the query cell outward, inside
-/// the same query rectangle the historical 3x3 block scan covered. A ring is
-/// skipped once its closest possible point is farther than the best candidate
-/// found so far, so the scan cost follows the distance to the nearest enemy
-/// rather than the total unit density. Because every entry that could tie or
-/// beat the current best is still visited, the result is exactly the minimum
-/// over the same candidates with the same `(distance, stable id)` tie-break.
+/// the radius disc's bounding box. A ring is skipped once its closest possible
+/// point is farther than the best visible candidate found so far, so the scan
+/// cost follows the distance to the nearest enemy rather than the total unit
+/// density. Because every entry that could tie or beat the current best is
+/// still visited, the result is exactly the minimum over the disc with the same
+/// `(distance, stable id)` tie-break.
+///
+/// `blocked(x, y)` reports whether an in-bounds tile blocks line of sight;
+/// there is no radar or team spotting, so a unit only targets what it can see.
 pub(super) fn nearest_enemy(
     pos: Position,
     team: Team,
     grid: &SpatialIndex<SpatialEntry>,
     team_blocks: &[u32],
     range: i32,
+    blocked: &impl Fn(i32, i32) -> bool,
 ) -> Option<StableId> {
-    let limit = range as i64 * range as i64;
     let geometry = grid.grid();
-    let rect = QueryRect::around(pos);
+    let rect = QueryRect::disc(pos, range);
 
-    // Chebyshev distance to the nearest enemy block is a lower bound on
-    // Euclidean distance to any enemy in the rectangle. It rejects the common
-    // "nothing in range yet" query in nine block reads, and skips the rings
-    // that provably cannot hold an enemy.
+    // The per-team block counts are only a cheap early-out: Chebyshev distance
+    // to the nearest enemy block is a lower bound on Euclidean distance to any
+    // enemy in the rectangle, so an empty (or too distant) block neighbourhood
+    // rejects the query in a few reads. The candidate set itself is the disc.
     let nearest_block = rect.nearest_enemy_block(team_blocks, pos, team)?;
     if nearest_block > range {
         return None;
@@ -168,7 +218,14 @@ pub(super) fn nearest_enemy(
 
     let (cx, cy) = geometry.cell_coords(pos.x, pos.y);
     let max_ring = rect.max_ring(cx, cy);
-    let mut best: Option<(i64, StableId)> = None;
+    let mut search = Search {
+        pos,
+        team,
+        limit: i64::from(range) * i64::from(range),
+        grid,
+        blocked,
+        best: None,
+    };
     let start_ring = (nearest_block - 1).max(0) / geometry.cell_size();
 
     let (min_cx, max_cx) = (rect.min_cx, rect.max_cx);
@@ -177,12 +234,12 @@ pub(super) fn nearest_enemy(
     for ring in start_ring..=max_ring {
         // Any cell in this ring is at least `(ring - 1) * cell_size` away.
         let lower = ((ring - 1).max(0) * geometry.cell_size()) as i64;
-        let bound = best.map_or(limit, |(distance, _)| distance);
+        let bound = search.best.map_or(search.limit, |(distance, _)| distance);
         if lower * lower > bound {
             break;
         }
         if ring == 0 {
-            scan_cell(geometry, grid, pos, team, limit, cx, cy, &mut best);
+            search.scan_cell(geometry, cx, cy);
             continue;
         }
         // Walk the ring in coordinates: no per-cell `cell_xy` divisions, and
@@ -194,7 +251,7 @@ pub(super) fn nearest_enemy(
             let from = (-ring).max(min_cx - cx);
             let to = ring.min(max_cx - cx);
             for dx in from..=to {
-                scan_cell(geometry, grid, pos, team, limit, cx + dx, edge_y, &mut best);
+                search.scan_cell(geometry, cx + dx, edge_y);
             }
         }
         for edge_x in [cx - ring, cx + ring] {
@@ -204,34 +261,67 @@ pub(super) fn nearest_enemy(
             let from = (-ring + 1).max(min_cy - cy);
             let to = (ring - 1).min(max_cy - cy);
             for dy in from..=to {
-                scan_cell(geometry, grid, pos, team, limit, edge_x, cy + dy, &mut best);
+                search.scan_cell(geometry, edge_x, cy + dy);
             }
         }
     }
 
-    best.map(|(_, stable)| stable)
+    search.best.map(|(_, stable)| stable)
 }
 
-/// Visits one cell of the acquisition ring, keeping the running minimum.
-#[allow(clippy::too_many_arguments)]
-fn scan_cell(
-    geometry: Grid,
-    grid: &SpatialIndex<SpatialEntry>,
-    pos: Position,
-    team: Team,
-    limit: i64,
-    cell_x: i32,
-    cell_y: i32,
-    best: &mut Option<(i64, StableId)>,
-) {
-    let bound = best.map_or(limit, |(distance, _)| distance);
-    if geometry.cell_distance_sq((pos.x, pos.y), cell_x, cell_y) > bound {
-        return;
+/// Whether the straight segment between two tiles is clear of occluders.
+///
+/// Exact integer voxel traversal: the segment visits every cell it crosses, and
+/// a crossing exactly through a corner steps diagonally (the segment touches
+/// only that corner of the two skipped cells). Both endpoints are excluded, so
+/// a unit standing in a thicket, or a building target on its own opaque tile,
+/// is not blinded by itself. The endpoints are canonicalised first, so the
+/// answer is symmetric: A sees B exactly when B sees A.
+///
+/// `blocked` must report whether an in-bounds tile blocks sight, matching
+/// [`Game::blocks_sight`](crate::world::Game::blocks_sight): opaque terrain
+/// plus building tiles. All arithmetic is integer.
+pub(super) fn line_of_sight(
+    from: Position,
+    to: Position,
+    blocked: &impl Fn(i32, i32) -> bool,
+) -> bool {
+    let (from, to) = if (from.x, from.y) <= (to.x, to.y) {
+        (from, to)
+    } else {
+        (to, from)
+    };
+    let dx = i64::from(to.x) - i64::from(from.x);
+    let dy = i64::from(to.y) - i64::from(from.y);
+    let adx = dx.abs();
+    let ady = dy.abs();
+    let step_x = dx.signum() as i32;
+    let step_y = dy.signum() as i32;
+    let (mut x, mut y) = (from.x, from.y);
+    // Steps taken so far on each axis. The next boundary crossing is at
+    // `(steps + 1/2) / length`, so comparing `(2*nx+1)*ady` with
+    // `(2*ny+1)*adx` orders the two crossings exactly.
+    let (mut nx, mut ny) = (0i64, 0i64);
+    while x != to.x || y != to.y {
+        let cross_x = (2 * nx + 1) * ady;
+        let cross_y = (2 * ny + 1) * adx;
+        if cross_x < cross_y {
+            nx += 1;
+            x += step_x;
+        } else if cross_y < cross_x {
+            ny += 1;
+            y += step_y;
+        } else {
+            nx += 1;
+            ny += 1;
+            x += step_x;
+            y += step_y;
+        }
+        if (x != to.x || y != to.y) && blocked(x, y) {
+            return false;
+        }
     }
-    let cell = geometry.cell_offset(cell_x, cell_y);
-    for entry in grid.cell_contiguous(cell) {
-        consider_entry(entry, pos, team, limit, best);
-    }
+    true
 }
 
 /// Integer square root (floor). No floating point.

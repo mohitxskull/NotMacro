@@ -133,6 +133,14 @@ pub(crate) struct Scratch {
     pub cooldowns: Vec<(Entity, u32)>,
     /// Shots decided this tick.
     pub shots: Vec<Shot>,
+    /// Per-tile sight blockers for the combat pass: opaque terrain (forest)
+    /// plus building tiles, rebuilt at the start of the pass.
+    ///
+    /// The fog pass keeps the same information, but it runs after combat, so
+    /// its state is a tick stale here. A flat table makes each step of a
+    /// line-of-sight check one indexed read instead of a terrain decode plus a
+    /// binary search over buildings.
+    pub combat_opaque: Vec<bool>,
     /// Impacts resolved after the projectile pass.
     pub impacts: Vec<ProjectileImpact>,
     /// Expired projectile entities, with their stable ids.
@@ -224,6 +232,7 @@ impl Scratch {
             new_targets: Vec::new(),
             cooldowns: Vec::new(),
             shots: Vec::new(),
+            combat_opaque: vec![false; tiles],
             impacts: Vec::new(),
             expired: Vec::new(),
 

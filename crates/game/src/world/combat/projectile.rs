@@ -2,6 +2,24 @@
 //!
 //! All per-tick working sets live in [`Scratch`](crate::world::scratch::Scratch)
 //! and are cleared/reused instead of reallocated.
+//!
+//! Engagement policy as implemented here (`r` is the unit's firing range and
+//! `p = max(r, VISION)` its perception radius):
+//!
+//! | intent         | acquires | retains | chases | fires |
+//! |----------------|----------|---------|--------|-------|
+//! | `Idle`         | `p`      | `2r`    | yes    | yes   |
+//! | `AttackMoveTo` | `p`      | `2r`    | yes    | yes   |
+//! | `MoveTo`       | `r`      | `r`     | never  | yes   |
+//! | `Hold`         | `p`      | `r`     | never  | yes   |
+//!
+//! Acquisition and shots require line of sight: opaque terrain (forest) or a
+//! building tile blocks. There is no radar or team spotting, so a unit only
+//! targets what it can actually see. `p <= 2r`, so a chasing unit never
+//! acquires a target it would immediately drop. Non-chasing units retain only
+//! what they can fire at, so a stale distant target cannot block retaliation;
+//! once cleared, acquisition deterministically re-picks the nearest visible
+//! enemy, so the written target does not flip between ticks.
 
 use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{Health, Position, Velocity};
@@ -9,7 +27,9 @@ use notmacro_engine::prelude::{Health, Position, Velocity};
 use super::damage::{attack_cooldown, attack_damage, attack_range, unit_kind_code};
 use crate::world::buildings::Building;
 use crate::world::events::GameEvent;
+use crate::world::fog::VISION;
 use crate::world::identity::{take_stable_id, track_entity};
+use crate::world::map::{in_bounds, tile_index, tile_occludes};
 use crate::world::scratch::{block_index, SpatialEntry};
 use crate::world::{
     AttackCooldown, CombatTarget, Game, Order, Projectile, StableId, Team, UnitKind, TEAM_COUNT,
@@ -21,9 +41,18 @@ mod targeting;
 
 use hit::nearest_swept_hit;
 use homing::homing_velocity;
-use targeting::{integer_sqrt, nearest_enemy, QueryRect};
+use targeting::{integer_sqrt, line_of_sight, nearest_enemy, QueryRect};
 
-const ACQUIRE_SIGHT: i32 = 24;
+/// Farthest a unit perceives an enemy: `max(attack_range, VISION)`.
+///
+/// Sight is the base perception radius, extended only when the weapon outranges
+/// it (the tank's 13-tile gun against a 12-tile sight). Infantry 12, tank 13.
+/// This is the acquisition radius of intents that chase; it is always inside
+/// the 2x-range chase cap, so an acquired target is never dropped immediately.
+fn acquire_radius(kind: UnitKind) -> i32 {
+    attack_range(kind).max(VISION)
+}
+
 /// Projectile speed in 1/16 tile units per tick (4 tiles/tick).
 const PROJECTILE_SPEED_FX: i64 = 64;
 const PROJECTILE_TTL: u32 = 32;
@@ -101,6 +130,7 @@ impl Game {
                 scratch,
                 events,
                 identity,
+                world,
                 ..
             } = self;
 
@@ -121,6 +151,25 @@ impl Game {
             {
                 scratch.positions.insert(stable.get(), pos);
             }
+
+            // Per-tile sight blockers for this pass, matching
+            // `Game::blocks_sight`: opaque terrain (forest) plus every building
+            // tile. The fog pass keeps the same information but runs after
+            // combat, so its state is a tick stale; rebuilding a flat table is
+            // cheap and makes each line-of-sight step one indexed read.
+            for (index, &tile) in world.tiles.iter().enumerate() {
+                scratch.combat_opaque[index] = tile_occludes(tile);
+            }
+            for (pos, _) in ecs.query::<(&Position, &Building)>().iter() {
+                if in_bounds(pos.x, pos.y) {
+                    scratch.combat_opaque[tile_index(pos.x, pos.y)] = true;
+                }
+            }
+
+            // There is no radar or team spotting: a unit only targets what it
+            // can actually see.
+            let opaque: &[bool] = &scratch.combat_opaque;
+            let occluded = move |x: i32, y: i32| in_bounds(x, y) && opaque[tile_index(x, y)];
 
             scratch.new_targets.clear();
             scratch.cooldowns.clear();
@@ -155,14 +204,25 @@ impl Game {
                 let chase_cap = range * 2;
                 let mut current = target.0;
 
-                // Retain the target only while it is alive, present and inside
-                // the chase cap; fire when it is also inside firing range.
+                // Retain radius per intent: intents that chase keep a target
+                // out to the chase cap they would pursue; non-chasing intents
+                // (`MoveTo`, `Hold`) keep one only while they can fire at it, so
+                // a stale distant target can never block retaliation.
+                let retain = match *order {
+                    Order::Idle | Order::AttackMoveTo { .. } => chase_cap,
+                    Order::MoveTo { .. } | Order::Hold => range,
+                };
+
+                // Retain only a live, visible target inside the retain radius;
+                // fire when it is also inside firing range.
                 if let Some(id) = current {
                     match scratch.positions.get(id.get()) {
                         None => current = None,
                         Some(target_pos) => {
                             let distance = pos.distance_squared(target_pos);
-                            if distance > chase_cap * chase_cap {
+                            if distance > retain * retain
+                                || !line_of_sight(*pos, target_pos, &occluded)
+                            {
                                 current = None;
                             } else if distance <= range * range && cooldown.0 == 0 {
                                 scratch.shots.push((*stable, *pos, id, *team, *kind));
@@ -172,17 +232,16 @@ impl Game {
                     }
                 }
 
-                // Acquire only with no usable target. `MoveTo` keeps travelling,
-                // so it looks no farther than its own firing range; `Hold` never
-                // chases, so it may look across the whole sight radius; the
-                // chasing intents are capped at the chase cap they would
-                // immediately drop a target beyond.
+                // Acquire only with no usable target. Chasing intents search
+                // the unit's perception radius (always inside their chase cap).
+                // `MoveTo` keeps travelling and only engages what it can fire
+                // at; `Hold` never chases but may look across perception, then
+                // re-evaluates it every tick because it only retains in range.
                 if current.is_none() {
-                    let radius = match *order {
+                    let acquire = match *order {
                         Order::MoveTo { .. } => attack_range(*kind),
-                        Order::Hold => ACQUIRE_SIGHT,
-                        Order::Idle | Order::AttackMoveTo { .. } => {
-                            ACQUIRE_SIGHT.min(chase_cap as i32)
+                        Order::Hold | Order::Idle | Order::AttackMoveTo { .. } => {
+                            acquire_radius(*kind)
                         }
                     };
                     current = nearest_enemy(
@@ -190,7 +249,8 @@ impl Game {
                         *team,
                         &scratch.spatial,
                         &scratch.spatial_team_blocks,
-                        radius,
+                        acquire,
+                        &occluded,
                     );
                 }
 
