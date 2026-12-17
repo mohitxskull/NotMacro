@@ -284,16 +284,23 @@ fn all_systems_soak() {
         }
     }
     // The main game may have run past `ticks` (the checkpoint continuation
-    // advances it), so compare the replay against the log prefix it covers.
+    // advances it) and the replay stops at the first terminal tick, so compare
+    // against the log prefix the replay actually covered.
+    let covered = replayed.sim().tick;
     let expected_log: Vec<(u64, PlayerCommand)> = game
         .command_log()
         .iter()
-        .filter(|(tick, _)| *tick <= ticks)
+        .filter(|(tick, _)| *tick <= covered)
         .copied()
         .collect();
     assert_eq!(
         expected_log.as_slice(),
         replayed.command_log(),
-        "the replay applied a different command log"
+        "the replay applied a different command log up to tick {covered}"
+    );
+    assert_eq!(
+        replayed.outcome(),
+        game.outcome(),
+        "the replay must reach the same result as the session it replays"
     );
 }
