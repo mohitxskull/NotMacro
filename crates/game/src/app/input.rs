@@ -9,7 +9,7 @@ use notmacro_engine::prelude::{Camera2D, Engine, KeyCode, MouseButton, Vec2};
 use notmacro_game::world::{PlayerCommand, MAP_H, MAP_W};
 
 use super::events::Modifiers;
-use super::state::{AppState, TILE};
+use super::state::{AppState, BuildMode, TILE};
 
 /// Number of 64-bit words in [`KeySet`].
 ///
@@ -214,6 +214,42 @@ pub(super) fn apply_pointer(
         }
         _ => None,
     }
+}
+
+/// Applies one mouse transition while a build mode is active.
+///
+/// A left press starts the click and a left release on (near) the same world
+/// point issues [`PlayerCommand::Build`] at the release tile. Other buttons and
+/// long drags are ignored, and the mode stays active so several buildings can
+/// be placed until Escape cancels it. The simulation still validates cost,
+/// bounds and occupancy.
+pub(super) fn apply_build_pointer(
+    mode: BuildMode,
+    drag_start: &mut Option<Vec2>,
+    button: MouseButton,
+    pressed: bool,
+    position: Vec2,
+    camera: &Camera2D,
+    viewport: Vec2,
+) -> Option<PlayerCommand> {
+    if button != MouseButton::Left {
+        return None;
+    }
+    let world = camera.screen_to_world(position.x, position.y, viewport.x, viewport.y);
+    if pressed {
+        *drag_start = Some(world);
+        return None;
+    }
+    let start = drag_start.take()?;
+    if (world - start).length() >= DRAG_THRESHOLD {
+        return None;
+    }
+    let (x, y) = world_to_tile(world);
+    Some(PlayerCommand::Build {
+        x,
+        y,
+        kind: mode.kind_code(),
+    })
 }
 
 /// Pans and zooms the camera from this frame's input, clamps its visible

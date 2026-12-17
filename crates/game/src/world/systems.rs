@@ -7,6 +7,7 @@ use notmacro_engine::prelude::Velocity;
 
 use super::commands::{BUILD_BARRACKS, BUILD_HQ};
 use super::map::in_bounds;
+use super::production::QueueOutcome;
 use super::{
     BuildingKind, CombatTarget, Game, GameOutcome, Order, PlayerCommand, Selected, Team, AI_TEAM,
     PLAYER_TEAM,
@@ -16,6 +17,23 @@ use super::{
 pub(super) const HQ_COST: i32 = 200;
 /// Mineral cost of placing a barracks through [`PlayerCommand::Build`].
 pub(super) const BARRACKS_COST: i32 = 100;
+
+/// Building kind for a [`PlayerCommand::Build`] code.
+fn building_kind(code: u8) -> Option<BuildingKind> {
+    match code {
+        BUILD_HQ => Some(BuildingKind::Hq),
+        BUILD_BARRACKS => Some(BuildingKind::Barracks),
+        _ => None,
+    }
+}
+
+/// Mineral cost of a building kind.
+fn building_cost(kind: BuildingKind) -> i32 {
+    match kind {
+        BuildingKind::Hq => HQ_COST,
+        BuildingKind::Barracks => BARRACKS_COST,
+    }
+}
 
 impl Game {
     /// Runs one fixed tick: queued commands first, then the explicit
@@ -34,6 +52,24 @@ impl Game {
         }
     }
 
+    /// Whether a [`PlayerCommand::Build`] for `kind` at `(x, y)` would be
+    /// accepted right now (valid kind, in bounds, free tile, affordable).
+    ///
+    /// Read-only: the placement ghost uses it and it never spends or spawns.
+    pub fn can_build_at(&self, x: i32, y: i32, kind: u8) -> bool {
+        building_kind(kind).is_some_and(|kind| self.build_allowed(x, y, kind))
+    }
+
+    fn build_allowed(&self, x: i32, y: i32, kind: BuildingKind) -> bool {
+        in_bounds(x, y)
+            && !self.tile_occupied(x, y)
+            && self
+                .economy
+                .resources
+                .get(PLAYER_TEAM as usize)
+                .is_some_and(|pool| pool.can_afford(building_cost(kind)))
+    }
+
     fn apply_command(&mut self, command: PlayerCommand) {
         match command {
             PlayerCommand::Select { x0, y0, x1, y1 } => {
@@ -43,7 +79,16 @@ impl Game {
                 self.issue_move(x, y);
             }
             PlayerCommand::Queue { kind } => {
-                let _ = self.queue_unit(PLAYER_TEAM, kind);
+                // `queue_unit` publishes the outcome (accepted, or rejected
+                // with its reason) on the build-event stream for the HUD. The
+                // exhaustive match keeps the command path from silently
+                // dropping a future outcome.
+                match self.queue_unit(PLAYER_TEAM, kind) {
+                    QueueOutcome::Queued => {}
+                    QueueOutcome::NoBarracks
+                    | QueueOutcome::QueueFull
+                    | QueueOutcome::InsufficientMinerals => {}
+                }
             }
             PlayerCommand::AttackMove { x, y } => {
                 // Attack-move is its own durable intent: it engages on the way
@@ -74,40 +119,25 @@ impl Game {
                 }
             }
             PlayerCommand::Build { x, y, kind } => {
-                let kind = match kind {
-                    BUILD_HQ => BuildingKind::Hq,
-                    BUILD_BARRACKS => BuildingKind::Barracks,
-                    _ => return,
-                };
-                let cost = match kind {
-                    BuildingKind::Hq => HQ_COST,
-                    BuildingKind::Barracks => BARRACKS_COST,
-                };
-                let affordable = self
-                    .economy
-                    .resources
-                    .get(PLAYER_TEAM as usize)
-                    .is_some_and(|pool| pool.can_afford(cost));
-                if !affordable {
+                let Some(kind) = building_kind(kind) else {
                     return;
-                }
+                };
                 // A replay, a network peer or a restored save can carry any
-                // i32: reject out-of-map placement before spending, instead
-                // of spawning a building whose position later overflows
-                // map indexing.
-                if !in_bounds(x, y) {
+                // i32, and a tile may already be taken: validate bounds,
+                // occupancy and cost before spending anything.
+                if !self.build_allowed(x, y, kind) {
                     return;
                 }
-                // One structure per tile: a second building on the same tile
-                // would double that tile's income (or production). Reject an
-                // occupied tile before spending.
-                if self.tile_occupied(x, y) {
-                    return;
-                }
+                let cost = building_cost(kind);
                 if let Some(pool) = self.economy.resources.get_mut(PLAYER_TEAM as usize) {
                     pool.spend(cost);
                 }
                 self.spawn_building(kind, PLAYER_TEAM, x, y);
+            }
+            PlayerCommand::CancelProduction => {
+                // Front order only: the orders behind it keep their place.
+                // An empty queue is a documented no-op, never a panic.
+                self.cancel_production(PLAYER_TEAM);
             }
         }
     }

@@ -14,7 +14,8 @@ use notmacro_game::world::PLAYER_TEAM;
 pub(super) use entities::draw_entities;
 pub(super) use lighting::scene_lights;
 pub(super) use overlays::{
-    draw_destination_marker, draw_projectiles, draw_selection_box, DestinationMarker,
+    draw_build_ghost, draw_destination_marker, draw_projectiles, draw_selection_box,
+    DestinationMarker,
 };
 pub(super) use particles::{draw_particles, spawn_build_particles, spawn_event_particles};
 pub(super) use terrain::draw_terrain;

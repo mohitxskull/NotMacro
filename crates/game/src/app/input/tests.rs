@@ -1,11 +1,11 @@
 //! Unit tests for the input reducers and the camera helpers.
 
 use notmacro_engine::prelude::{Camera2D, KeyCode, MouseButton, Vec2};
-use notmacro_game::world::PlayerCommand;
+use notmacro_game::world::{Game, PlayerCommand, BUILD_BARRACKS, PLAYER_TEAM};
 
-use super::{apply_pointer, center_bounds, map_max, zoom_factor, KeySet};
+use super::{apply_build_pointer, apply_pointer, center_bounds, map_max, zoom_factor, KeySet};
 use crate::app::events::{InputEvent, InputQueue, Modifiers};
-use crate::app::state::TILE;
+use crate::app::state::{BuildMode, TILE};
 
 fn modifiers(shift: bool) -> Modifiers {
     Modifiers {
@@ -110,6 +110,81 @@ fn a_short_drag_is_a_click_on_the_pressed_tile() {
             y1: 0,
         }),
         "below the threshold the press tile is selected, not the release tile"
+    );
+}
+
+/// Resolves one left click at world point `world` through the build reducer.
+fn build_click(mode: BuildMode, world: Vec2) -> Option<PlayerCommand> {
+    let camera = Camera2D::new(Vec2::ZERO, 1.0);
+    let viewport = Vec2::new(800.0, 600.0);
+    // The camera centres the viewport on its position.
+    let position = world + viewport * 0.5;
+    let mut drag = None;
+    assert_eq!(
+        apply_build_pointer(
+            mode,
+            &mut drag,
+            MouseButton::Left,
+            true,
+            position,
+            &camera,
+            viewport,
+        ),
+        None
+    );
+    apply_build_pointer(
+        mode,
+        &mut drag,
+        MouseButton::Left,
+        false,
+        position,
+        &camera,
+        viewport,
+    )
+}
+
+#[test]
+fn build_mode_click_spends_spawns_and_rejects_an_occupied_tile() {
+    let mut game = Game::new(5);
+    // Find a tile the simulation itself considers buildable.
+    let (x, y) = (0..64)
+        .flat_map(|y| (0..64).map(move |x| (x, y)))
+        .find(|&(x, y)| game.can_build_at(x, y, BUILD_BARRACKS))
+        .expect("a free buildable tile near the corner");
+    let center = Vec2::new(x as f32 * TILE + TILE * 0.5, y as f32 * TILE + TILE * 0.5);
+
+    let command = build_click(BuildMode::Barracks, center).expect("a click issues Build");
+    assert_eq!(
+        command,
+        PlayerCommand::Build {
+            x,
+            y,
+            kind: BUILD_BARRACKS
+        }
+    );
+
+    let buildings = game.building_count(PLAYER_TEAM);
+    let minerals = game.resources(PLAYER_TEAM).minerals();
+    game.push_command(command);
+    game.tick();
+    assert_eq!(game.building_count(PLAYER_TEAM), buildings + 1, "spawns");
+    assert!(
+        game.resources(PLAYER_TEAM).minerals() < minerals,
+        "a successful build spends"
+    );
+
+    // The same tile is now occupied: the binding still issues the command,
+    // but the simulation rejects it without spending.
+    let occupied = build_click(BuildMode::Barracks, center).expect("a click issues Build");
+    let buildings = game.building_count(PLAYER_TEAM);
+    let minerals = game.resources(PLAYER_TEAM).minerals();
+    game.push_command(occupied);
+    game.tick();
+    assert_eq!(game.building_count(PLAYER_TEAM), buildings, "no spawn");
+    assert_eq!(
+        game.resources(PLAYER_TEAM).minerals(),
+        minerals,
+        "a rejected build must not spend"
     );
 }
 

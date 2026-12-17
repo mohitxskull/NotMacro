@@ -137,7 +137,9 @@ pub(crate) fn spawn_build_particles(particles: &mut Particles, events: &[BuildEv
                 particles.emit(&EXPLOSION, px, py);
                 particles.emit(&UNIT_DEBRIS, px, py);
             }
-            BuildEvent::UnitQueued { .. } | BuildEvent::InsufficientResources { .. } => {}
+            BuildEvent::UnitQueued { .. }
+            | BuildEvent::QueueRejected { .. }
+            | BuildEvent::ProductionCancelled { .. } => {}
         }
     }
 }

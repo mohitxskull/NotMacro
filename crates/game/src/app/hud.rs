@@ -2,9 +2,10 @@
 
 use notmacro_engine::prelude::{Camera2D, Renderer, Sample, Vec2};
 use notmacro_game::world::UnitKind;
-use notmacro_game::world::{Game, PLAYER_TEAM};
+use notmacro_game::world::{unit_cost, Game, MAX_QUEUE, PLAYER_TEAM};
 
 use super::assets::Assets;
+use super::state::{BuildMode, QueueNote};
 use super::ui;
 
 /// Inputs that determine the bottom-left HUD text.
@@ -16,10 +17,12 @@ struct HudInputs {
     minerals: i32,
     queue: usize,
     buildings: usize,
+    barracks: usize,
     production: Option<(UnitKind, u32)>,
     selected: usize,
     order: Option<(bool, i32, i32)>,
-    queue_note: Option<&'static str>,
+    queue_note: Option<QueueNote>,
+    build_mode: Option<BuildMode>,
 }
 
 /// Presentation feedback for the current frame, gathered by the draw pass.
@@ -27,8 +30,10 @@ struct HudInputs {
 pub(super) struct HudFeedback {
     /// Active move/attack-move destination as `(attack_move, x, y)`.
     pub(super) order: Option<(bool, i32, i32)>,
-    /// One-frame production acknowledgment.
-    pub(super) queue_note: Option<&'static str>,
+    /// Short-lived production acknowledgment.
+    pub(super) queue_note: Option<QueueNote>,
+    /// Active building-placement mode, for the hint line.
+    pub(super) build_mode: Option<BuildMode>,
 }
 
 /// Live counters shown in the top-left debug overlay.
@@ -83,19 +88,41 @@ impl HudCache {
                 minerals,
                 queue,
                 buildings,
+                barracks,
                 production,
                 selected,
                 order,
                 queue_note,
+                build_mode: _,
             } = inputs;
-            self.hud_status =
-                format!("MIN: {minerals}  QUEUE: {queue}  BLD: {buildings}  SEL: {selected}");
-            self.hud_production = match production {
-                Some((kind, remaining)) => format!("PROD: {} {}T", unit_label(kind), remaining),
-                None => "PROD: IDLE".to_string(),
+            self.hud_status = format!(
+                "MIN: {minerals}  QUEUE: {queue}/{MAX_QUEUE}  BLD: {buildings}  SEL: {selected}"
+            );
+            // The blocked state is derived from the same authoritative queue
+            // and building counts, never from extra hashed state.
+            let blocked = if barracks == 0 {
+                "  BARRACKS REQUIRED"
+            } else if queue >= MAX_QUEUE {
+                "  QUEUE FULL"
+            } else {
+                ""
             };
+            let production_line = match production {
+                Some((kind, remaining)) => format!(
+                    "PROD: {} {}T  COST {}",
+                    unit_label(kind),
+                    remaining,
+                    unit_cost(kind)
+                ),
+                None => format!(
+                    "PROD: IDLE  INF {}  TANK {}",
+                    unit_cost(UnitKind::Infantry),
+                    unit_cost(UnitKind::Tank)
+                ),
+            };
+            self.hud_production = format!("{production_line}{blocked}");
             self.hud_order = match (queue_note, order) {
-                (Some(note), _) => note.to_string(),
+                (Some(note), _) => note.text(),
                 (None, Some((true, x, y))) => format!("ORDER: ATTACK-MOVE ({x},{y})"),
                 (None, Some((false, x, y))) => format!("ORDER: MOVE ({x},{y})"),
                 (None, None) => "ORDER: NONE".to_string(),
@@ -221,12 +248,18 @@ pub(super) fn draw_game_hud(
         minerals: resources.minerals(),
         queue: game.queue_len(PLAYER_TEAM),
         buildings: game.building_count(PLAYER_TEAM),
+        barracks: game.barracks_count(PLAYER_TEAM),
         production,
         selected: selected_count(game),
         order: feedback.order,
         queue_note: feedback.queue_note,
+        build_mode: feedback.build_mode,
     });
-    let hint = "1 INFANTRY  2 TANK  ESC PAUSE";
+    let hint = match feedback.build_mode {
+        Some(BuildMode::Barracks) => "BUILD BARRACKS: LMB PLACE  ESC CANCEL",
+        Some(BuildMode::Hq) => "BUILD HQ: LMB PLACE  ESC CANCEL",
+        None => "1 INFANTRY  2 TANK  B BUILD  C CANCEL  ESC PAUSE",
+    };
 
     ui::text(
         renderer,
@@ -302,16 +335,18 @@ mod tests {
     fn inputs(
         selected: usize,
         order: Option<(bool, i32, i32)>,
-        queue_note: Option<&'static str>,
+        queue_note: Option<QueueNote>,
     ) -> HudInputs {
         HudInputs {
             minerals: 100,
             queue: 0,
             buildings: 1,
+            barracks: 1,
             production: None,
             selected,
             order,
             queue_note,
+            build_mode: None,
         }
     }
 
@@ -341,10 +376,16 @@ mod tests {
         assert_eq!(attacked, "ORDER: ATTACK-MOVE (7,8)");
 
         let queued = cache
-            .hud(inputs(1, Some((true, 7, 8)), Some("QUEUE: ACCEPTED")))
+            .hud(inputs(1, Some((true, 7, 8)), Some(QueueNote::Accepted)))
             .2
             .to_string();
         assert_eq!(queued, "QUEUE: ACCEPTED", "a queue outcome wins the line");
+
+        let rejected = cache
+            .hud(inputs(1, None, Some(QueueNote::NeedMinerals(20))))
+            .2
+            .to_string();
+        assert_eq!(rejected, "QUEUE: NEED 20 MINERALS");
 
         let idle = cache.hud(inputs(1, None, None)).2.to_string();
         assert_eq!(idle, "ORDER: NONE");

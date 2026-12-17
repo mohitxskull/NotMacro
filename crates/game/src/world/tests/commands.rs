@@ -118,6 +118,7 @@ fn player_command_round_trips() {
         PlayerCommand::Queue {
             kind: UnitKind::Tank,
         },
+        PlayerCommand::CancelProduction,
     ] {
         let bytes = command.to_bytes();
         assert_eq!(PlayerCommand::from_bytes(&bytes), Ok(command));

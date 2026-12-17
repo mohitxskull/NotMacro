@@ -10,7 +10,10 @@ use notmacro_game::world::{BuildEvent, GameEvent, GameOutcome, PlayerCommand, PL
 use super::events::{InputEvent, InputQueue};
 use super::input::{self, FrameInput};
 use super::screen::Screen;
-use super::state::{finish_recording, push_command, queue_hotkey, start_replay, AppState, TILE};
+use super::state::{
+    finish_recording, push_command, queue_hotkey, start_replay, AppState, BuildMode, QueueNote,
+    QueueNoteState, TILE,
+};
 use super::{persistence_ui, render};
 
 mod draw;
@@ -43,8 +46,13 @@ fn event_sfx(event: &GameEvent) -> (u8, f32, f32) {
 /// snapshot instead.
 fn handle_key(state: &mut AppState, key: KeyCode) {
     match key {
-        // Escape is the pause key during play, exits a replay, and P mirrors
-        // the pause toggle.
+        // Escape first leaves build mode; only then does it act as the pause
+        // key during play, replay exit, or P's mirror of the pause toggle.
+        KeyCode::Escape if state.build_mode.is_some() => {
+            state.build_mode = None;
+            state.drag_start = None;
+            return;
+        }
         KeyCode::Escape | KeyCode::KeyP => {
             state.screen = match state.screen {
                 Screen::Playing => Screen::Paused,
@@ -57,6 +65,13 @@ fn handle_key(state: &mut AppState, key: KeyCode) {
         KeyCode::Digit1 if state.screen.is_playing() => queue_hotkey(state, UnitKind::Infantry),
         KeyCode::Digit2 if state.screen.is_playing() => queue_hotkey(state, UnitKind::Tank),
         KeyCode::KeyX if state.screen.is_playing() => push_command(state, PlayerCommand::Stop),
+        KeyCode::KeyB if state.screen.is_playing() => {
+            state.build_mode = Some(BuildMode::Barracks);
+        }
+        KeyCode::KeyH if state.screen.is_playing() => state.build_mode = Some(BuildMode::Hq),
+        KeyCode::KeyC if state.screen.is_playing() => {
+            push_command(state, PlayerCommand::CancelProduction);
+        }
         KeyCode::F2 => {
             state.particles_enabled = !state.particles_enabled;
             if !state.particles_enabled {
@@ -102,15 +117,27 @@ fn drain_events(state: &mut AppState, queue: &mut InputQueue, viewport: Vec2, cu
             } => {
                 // Menus own their clicks; world gestures only exist in play.
                 if state.screen.is_playing() {
-                    if let Some(command) = input::apply_pointer(
-                        &mut state.drag_start,
-                        button,
-                        pressed,
-                        position,
-                        modifiers,
-                        &state.camera,
-                        viewport,
-                    ) {
+                    let command = match state.build_mode {
+                        Some(mode) => input::apply_build_pointer(
+                            mode,
+                            &mut state.drag_start,
+                            button,
+                            pressed,
+                            position,
+                            &state.camera,
+                            viewport,
+                        ),
+                        None => input::apply_pointer(
+                            &mut state.drag_start,
+                            button,
+                            pressed,
+                            position,
+                            modifiers,
+                            &state.camera,
+                            viewport,
+                        ),
+                    };
+                    if let Some(command) = command {
                         push_command(state, command);
                     }
                 }
@@ -291,8 +318,18 @@ pub(super) fn update(engine: &mut Engine, state: &mut AppState, queue: &mut Inpu
             | BuildEvent::BuildingDestroyed { team, x, y, .. } => {
                 team == PLAYER_TEAM || game.is_visible(x as i32, y as i32)
             }
-            BuildEvent::UnitQueued { .. } | BuildEvent::InsufficientResources { .. } => true,
+            BuildEvent::UnitQueued { .. }
+            | BuildEvent::QueueRejected { .. }
+            | BuildEvent::ProductionCancelled { .. } => true,
         });
+    }
+    // Remember the last player production acknowledgment for a few ticks so
+    // the HUD can still show it after this frame's events are drained.
+    let tick = state.game.sim().tick;
+    for event in &state.build_events {
+        if let Some(note) = QueueNote::from_event(*event) {
+            state.queue_note = Some(QueueNoteState::new(note, tick));
+        }
     }
     if state.particles_enabled {
         render::spawn_event_particles(&mut state.particles, &state.events);
@@ -342,7 +379,7 @@ pub(super) fn update(engine: &mut Engine, state: &mut AppState, queue: &mut Inpu
                     state.camera.position().y,
                 );
             }
-            BuildEvent::InsufficientResources { .. } => {}
+            BuildEvent::QueueRejected { .. } | BuildEvent::ProductionCancelled { .. } => {}
         }
     }
     state.audio.update();

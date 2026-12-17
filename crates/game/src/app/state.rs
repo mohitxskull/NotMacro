@@ -6,8 +6,11 @@ use notmacro_engine::prelude::{
     Audio, Camera2D, Engine, LightMap, Particles, PostProcess, Renderer, Replay, ReplayPlayer,
     ReplayRecorder, Resources, Vec2,
 };
-use notmacro_game::world::{BuildEvent, GameEvent, UnitKind};
-use notmacro_game::world::{Game, PlayerCommand};
+use notmacro_game::world::Game;
+use notmacro_game::world::{
+    unit_cost, BuildEvent, GameEvent, PlayerCommand, QueueOutcome, UnitKind, BUILD_BARRACKS,
+    BUILD_HQ, PLAYER_TEAM,
+};
 
 use super::assets::Assets;
 use super::hud::HudCache;
@@ -33,6 +36,91 @@ pub(super) const PARTICLE_CAPACITY: usize = 2048;
 /// Deliberately unrelated to the simulation seed: particles must never draw
 /// from (or perturb) the simulation RNG.
 pub(super) const PARTICLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Active building-placement mode.
+///
+/// While set, the next left click issues [`PlayerCommand::Build`] at the
+/// cursor tile instead of a selection. Presentation only: the simulation
+/// validates cost, bounds and occupancy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BuildMode {
+    Hq,
+    Barracks,
+}
+
+impl BuildMode {
+    /// Stable code carried by [`PlayerCommand::Build`].
+    pub(super) fn kind_code(self) -> u8 {
+        match self {
+            BuildMode::Hq => BUILD_HQ,
+            BuildMode::Barracks => BUILD_BARRACKS,
+        }
+    }
+}
+
+/// Short-lived production acknowledgment shown in the HUD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueueNote {
+    Accepted,
+    NoBarracks,
+    QueueFull,
+    /// The requested unit costs this many minerals.
+    NeedMinerals(i32),
+    /// The cancelled order refunded this many minerals.
+    Cancelled(i32),
+}
+
+impl QueueNote {
+    /// HUD text for this acknowledgment.
+    pub(super) fn text(self) -> String {
+        match self {
+            Self::Accepted => "QUEUE: ACCEPTED".to_string(),
+            Self::NoBarracks => "QUEUE: BARRACKS REQUIRED".to_string(),
+            Self::QueueFull => "QUEUE: FULL".to_string(),
+            Self::NeedMinerals(cost) => format!("QUEUE: NEED {cost} MINERALS"),
+            Self::Cancelled(refund) => format!("QUEUE: CANCELLED (+{refund})"),
+        }
+    }
+
+    /// The note for a build event, when it concerns the player's production.
+    pub(super) fn from_event(event: BuildEvent) -> Option<Self> {
+        match event {
+            BuildEvent::UnitQueued { team, .. } if team == PLAYER_TEAM => Some(Self::Accepted),
+            BuildEvent::QueueRejected { team, reason, kind } if team == PLAYER_TEAM => match reason
+            {
+                QueueOutcome::NoBarracks => Some(Self::NoBarracks),
+                QueueOutcome::QueueFull => Some(Self::QueueFull),
+                QueueOutcome::InsufficientMinerals => Some(Self::NeedMinerals(unit_cost(kind))),
+                QueueOutcome::Queued => None,
+            },
+            BuildEvent::ProductionCancelled { team, kind } if team == PLAYER_TEAM => {
+                Some(Self::Cancelled(unit_cost(kind)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A [`QueueNote`] and the simulation tick it was recorded at.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct QueueNoteState {
+    note: QueueNote,
+    tick: u64,
+}
+
+impl QueueNoteState {
+    /// How long a note stays visible, in simulation ticks.
+    pub(super) const TICKS: u64 = 90;
+
+    pub(super) fn new(note: QueueNote, tick: u64) -> Self {
+        Self { note, tick }
+    }
+
+    /// The note while it is younger than [`Self::TICKS`].
+    pub(super) fn active(self, tick: u64) -> Option<QueueNote> {
+        (tick.saturating_sub(self.tick) < Self::TICKS).then_some(self.note)
+    }
+}
 
 /// Everything created on the GL thread inside `run_with`'s setup closure.
 pub(crate) struct AppState {
@@ -80,6 +168,10 @@ pub(crate) struct AppState {
     /// Short-lived destination feedback for the last move/attack-move order.
     /// Presentation only: never part of the simulation or its checksum.
     pub(super) destination: DestinationMarker,
+    /// Active build mode (`B` barracks, `H` HQ); `None` is normal selection.
+    pub(super) build_mode: Option<BuildMode>,
+    /// Last production acknowledgment, kept briefly on the HUD.
+    pub(super) queue_note: Option<QueueNoteState>,
     /// Live recording of the current session (`None` during playback).
     pub(super) recorder: Option<ReplayRecorder>,
     /// Sealed replay kept after the match ends (and across playback).
@@ -124,6 +216,8 @@ pub(super) fn restart(state: &mut AppState) {
     state.drag_start = None;
     state.prev_left = false;
     state.destination.clear();
+    state.build_mode = None;
+    state.queue_note = None;
     state.recorder = Some(ReplayRecorder::new(SEED));
     state.replay = None;
     state.playback = None;
@@ -174,6 +268,8 @@ pub(super) fn start_replay(state: &mut AppState) {
     state.drag_start = None;
     state.prev_left = false;
     state.destination.clear();
+    state.build_mode = None;
+    state.queue_note = None;
 }
 
 /// Queues one unit for the player via the command queue.

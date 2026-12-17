@@ -38,7 +38,9 @@ use notmacro_engine::prelude::{Ecs, Profiler, Simulation};
 
 pub use ai::{AiManager, AiPlan, AiState, AiSub, AI_TEAM};
 pub use buildings::{Building, BuildingKind};
-pub use commands::{CommandBuffer, CommandInbox, PlayerCommand, DEFAULT_COMMAND_DELAY};
+pub use commands::{
+    CommandBuffer, CommandInbox, PlayerCommand, BUILD_BARRACKS, BUILD_HQ, DEFAULT_COMMAND_DELAY,
+};
 pub use economy::{Resources, TEAM_COUNT};
 pub use entity::{
     AttackCooldown, CombatTarget, MoveGoal, Order, Projectile, Selected, Team, UnitKind,
@@ -48,7 +50,7 @@ pub use events::{BuildEvent, GameEvent};
 pub use identity::StableId;
 pub use map::{TileKind, MAP_H, MAP_W, TILE_DIRT, TILE_GRASS, TILE_ROAD};
 pub use pathfinding::TravelOutcome;
-pub use production::ProductionOrder;
+pub use production::{unit_cost, ProductionOrder, QueueOutcome, MAX_QUEUE};
 pub use units::PLAYER_TEAM;
 pub use view::{BuildingView, ProjectileView, SpriteView};
 

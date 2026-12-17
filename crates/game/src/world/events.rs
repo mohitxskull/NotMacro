@@ -1,6 +1,7 @@
 //! Audio-facing events and the event queues.
 
-use super::Game;
+use super::production::QueueOutcome;
+use super::{Game, UnitKind};
 
 /// Audio-facing events. Positions are world/tile coordinates converted to
 /// `f32` purely for stereo panning.
@@ -21,7 +22,7 @@ pub enum GameEvent {
 /// Kept separate from [`GameEvent`] so the existing audio match in the app
 /// keeps working unchanged; a later HUD pass can drain this queue for
 /// production feedback.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BuildEvent {
     /// A unit was accepted into a team's production queue.
     UnitQueued { team: u8, kind: u8 },
@@ -29,8 +30,17 @@ pub enum BuildEvent {
     UnitProduced { team: u8, x: f32, y: f32, kind: u8 },
     /// A building was destroyed.
     BuildingDestroyed { team: u8, x: f32, y: f32, kind: u8 },
-    /// A queue request was rejected because the team could not pay.
-    InsufficientResources { team: u8 },
+    /// A queue request was rejected. `reason` is never
+    /// [`QueueOutcome::Queued`]; `kind` is the unit that was requested.
+    QueueRejected {
+        team: u8,
+        reason: QueueOutcome,
+        kind: UnitKind,
+    },
+    /// The front production order was cancelled and its full cost refunded.
+    ///
+    /// Orders queued behind it are unaffected.
+    ProductionCancelled { team: u8, kind: UnitKind },
 }
 
 impl Game {

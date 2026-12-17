@@ -98,6 +98,51 @@ pub(crate) fn draw_selection_box(renderer: &mut Renderer, start: Vec2, end: Vec2
     }
 }
 
+/// Draws the unlit placement ghost for the active build mode.
+///
+/// `valid` mirrors the simulation's own checks (bounds, occupancy, cost), so
+/// the green tile never promises a placement the command would reject.
+pub(crate) fn draw_build_ghost(renderer: &mut Renderer, x: i32, y: i32, valid: bool) {
+    let color = if valid {
+        [0.35, 1.0, 0.45, 0.30]
+    } else {
+        [1.0, 0.35, 0.30, 0.30]
+    };
+    let edge = if valid {
+        [0.35, 1.0, 0.45, 0.95]
+    } else {
+        [1.0, 0.35, 0.30, 0.95]
+    };
+    let cx = x as f32 * TILE + TILE * 0.5;
+    let cy = y as f32 * TILE + TILE * 0.5;
+    renderer.submit(DrawCommand::Rect {
+        x: cx,
+        y: cy,
+        w: TILE,
+        h: TILE,
+        rotation: 0.0,
+        color,
+        layer: LAYER_OVERLAY,
+    });
+    let half = TILE * 0.5;
+    for (x1, y1, x2, y2) in [
+        (cx - half, cy - half, cx + half, cy - half),
+        (cx + half, cy - half, cx + half, cy + half),
+        (cx + half, cy + half, cx - half, cy + half),
+        (cx - half, cy + half, cx - half, cy - half),
+    ] {
+        renderer.submit(DrawCommand::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            thickness: 2.0,
+            color: edge,
+            layer: LAYER_OVERLAY,
+        });
+    }
+}
+
 /// Draws the unlit destination diamond for the last move/attack-move order.
 pub(crate) fn draw_destination_marker(
     marker: &DestinationMarker,

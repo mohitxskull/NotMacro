@@ -11,6 +11,7 @@ const TAG_QUEUE: u8 = 2;
 const TAG_ATTACK_MOVE: u8 = 3;
 const TAG_STOP: u8 = 4;
 const TAG_BUILD: u8 = 5;
+const TAG_CANCEL_PRODUCTION: u8 = 6;
 
 const KIND_INFANTRY: u8 = 0;
 const KIND_TANK: u8 = 1;
@@ -55,6 +56,7 @@ impl PlayerCommand {
                 }
                 writer.u8(kind);
             }
+            PlayerCommand::CancelProduction => writer.u8(TAG_CANCEL_PRODUCTION),
         }
         out
     }
@@ -94,6 +96,7 @@ impl PlayerCommand {
                 y: reader.i32()?,
                 kind: reader.u8()?,
             },
+            TAG_CANCEL_PRODUCTION => PlayerCommand::CancelProduction,
             tag => return Err(PersistenceError::InvalidTag { tag }),
         };
         reader.finish()?;
@@ -123,6 +126,7 @@ mod tests {
                 y: 0,
                 kind: BUILD_BARRACKS,
             },
+            PlayerCommand::CancelProduction,
         ] {
             let bytes = command.to_bytes();
             assert_eq!(PlayerCommand::from_bytes(&bytes), Ok(command));
@@ -162,6 +166,7 @@ mod tests {
                 y: 34,
                 kind: BUILD_BARRACKS,
             },
+            PlayerCommand::CancelProduction,
         ];
         let mut rng = 0xA5A5_1234_5678_9ABC;
         for _ in 0..1000 {

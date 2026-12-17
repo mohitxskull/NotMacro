@@ -5,8 +5,8 @@
 //! keep that file inside the source-size guard; behaviour is unchanged.
 
 use notmacro_engine::prelude::{Engine, Vec2};
-use notmacro_game::world::BuildEvent;
 
+use crate::app::input;
 use crate::app::render as world_render;
 use crate::app::screen::Screen;
 use crate::app::state::AppState;
@@ -121,6 +121,11 @@ pub(super) fn present(
             tick,
             &state.camera,
         );
+        if let Some(mode) = state.build_mode {
+            let (x, y) = input::world_to_tile(cursor_world);
+            let valid = state.game.can_build_at(x, y, mode.kind_code());
+            world_render::draw_build_ghost(&mut state.renderer, x, y, valid);
+        }
     }
 
     // Screen UI, drawn over the resolved frame so lighting and the post chain
@@ -154,15 +159,7 @@ pub(super) fn present(
                 );
             }
             let order = state.destination.active(tick);
-            let queue_note = state
-                .build_events
-                .iter()
-                .rev()
-                .find_map(|event| match event {
-                    BuildEvent::UnitQueued { .. } => Some("QUEUE: ACCEPTED"),
-                    BuildEvent::InsufficientResources { .. } => Some("QUEUE: NO MINERALS"),
-                    _ => None,
-                });
+            let queue_note = state.queue_note.and_then(|note| note.active(tick));
             hud::draw_game_hud(
                 &state.game,
                 &mut state.renderer,
@@ -170,7 +167,11 @@ pub(super) fn present(
                 &state.camera,
                 Vec2::new(w, h),
                 &mut state.hud_cache,
-                hud::HudFeedback { order, queue_note },
+                hud::HudFeedback {
+                    order,
+                    queue_note,
+                    build_mode: state.build_mode,
+                },
             );
             if matches!(state.screen, Screen::Replay) {
                 hud::draw_replay_banner(&mut state.renderer, &state.assets, &state.camera, w, h);

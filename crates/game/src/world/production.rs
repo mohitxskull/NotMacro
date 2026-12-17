@@ -20,6 +20,24 @@ pub const TANK_BUILD_TICKS: u32 = 120;
 /// Maximum queued orders per team.
 pub const MAX_QUEUE: usize = 5;
 
+/// Result of trying to queue one unit.
+///
+/// Returned by [`Game::queue_unit`] and the AI's shared queue helper. A
+/// rejection is also published on the presentation-facing
+/// [`BuildEvent`] stream so the HUD can explain it; it never changes
+/// simulation state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueOutcome {
+    /// The order was paid for and appended to the queue.
+    Queued,
+    /// The team has no living barracks.
+    NoBarracks,
+    /// The team's queue already holds [`MAX_QUEUE`] orders.
+    QueueFull,
+    /// The team cannot pay the unit's cost.
+    InsufficientMinerals,
+}
+
 /// One queued unit, counting down in ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProductionOrder {
@@ -54,9 +72,11 @@ pub(super) fn kind_code(kind: UnitKind) -> u8 {
 impl Game {
     /// Queues one unit for `team`.
     ///
-    /// Fails (returns `false`) when the team has no barracks, the queue is
-    /// full, or the team cannot afford the unit. Costs are paid up front.
-    pub fn queue_unit(&mut self, team: u8, kind: UnitKind) -> bool {
+    /// Rejects with [`QueueOutcome::NoBarracks`] when the team has no
+    /// barracks, [`QueueOutcome::QueueFull`] when its queue is full, or
+    /// [`QueueOutcome::InsufficientMinerals`] when it cannot afford the unit.
+    /// Costs are paid up front only on [`QueueOutcome::Queued`].
+    pub fn queue_unit(&mut self, team: u8, kind: UnitKind) -> QueueOutcome {
         queue_unit_in(
             &self.ecs,
             &mut self.economy.queues,
@@ -65,6 +85,43 @@ impl Game {
             team,
             kind,
         )
+    }
+
+    /// Cancels the front order for `team`, refunding exactly what was paid.
+    ///
+    /// Only the order currently being built is removed: orders queued behind
+    /// it keep their place and their paid cost. Returns `false` and does
+    /// nothing when the queue is empty or the team is unknown, so a cancel
+    /// command can never panic on an empty queue.
+    pub fn cancel_production(&mut self, team: u8) -> bool {
+        let index = team as usize;
+        let Some(queue) = self.economy.queues.get_mut(index) else {
+            return false;
+        };
+        let Some(order) = queue.pop_front() else {
+            return false;
+        };
+        if let Some(pool) = self.economy.resources.get_mut(index) {
+            pool.add(unit_cost(order.kind));
+        }
+        self.build_events.push(BuildEvent::ProductionCancelled {
+            team,
+            kind: order.kind,
+        });
+        true
+    }
+
+    /// Number of living barracks owned by `team`.
+    pub fn barracks_count(&self, team: u8) -> usize {
+        self.building_count_kind(team, BuildingKind::Barracks)
+    }
+
+    /// Whether `team` has paid orders but no barracks left to advance them.
+    ///
+    /// The orders stay queued (and paid for) until a barracks is rebuilt; this
+    /// read-only query lets the HUD say so without hashing any extra state.
+    pub fn production_blocked(&self, team: u8) -> bool {
+        self.queue_len(team) > 0 && self.barracks_count(team) == 0
     }
 
     /// Number of orders waiting in `team`'s queue.
@@ -140,8 +197,11 @@ impl Game {
 
 /// Queues one unit for `team`, shared by [`Game`] and the AI's disjoint view.
 ///
-/// Fails (returns `false`) when the team has no barracks, the queue is full,
-/// or the team cannot afford the unit. Costs are paid up front.
+/// Rejects with [`QueueOutcome::NoBarracks`] when the team has no barracks,
+/// [`QueueOutcome::QueueFull`] when the queue is full, or
+/// [`QueueOutcome::InsufficientMinerals`] when the team cannot afford the unit.
+/// Costs are paid up front only on [`QueueOutcome::Queued`]. Every rejection is
+/// also published as a [`BuildEvent::QueueRejected`] (presentation only).
 pub(crate) fn queue_unit_in(
     ecs: &Ecs,
     queues: &mut [VecDeque<ProductionOrder>; TEAM_COUNT],
@@ -149,27 +209,35 @@ pub(crate) fn queue_unit_in(
     build_events: &mut Vec<BuildEvent>,
     team: u8,
     kind: UnitKind,
-) -> bool {
+) -> QueueOutcome {
     let index = team as usize;
-    if index >= TEAM_COUNT {
-        return false;
-    }
+    let Some(queue) = queues.get_mut(index) else {
+        // An unknown team has no barracks; there is nothing to index either.
+        return QueueOutcome::NoBarracks;
+    };
+    let reject = |build_events: &mut Vec<BuildEvent>, outcome| {
+        build_events.push(BuildEvent::QueueRejected {
+            team,
+            reason: outcome,
+            kind,
+        });
+        outcome
+    };
     if buildings::count_buildings_of_kind(ecs, team, BuildingKind::Barracks) == 0 {
-        return false;
+        return reject(build_events, QueueOutcome::NoBarracks);
     }
-    if queues[index].len() >= MAX_QUEUE {
-        return false;
+    if queue.len() >= MAX_QUEUE {
+        return reject(build_events, QueueOutcome::QueueFull);
     }
     let cost = unit_cost(kind);
     if !resources
         .get(index)
         .is_some_and(|pool| pool.can_afford(cost))
     {
-        build_events.push(BuildEvent::InsufficientResources { team });
-        return false;
+        return reject(build_events, QueueOutcome::InsufficientMinerals);
     }
     resources[index].spend(cost);
-    queues[index].push_back(ProductionOrder {
+    queue.push_back(ProductionOrder {
         kind,
         remaining: build_ticks(kind),
     });
@@ -177,5 +245,5 @@ pub(crate) fn queue_unit_in(
         team,
         kind: kind_code(kind),
     });
-    true
+    QueueOutcome::Queued
 }

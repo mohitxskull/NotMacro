@@ -57,6 +57,8 @@ pub(super) fn setup(engine: &mut Engine) -> AppState {
         debug_overlay: false,
         hud_cache: HudCache::default(),
         destination: Default::default(),
+        build_mode: None,
+        queue_note: None,
         recorder: Some(ReplayRecorder::new(SEED)),
         replay: None,
         playback: None,

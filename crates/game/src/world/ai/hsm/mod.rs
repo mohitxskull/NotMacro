@@ -12,7 +12,7 @@ use crate::world::buildings::{count_buildings_of_kind, lowest_building, Building
 use crate::world::economy::{Resources, TEAM_COUNT};
 use crate::world::events::BuildEvent;
 use crate::world::pathfinding::{ensure_flow_in, FlowField};
-use crate::world::production::{queue_unit_in, ProductionOrder};
+use crate::world::production::{queue_unit_in, ProductionOrder, QueueOutcome};
 use crate::world::{Game, GameOutcome, UnitKind};
 
 mod resume;
@@ -69,7 +69,8 @@ impl AiWorld<'_> {
         lowest_building(self.ecs, team, kind)
     }
 
-    pub(super) fn queue_unit(&mut self, team: u8, kind: UnitKind) -> bool {
+    /// Queues one unit; AI callers may ignore the typed outcome.
+    pub(super) fn queue_unit(&mut self, team: u8, kind: UnitKind) -> QueueOutcome {
         queue_unit_in(
             &*self.ecs,
             &mut *self.queues,

@@ -14,6 +14,7 @@
 //! AttackMove { x, y }       tag 3  i32 x2
 //! Stop                      tag 4
 //! Build { x, y, kind }      tag 5  i32 x2, u8 (0 HQ, 1 barracks)
+//! CancelProduction          tag 6
 //! ```
 
 mod buffer;

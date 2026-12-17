@@ -28,6 +28,11 @@ pub enum PlayerCommand {
     /// `kind` is `BUILD_HQ` or `BUILD_BARRACKS`. The command is ignored when
     /// the player cannot afford it.
     Build { x: i32, y: i32, kind: u8 },
+    /// Cancel the front production order and refund its full paid cost.
+    ///
+    /// Orders queued behind it keep their place and their paid cost. An empty
+    /// queue is a no-op.
+    CancelProduction,
 }
 
 impl Game {
