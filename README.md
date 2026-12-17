@@ -72,8 +72,10 @@ committed so a checkout builds the same dependency graph.
 | `F6` | Export the recorded replay |
 | `R` | Replay the finished match (game-over screen) |
 
-The debug overlay (top-left) shows FPS, live entity count, simulation tick,
-projectile count and zoom; `F3` adds the per-system profile panel.
+The control help line follows the current screen (live play, replay or
+paused). `F3` toggles the debug overlay (top-left: FPS, live entity count,
+simulation tick, projectile count and zoom) together with the per-system
+profile panel.
 
 ## Tests
 

@@ -8,7 +8,7 @@ use notmacro_engine::prelude::{Engine, Vec2};
 
 use crate::app::input;
 use crate::app::render as world_render;
-use crate::app::screen::Screen;
+use crate::app::screen::{HelpMode, Screen};
 use crate::app::state::AppState;
 use crate::app::{hud, overlays};
 
@@ -121,7 +121,12 @@ pub(super) fn present(
             tick,
             &state.camera,
         );
-        if let Some(mode) = state.build_mode {
+        // The ghost is a placement preview for a live command; it must not
+        // hover over the pause or replay view.
+        if let Some(mode) = state
+            .build_mode
+            .filter(|_| state.screen.world_commands_enabled())
+        {
             let (x, y) = input::world_to_tile(cursor_world);
             let valid = state.game.can_build_at(x, y, mode.kind_code());
             world_render::draw_build_ghost(&mut state.renderer, x, y, valid);
@@ -132,7 +137,7 @@ pub(super) fn present(
     // never darken or distort text.
     match state.screen {
         Screen::Menu => overlays::draw_menu(engine, state, w, h, mouse, clicked),
-        Screen::Playing | Screen::Replay => {
+        Screen::Playing | Screen::Replay | Screen::Paused => {
             hud::draw_overlay(
                 &mut state.renderer,
                 &state.assets,
@@ -146,6 +151,10 @@ pub(super) fn present(
                     zoom: state.camera.zoom(),
                 },
                 &mut state.hud_cache,
+                hud::OverlayOptions {
+                    help: HelpMode::for_screen(state.screen),
+                    debug: state.debug_overlay,
+                },
             );
             if state.debug_overlay {
                 let samples = state.game.profiler().report();
@@ -158,28 +167,46 @@ pub(super) fn present(
                     &samples,
                 );
             }
-            let order = state.destination.active(tick);
-            let queue_note = state.queue_note.and_then(|note| note.active(tick));
-            hud::draw_game_hud(
-                &state.game,
+            if state.screen != Screen::Paused {
+                let order = state.destination.active(tick);
+                let queue_note = state.queue_note.and_then(|note| note.active(tick));
+                hud::draw_game_hud(
+                    &state.game,
+                    &mut state.renderer,
+                    &state.assets,
+                    &state.camera,
+                    Vec2::new(w, h),
+                    &mut state.hud_cache,
+                    hud::HudFeedback {
+                        order,
+                        queue_note,
+                        build_mode: state.build_mode,
+                        help: HelpMode::for_screen(state.screen),
+                    },
+                );
+            }
+            if matches!(state.screen, Screen::Replay) {
+                hud::draw_replay_banner(&mut state.renderer, &state.assets, &state.camera, w, h);
+            }
+            if matches!(state.screen, Screen::Paused) {
+                overlays::draw_pause(engine, state, w, h, mouse, clicked);
+            }
+        }
+        Screen::GameOver(outcome) => {
+            overlays::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
+        }
+    }
+    // Persistence feedback is presentation-only and belongs on every screen
+    // that shows the world, including pause and game over.
+    if state.screen.shows_world() {
+        if let Some(note) = state.status_note.as_ref() {
+            hud::draw_status_note(
                 &mut state.renderer,
                 &state.assets,
                 &state.camera,
                 Vec2::new(w, h),
-                &mut state.hud_cache,
-                hud::HudFeedback {
-                    order,
-                    queue_note,
-                    build_mode: state.build_mode,
-                },
+                note,
             );
-            if matches!(state.screen, Screen::Replay) {
-                hud::draw_replay_banner(&mut state.renderer, &state.assets, &state.camera, w, h);
-            }
-        }
-        Screen::Paused => overlays::draw_pause(engine, state, w, h, mouse, clicked),
-        Screen::GameOver(outcome) => {
-            overlays::draw_game_over(engine, state, outcome, w, h, mouse, clicked)
         }
     }
     let gl = engine.context().gl();

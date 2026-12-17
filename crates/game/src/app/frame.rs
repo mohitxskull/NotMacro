@@ -11,8 +11,8 @@ use super::events::{InputEvent, InputQueue};
 use super::input::{self, FrameInput};
 use super::screen::Screen;
 use super::state::{
-    finish_recording, push_command, queue_hotkey, start_replay, AppState, BuildMode, QueueNote,
-    QueueNoteState, TILE,
+    finish_recording, leave_replay, push_command, queue_hotkey, reproducible_checksum,
+    start_replay, AppState, BuildMode, QueueNote, QueueNoteState, TILE,
 };
 use super::{persistence_ui, render};
 
@@ -54,12 +54,12 @@ fn handle_key(state: &mut AppState, key: KeyCode) {
             return;
         }
         KeyCode::Escape | KeyCode::KeyP => {
-            state.screen = match state.screen {
-                Screen::Playing => Screen::Paused,
-                Screen::Paused => Screen::Playing,
-                Screen::Replay => Screen::GameOver(state.game.outcome()),
-                other => other,
-            };
+            match state.screen {
+                Screen::Playing => state.screen = Screen::Paused,
+                Screen::Paused => state.screen = Screen::Playing,
+                Screen::Replay => leave_replay(state),
+                _ => {}
+            }
             state.drag_start = None;
         }
         KeyCode::Digit1 if state.screen.is_playing() => queue_hotkey(state, UnitKind::Infantry),
@@ -116,7 +116,7 @@ fn drain_events(state: &mut AppState, queue: &mut InputQueue, viewport: Vec2, cu
                 modifiers,
             } => {
                 // Menus own their clicks; world gestures only exist in play.
-                if state.screen.is_playing() {
+                if state.screen.world_commands_enabled() {
                     let command = match state.build_mode {
                         Some(mode) => input::apply_build_pointer(
                             mode,
@@ -143,7 +143,8 @@ fn drain_events(state: &mut AppState, queue: &mut InputQueue, viewport: Vec2, cu
                 }
             }
             InputEvent::Wheel { delta } => {
-                if state.screen.is_playing() {
+                // Zooming is a camera action, so a replay spectator keeps it.
+                if state.screen.camera_enabled() {
                     input::apply_wheel_zoom(state, delta, cursor, viewport);
                 }
             }
@@ -174,6 +175,11 @@ pub(super) fn update(engine: &mut Engine, state: &mut AppState, queue: &mut Inpu
         state.fps = state.fps_frames as f32 / state.fps_accum;
         state.fps_accum = 0.0;
         state.fps_frames = 0;
+    }
+    if let Some(note) = state.status_note.as_mut() {
+        if !note.tick(dtf) {
+            state.status_note = None;
+        }
     }
 
     // 2. Viewport.
@@ -224,16 +230,12 @@ pub(super) fn update(engine: &mut Engine, state: &mut AppState, queue: &mut Inpu
                         if !tick.is_multiple_of(CHECKSUM_INTERVAL) {
                             return;
                         }
-                        // The checksum includes the pending-command inbox, and
-                        // playback schedules commands just in time, so only a
-                        // tick with an empty inbox is reproducible by the
-                        // replay. Sampling others would report false mismatches.
-                        if game.pending_commands().next().is_some() {
-                            return;
-                        }
-                        let checksum = game.checksum();
-                        if let Some(recorder) = state.recorder.as_mut() {
-                            recorder.record_checksum(tick, checksum);
+                        // One shared policy (also used when loading): only a
+                        // tick whose inbox is empty is reproducible by playback.
+                        if let Some(checksum) = reproducible_checksum(game) {
+                            if let Some(recorder) = state.recorder.as_mut() {
+                                recorder.record_checksum(tick, checksum);
+                            }
                         }
                     },
                 );
@@ -287,9 +289,9 @@ pub(super) fn update(engine: &mut Engine, state: &mut AppState, queue: &mut Inpu
                     }
                 }
                 if state.game.outcome() != GameOutcome::Ongoing {
-                    state.screen = Screen::GameOver(state.game.outcome());
-                    state.playback = None;
-                    state.drag_start = None;
+                    // Playback ended: return to the completed session's result
+                    // (never a synthesized Match Over for an ongoing replay).
+                    leave_replay(state);
                 }
             }
             _ => {}
@@ -337,8 +339,9 @@ pub(super) fn update(engine: &mut Engine, state: &mut AppState, queue: &mut Inpu
     }
     state.particles.update(dtf);
 
-    // 5. Camera pan / zoom (world interaction is disabled off-screen).
-    if state.screen.is_playing() {
+    // 5. Camera pan / zoom (world interaction is disabled off-screen, but a
+    //    replay is watched and keeps the camera).
+    if state.screen.camera_enabled() {
         input::update_camera(state, &held, dtf, viewport);
     } else {
         // Keep the smoothing target with the camera so resuming does not jump.

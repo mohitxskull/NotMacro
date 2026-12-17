@@ -62,6 +62,8 @@ pub(super) fn setup(engine: &mut Engine) -> AppState {
         recorder: Some(ReplayRecorder::new(SEED)),
         replay: None,
         playback: None,
+        replay_return: None,
+        status_note: None,
         events: Vec::new(),
         build_events: Vec::new(),
     }

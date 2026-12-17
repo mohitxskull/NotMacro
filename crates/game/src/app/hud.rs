@@ -5,7 +5,8 @@ use notmacro_game::world::UnitKind;
 use notmacro_game::world::{unit_cost, Game, MAX_QUEUE, PLAYER_TEAM};
 
 use super::assets::Assets;
-use super::state::{BuildMode, QueueNote};
+use super::screen::HelpMode;
+use super::state::{BuildMode, QueueNote, StatusNote};
 use super::ui;
 
 /// Inputs that determine the bottom-left HUD text.
@@ -26,7 +27,7 @@ struct HudInputs {
 }
 
 /// Presentation feedback for the current frame, gathered by the draw pass.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct HudFeedback {
     /// Active move/attack-move destination as `(attack_move, x, y)`.
     pub(super) order: Option<(bool, i32, i32)>,
@@ -34,6 +35,17 @@ pub(super) struct HudFeedback {
     pub(super) queue_note: Option<QueueNote>,
     /// Active building-placement mode, for the hint line.
     pub(super) build_mode: Option<BuildMode>,
+    /// Which control set the current screen accepts.
+    pub(super) help: HelpMode,
+}
+
+/// Presentation switches for the top-left overlay.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OverlayOptions {
+    /// Control help for the current screen.
+    pub(super) help: HelpMode,
+    /// `F3`: show the stats lines (the draw pass also gates the profile).
+    pub(super) debug: bool,
 }
 
 /// Live counters shown in the top-left debug overlay.
@@ -141,7 +153,11 @@ fn selected_count(game: &Game) -> usize {
     count
 }
 
-/// Draws the FPS/entity/tick stats, projectile/zoom info and the control help.
+/// Draws the optional debug stats, projectile/zoom info and the control help.
+///
+/// `debug` is the `F3` switch: it gates both the stats lines and (in the draw
+/// pass) the profile panel. The help line is not debug output, so it always
+/// reflects the current screen.
 pub(super) fn draw_overlay(
     renderer: &mut Renderer,
     assets: &Assets,
@@ -149,36 +165,64 @@ pub(super) fn draw_overlay(
     viewport: Vec2,
     stats: HudStats,
     cache: &mut HudCache,
+    options: OverlayOptions,
 ) {
-    let stats_line = cache.stats(stats.fps, stats.units, stats.tick);
+    if options.debug {
+        let stats_line = cache.stats(stats.fps, stats.units, stats.tick);
+        ui::text(
+            renderer,
+            assets,
+            camera,
+            viewport,
+            Vec2::new(8.0, 8.0),
+            ui::TextStyle::new(2.0, [1.0; 4]),
+            stats_line,
+        );
+        let info = cache.info(stats.projectiles, stats.zoom);
+        ui::text(
+            renderer,
+            assets,
+            camera,
+            viewport,
+            Vec2::new(8.0, 30.0),
+            ui::TextStyle::new(2.0, [0.8, 0.9, 1.0, 1.0]),
+            info,
+        );
+    }
     ui::text(
         renderer,
         assets,
         camera,
         viewport,
-        Vec2::new(8.0, 8.0),
-        ui::TextStyle::new(2.0, [1.0; 4]),
-        stats_line,
-    );
-    let info = cache.info(stats.projectiles, stats.zoom);
-    ui::text(
-        renderer,
-        assets,
-        camera,
-        viewport,
-        Vec2::new(8.0, 30.0),
-        ui::TextStyle::new(2.0, [0.8, 0.9, 1.0, 1.0]),
-        info,
-    );
-    let help = "WASD PAN  ZOOM -/+ AND WHEEL  LMB SELECT  RMB MOVE  1 INF  2 TANK  ESC PAUSE  F3 DEBUG  F5 SAVE  F9 LOAD  F6 REPLAY";
-    ui::text(
-        renderer,
-        assets,
-        camera,
-        viewport,
-        Vec2::new(8.0, 52.0),
+        Vec2::new(8.0, if options.debug { 52.0 } else { 8.0 }),
         ui::TextStyle::new(1.5, [0.75, 0.8, 0.85, 1.0]),
-        help,
+        options.help.text(),
+    );
+}
+
+/// Draws a short-lived save/load/export acknowledgment in the top-right.
+pub(super) fn draw_status_note(
+    renderer: &mut Renderer,
+    assets: &Assets,
+    camera: &Camera2D,
+    viewport: Vec2,
+    note: &StatusNote,
+) {
+    let scale = 2.0;
+    let color = if note.is_failure() {
+        [1.0, 0.55, 0.5, 1.0]
+    } else {
+        [0.6, 1.0, 0.7, 1.0]
+    };
+    let x = (viewport.x - ui::text_width(note.text(), scale) - 8.0).max(8.0);
+    ui::text(
+        renderer,
+        assets,
+        camera,
+        viewport,
+        Vec2::new(x, 8.0),
+        ui::TextStyle::new(scale, color),
+        note.text(),
     );
 }
 
@@ -255,10 +299,12 @@ pub(super) fn draw_game_hud(
         queue_note: feedback.queue_note,
         build_mode: feedback.build_mode,
     });
-    let hint = match feedback.build_mode {
-        Some(BuildMode::Barracks) => "BUILD BARRACKS: LMB PLACE  ESC CANCEL",
-        Some(BuildMode::Hq) => "BUILD HQ: LMB PLACE  ESC CANCEL",
-        None => "1 INFANTRY  2 TANK  B BUILD  C CANCEL  ESC PAUSE",
+    let hint = match (feedback.help, feedback.build_mode) {
+        (HelpMode::Replay, _) => "REPLAY: SPECTATOR  ESC EXIT",
+        (_, Some(BuildMode::Barracks)) => "BUILD BARRACKS: LMB PLACE  ESC CANCEL",
+        (_, Some(BuildMode::Hq)) => "BUILD HQ: LMB PLACE  ESC CANCEL",
+        (HelpMode::Paused, _) => "PAUSED  ESC RESUME",
+        (HelpMode::Play, None) => "1 INFANTRY  2 TANK  B BUILD  C CANCEL  ESC PAUSE",
     };
 
     ui::text(
@@ -329,65 +375,4 @@ fn unit_label(kind: UnitKind) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn inputs(
-        selected: usize,
-        order: Option<(bool, i32, i32)>,
-        queue_note: Option<QueueNote>,
-    ) -> HudInputs {
-        HudInputs {
-            minerals: 100,
-            queue: 0,
-            buildings: 1,
-            barracks: 1,
-            production: None,
-            selected,
-            order,
-            queue_note,
-            build_mode: None,
-        }
-    }
-
-    #[test]
-    fn hud_lines_rebuild_only_when_their_inputs_change() {
-        let mut cache = HudCache::default();
-        let first = cache.hud(inputs(3, None, None)).0.to_string();
-        let unchanged = cache.hud(inputs(3, None, None)).0.to_string();
-        assert_eq!(first, unchanged, "the cached string must be reused");
-        assert!(first.contains("SEL: 3"));
-
-        let changed = cache.hud(inputs(4, None, None)).0.to_string();
-        assert!(changed.contains("SEL: 4"));
-        assert_ne!(first, changed, "a new selection count must rebuild");
-    }
-
-    #[test]
-    fn order_line_prefers_queue_notes_and_shows_move_kind() {
-        let mut cache = HudCache::default();
-        let moved = cache
-            .hud(inputs(1, Some((false, 7, 8)), None))
-            .2
-            .to_string();
-        assert_eq!(moved, "ORDER: MOVE (7,8)");
-
-        let attacked = cache.hud(inputs(1, Some((true, 7, 8)), None)).2.to_string();
-        assert_eq!(attacked, "ORDER: ATTACK-MOVE (7,8)");
-
-        let queued = cache
-            .hud(inputs(1, Some((true, 7, 8)), Some(QueueNote::Accepted)))
-            .2
-            .to_string();
-        assert_eq!(queued, "QUEUE: ACCEPTED", "a queue outcome wins the line");
-
-        let rejected = cache
-            .hud(inputs(1, None, Some(QueueNote::NeedMinerals(20))))
-            .2
-            .to_string();
-        assert_eq!(rejected, "QUEUE: NEED 20 MINERALS");
-
-        let idle = cache.hud(inputs(1, None, None)).2.to_string();
-        assert_eq!(idle, "ORDER: NONE");
-    }
-}
+mod tests;

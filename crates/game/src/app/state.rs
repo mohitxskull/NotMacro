@@ -8,8 +8,8 @@ use notmacro_engine::prelude::{
 };
 use notmacro_game::world::Game;
 use notmacro_game::world::{
-    unit_cost, BuildEvent, GameEvent, PlayerCommand, QueueOutcome, UnitKind, BUILD_BARRACKS,
-    BUILD_HQ, PLAYER_TEAM,
+    unit_cost, BuildEvent, GameEvent, GameOutcome, PlayerCommand, QueueOutcome, UnitKind,
+    BUILD_BARRACKS, BUILD_HQ, PLAYER_TEAM,
 };
 
 use super::assets::Assets;
@@ -122,6 +122,56 @@ impl QueueNoteState {
     }
 }
 
+/// Short-lived persistence acknowledgment shown in the HUD.
+///
+/// Presentation only: it never touches the simulation and is aged by the
+/// frame delta, so it expires even while the world is paused.
+#[derive(Clone, Debug)]
+pub(super) struct StatusNote {
+    text: String,
+    failed: bool,
+    remaining: f32,
+}
+
+impl StatusNote {
+    /// How long a note stays visible, in seconds.
+    pub(super) const SECONDS: f32 = 3.0;
+
+    /// A success note.
+    pub(super) fn success(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            failed: false,
+            remaining: Self::SECONDS,
+        }
+    }
+
+    /// A failure note.
+    pub(super) fn failure(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            failed: true,
+            remaining: Self::SECONDS,
+        }
+    }
+
+    /// The line to draw.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether this reports a failure (drawn in red instead of green).
+    pub(super) fn is_failure(&self) -> bool {
+        self.failed
+    }
+
+    /// Ages the note by `dt`; returns whether it is still visible.
+    pub(super) fn tick(&mut self, dt: f32) -> bool {
+        self.remaining -= dt;
+        self.remaining > 0.0
+    }
+}
+
 /// Everything created on the GL thread inside `run_with`'s setup closure.
 pub(crate) struct AppState {
     pub(super) resources: Resources,
@@ -178,6 +228,13 @@ pub(crate) struct AppState {
     pub(super) replay: Option<Replay>,
     /// Active playback cursor while `Screen::Replay` is shown.
     pub(super) playback: Option<ReplayPlayer>,
+    /// Outcome of the completed session a replay was started from.
+    ///
+    /// Restored when playback ends, even if the replayed world is still
+    /// `Ongoing`: a replay is a spectator session, not a new match.
+    pub(super) replay_return: Option<GameOutcome>,
+    /// Last save/load/export acknowledgment, kept briefly on the HUD.
+    pub(super) status_note: Option<StatusNote>,
     /// Reusable buffers for the events drained each frame.
     pub(super) events: Vec<GameEvent>,
     pub(super) build_events: Vec<BuildEvent>,
@@ -216,11 +273,14 @@ pub(super) fn restart(state: &mut AppState) {
     state.drag_start = None;
     state.prev_left = false;
     state.destination.clear();
+    state.particles.clear();
     state.build_mode = None;
     state.queue_note = None;
     state.recorder = Some(ReplayRecorder::new(SEED));
     state.replay = None;
     state.playback = None;
+    state.replay_return = None;
+    state.status_note = None;
 }
 
 /// Schedules a command through the game's input-delay buffer and records it.
@@ -248,6 +308,20 @@ pub(super) fn push_command(state: &mut AppState, command: PlayerCommand) {
     state.game.push_local_command(command);
 }
 
+/// The checksum sample for the current tick, when playback can reproduce it.
+///
+/// The full-state checksum covers the pending-command inbox, but a replay
+/// injects commands only when they are due. Recording a sample while commands
+/// are still pending would therefore always report a false mismatch. This is
+/// the single policy shared by live recording and save loading; verification
+/// simply compares the samples that were recorded under it.
+pub(super) fn reproducible_checksum(game: &Game) -> Option<u64> {
+    game.pending_commands()
+        .next()
+        .is_none()
+        .then(|| game.checksum())
+}
+
 /// Seals the live recording when the match ends and keeps it for playback.
 pub(super) fn finish_recording(state: &mut AppState) {
     if let Some(recorder) = state.recorder.take() {
@@ -260,6 +334,12 @@ pub(super) fn start_replay(state: &mut AppState) {
     let Some(replay) = state.replay.clone() else {
         return;
     };
+    // Keep the completed session's result for when playback ends. An
+    // `Ongoing` value is never a real result, so it is not retained.
+    state.replay_return = match state.screen {
+        Screen::GameOver(outcome) if outcome != GameOutcome::Ongoing => Some(outcome),
+        _ => None,
+    };
     state.game = Game::new(replay.seed());
     state.playback = Some(ReplayPlayer::new(replay));
     state.screen = Screen::Replay;
@@ -268,11 +348,38 @@ pub(super) fn start_replay(state: &mut AppState) {
     state.drag_start = None;
     state.prev_left = false;
     state.destination.clear();
+    state.particles.clear();
     state.build_mode = None;
     state.queue_note = None;
+    state.status_note = None;
+}
+
+/// Ends playback and returns to the completed session's result screen.
+///
+/// The replayed world may still be `Ongoing` (the user exited early); that
+/// must never turn into a generic "Match Over".
+pub(super) fn leave_replay(state: &mut AppState) {
+    let replayed = state.game.outcome();
+    state.playback = None;
+    state.drag_start = None;
+    state.screen = Screen::after_replay(state.replay_return.take(), replayed);
 }
 
 /// Queues one unit for the player via the command queue.
 pub(super) fn queue_hotkey(state: &mut AppState, kind: UnitKind) {
     push_command(state, PlayerCommand::Queue { kind });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_status_note_expires_after_its_lifetime() {
+        let mut note = StatusNote::success("SAVED");
+        assert!(note.tick(0.0), "a fresh note is visible");
+        assert!(note.tick(StatusNote::SECONDS - 0.1));
+        assert!(!note.tick(0.2), "it disappears after its lifetime");
+        assert!(!note.tick(1.0), "it stays gone");
+    }
 }
