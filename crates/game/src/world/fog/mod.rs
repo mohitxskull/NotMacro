@@ -16,9 +16,10 @@
 //!
 //! A tile is visible only when the straight line from the eye to it is not
 //! blocked earlier by an occluder ([`Game::blocks_sight`]): opaque terrain
-//! (forest canopies) or a building footprint. Sight is computed with recursive
+//! (forest canopies) or a building footprint. Sight is computed with symmetric
 //! shadowcasting (see [`los::cast_light`]) using exact integer slopes, so the
-//! result is deterministic and does not depend on floating point.
+//! result is deterministic, does not depend on floating point, and two open
+//! tiles see each other or neither does.
 //!
 //! When the set of building occluders changes (a building is built or
 //! destroyed) every eye's line of sight may have changed, so the incremental

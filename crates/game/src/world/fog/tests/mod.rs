@@ -1,6 +1,7 @@
 //! Fog-of-war tests over the game state.
 
 mod los;
+mod los_properties;
 
 use super::incremental::FOG_PARALLEL_MIN;
 use super::los::{collect_visible_tiles, occluder};
