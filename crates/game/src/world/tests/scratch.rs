@@ -11,7 +11,7 @@ fn scratch_capacity_is_reused_across_ticks() {
     // Warm the broadphase, then capture its entry capacity.
     game.build_spatial_grid();
     let entries = game.scratch.spatial.capacity();
-    let occupancy_ptr = game.scratch.occupancy.as_ptr();
+    let occupancy_ptr = game.scratch.placement.tiles_address();
 
     // Rebuilding repeatedly must reuse the same allocations.
     for _ in 0..8 {
@@ -26,7 +26,7 @@ fn scratch_capacity_is_reused_across_ticks() {
     );
     assert_eq!(
         occupancy_ptr,
-        game.scratch.occupancy.as_ptr(),
+        game.scratch.placement.tiles_address(),
         "occupancy buffer was reallocated"
     );
 

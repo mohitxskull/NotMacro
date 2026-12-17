@@ -1,4 +1,11 @@
 //! Unit spawning and roster helpers.
+//!
+//! The starting armies are a deterministic function of the seed. Their layout
+//! changed once, from sampling tiles with replacement to injective placement
+//! (one unit per tile), which changes every checksum and therefore invalidates
+//! replays recorded with the old generator. The save payload version was
+//! bumped alongside the matching restore rules. `spawn_team_units` documents
+//! the exact draw order.
 
 use notmacro_engine::prelude::{
     Ecs, EntityHandle as Entity, Health, Position, Simulation, Velocity,
@@ -6,6 +13,7 @@ use notmacro_engine::prelude::{
 
 use super::identity::{take_stable_id, track_entity};
 use super::map::{MAP_H, MAP_W};
+use super::placement::Placement;
 use super::{
     AttackCooldown, CombatTarget, Game, IdentityState, Order, Selected, StableId, Team, UnitKind,
 };
@@ -76,7 +84,10 @@ impl Game {
     }
 
     /// Spawns one fully equipped unit at `pos` (the production spawn path).
-    pub(super) fn spawn_unit_at(&mut self, team: u8, kind: UnitKind, pos: Position) {
+    ///
+    /// Returns the new handle so a caller that owns placement state (such as
+    /// production) can record it in the shared grid.
+    pub(super) fn spawn_unit_at(&mut self, team: u8, kind: UnitKind, pos: Position) -> Entity {
         let stable = self.alloc_stable_id();
         let entity = spawn_unit_entity(
             &mut self.ecs,
@@ -88,6 +99,7 @@ impl Game {
             stable,
         );
         self.register_stable(stable, entity);
+        entity
     }
 
     /// Spawns `count` extra units in a deterministic map-wide grid.
@@ -101,6 +113,10 @@ impl Game {
     /// It consumes no simulation randomness, so the seeded RNG stream (and the
     /// checksum of the pre-existing world) is untouched, and it does not touch
     /// the economy or production queues.
+    ///
+    /// It bypasses the shared placement grid on purpose: larger counts stack
+    /// units on dense tiles. Such worlds are for measurement only and are not
+    /// restorable from a current-format save.
     pub fn stress_spawn(&mut self, count: usize) {
         let span = (MAP_W - 2) as usize;
         let rows = (MAP_H - 2) as usize;
@@ -119,12 +135,22 @@ impl Game {
 
     pub(super) fn spawn_armies(&mut self) {
         // Disjoint-field borrows: counting RNG methods from `sim`, entities
-        // from `ecs`. Going through the methods keeps the draw counter (and
-        // therefore the RNG fingerprint) accurate.
+        // from `ecs`, and the shared placement grid from `scratch`. Going
+        // through the methods keeps the draw counter (and therefore the RNG
+        // fingerprint) accurate.
         let Self {
-            sim, ecs, identity, ..
+            sim,
+            ecs,
+            identity,
+            scratch,
+            ..
         } = self;
-        let mut spawn = SpawnContext { sim, ecs, identity };
+        let mut spawn = SpawnContext {
+            sim,
+            ecs,
+            identity,
+            placement: &mut scratch.placement,
+        };
 
         for team in [PLAYER_TEAM, 1u8] {
             let center_x = if team == PLAYER_TEAM {
@@ -157,12 +183,19 @@ struct SpawnContext<'a> {
     sim: &'a mut Simulation,
     ecs: &'a mut Ecs,
     identity: &'a mut IdentityState,
+    placement: &'a mut Placement,
 }
 
 /// Spawns `count` units of one kind around `center_x`, tracking their ids.
 ///
-/// The RNG draw order (x then y, per unit) is part of the deterministic
-/// simulation, so callers must keep the same sequence of calls.
+/// Determinism: each unit draws `x` then `y` from the seeded RNG exactly like
+/// the original generator (so the RNG stream is unchanged), and the drawn tile
+/// is then resolved to the nearest free tile by
+/// [`Placement::free_tile_near`]: Chebyshev rings outward, row-major within a
+/// ring. This is a deterministic probe rather than rejection sampling, so the
+/// draw sequence stays one `(x, y)` pair per unit no matter how crowded the
+/// rally area is. Two teams whose rally areas overlap still share one grid, so
+/// they can never place two units on one tile.
 fn spawn_team_units(
     spawn: &mut SpawnContext<'_>,
     team: u8,
@@ -172,14 +205,20 @@ fn spawn_team_units(
     health: i32,
 ) {
     for _ in 0..count {
-        let x = (center_x + spawn.sim.random_range(-SPAWN_SPREAD..=SPAWN_SPREAD))
-            .clamp(SPAWN_MARGIN, MAP_W - 2);
-        let y = (SPAWN_Y + spawn.sim.random_range(-SPAWN_SPREAD..=SPAWN_SPREAD))
-            .clamp(SPAWN_MARGIN, MAP_H - 2);
+        let drawn = Position::new(
+            (center_x + spawn.sim.random_range(-SPAWN_SPREAD..=SPAWN_SPREAD))
+                .clamp(SPAWN_MARGIN, MAP_W - 2),
+            (SPAWN_Y + spawn.sim.random_range(-SPAWN_SPREAD..=SPAWN_SPREAD))
+                .clamp(SPAWN_MARGIN, MAP_H - 2),
+        );
+        let position = spawn
+            .placement
+            .free_tile_near(drawn)
+            .expect("the map has room for the starting armies");
         let stable = take_stable_id(&mut spawn.identity.next_id);
         let entity = spawn_unit_entity(
             spawn.ecs,
-            Position::new(x, y),
+            position,
             Velocity::default(),
             Health::new(health),
             Team(team),
@@ -187,5 +226,56 @@ fn spawn_team_units(
             stable,
         );
         track_entity(&mut spawn.identity.index, stable, entity);
+        if !spawn.placement.place_unit(entity, position) {
+            debug_assert!(false, "initial spawn placed two units on one tile");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_rally_areas_never_share_a_tile() {
+        let mut game = Game::empty(0x5A1);
+        game.scratch.placement.clear();
+        {
+            let Game {
+                sim,
+                ecs,
+                identity,
+                scratch,
+                ..
+            } = &mut game;
+            let mut spawn = SpawnContext {
+                sim,
+                ecs,
+                identity,
+                placement: &mut scratch.placement,
+            };
+            // Both teams rally around the same centre.
+            spawn_team_units(
+                &mut spawn,
+                PLAYER_TEAM,
+                60,
+                200,
+                UnitKind::Infantry,
+                INFANTRY_HEALTH,
+            );
+            spawn_team_units(&mut spawn, 1, 60, 200, UnitKind::Infantry, INFANTRY_HEALTH);
+        }
+
+        assert!(game.scratch.placement.rebuild(&game.ecs).is_empty());
+        let mut positions: Vec<(i32, i32)> = game
+            .ecs
+            .query::<(&Position, &UnitKind)>()
+            .iter()
+            .map(|(pos, _)| (pos.x, pos.y))
+            .collect();
+        let count = positions.len();
+        positions.sort_unstable();
+        positions.dedup();
+        assert_eq!(positions.len(), count, "two units shared a tile");
     }
 }

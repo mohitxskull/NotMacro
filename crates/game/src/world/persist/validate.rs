@@ -15,10 +15,12 @@
 //!   at most [`PROJECTILE_MAX_TTL`] ticks, so it can never leave the map plus
 //!   that travel margin.
 
-use notmacro_engine::prelude::{PersistenceError, Position};
+use notmacro_engine::prelude::{Ecs, PersistenceError, Position};
 
 use super::entities::SavedEntity;
+use super::FORMAT_VERSION;
 use crate::world::map::{in_bounds, MAP_H, MAP_W};
+use crate::world::placement::Placement;
 use crate::world::production::{build_ticks, MAX_QUEUE};
 use crate::world::{Projectile, UnitKind};
 
@@ -131,6 +133,32 @@ pub(super) fn references(
                 return Err(invalid("projectile references an unallocated entity id"));
             }
         }
+    }
+    Ok(())
+}
+
+/// Rejects current-format saves whose entities overlap on the tile grid.
+///
+/// A unit shares a tile with another unit, or stands inside a building, only
+/// if the save was crafted or came from a world the simulation could not
+/// produce. Legacy payload versions (3, 4) are tolerated: the old initial spawn
+/// sampled tiles with replacement, so those saves legitimately carry overlaps.
+/// The placement grid keeps a unit and a building in separate slots, so a
+/// tolerated legacy overlap still loads without losing either entity.
+pub(super) fn placement(ecs: &Ecs, version: u16) -> Result<(), PersistenceError> {
+    if version < FORMAT_VERSION {
+        return Ok(());
+    }
+    let mut placement = Placement::new();
+    let conflicts = placement.rebuild(ecs);
+    if conflicts.units_share_tile > 0 {
+        return Err(invalid("two units share a tile"));
+    }
+    if conflicts.unit_on_building > 0 {
+        return Err(invalid("a unit stands on a building tile"));
+    }
+    if conflicts.buildings_share_tile > 0 {
+        return Err(invalid("two buildings share a tile"));
     }
     Ok(())
 }

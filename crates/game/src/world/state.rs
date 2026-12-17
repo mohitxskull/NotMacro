@@ -60,8 +60,15 @@ impl Game {
             pool.set(economy::STARTING_MINERALS);
         }
         game.generate_map();
-        game.spawn_armies();
+        // Static structures first: the shared placement grid then already
+        // knows their tiles when the armies are placed, so no unit can start
+        // on a building.
         game.spawn_starting_buildings();
+        game.spawn_armies();
+        debug_assert!(
+            game.scratch.placement.rebuild(&game.ecs).is_empty(),
+            "initial placement must not stack units or put one on a building"
+        );
         game.rebuild_path_graph();
         game.ensure_flow((MAP_W / 2, MAP_H / 2));
         game.rebuild_fog();

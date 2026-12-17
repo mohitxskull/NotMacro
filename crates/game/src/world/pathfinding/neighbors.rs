@@ -29,9 +29,11 @@ impl Game {
 
     /// Rebuilds the multi-level component graph from the current tilemap.
     ///
-    /// Buildings do not block movement in this vertical slice, so the graph
-    /// only depends on terrain; it is built once in [`Game::new`]. Call this
-    /// again if blocked tiles are ever introduced.
+    /// The graph depends only on terrain: buildings block the placement grid
+    /// (see `world::placement`) but are not baked into the component graph, so
+    /// a long-range route may pass through a building tile and the movement
+    /// step will refuse to enter it. It is built once in [`Game::new`]. Call
+    /// this again if permanently impassable terrain is introduced.
     pub(crate) fn rebuild_path_graph(&mut self) {
         let len = self.world.tiles.len();
         // Every terrain kind is passable; impassability would be folded in here.

@@ -4,7 +4,7 @@ use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{Position, Velocity};
 
 use crate::world::combat::attack_range;
-use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W};
+use crate::world::map::{MAP_H, MAP_W};
 use crate::world::units::PLAYER_TEAM;
 use crate::world::{Building, CombatTarget, Game, Order, Selected, StableId, Team, UnitKind};
 
@@ -41,6 +41,24 @@ impl Game {
     /// either a `MoveTo` or an `AttackMoveTo` intent.
     fn issue_travel(&mut self, x: i32, y: i32, attack_move: bool) -> usize {
         let target = (x.clamp(0, MAP_W - 1), y.clamp(0, MAP_H - 1));
+        // The destination must be a tile a unit can stand on. Clicking a
+        // building or another unit would otherwise leave the order waiting
+        // forever next to an unreachable tile. Commands run before the tick's
+        // occupancy rebuild, so rebuild the shared grid here once.
+        self.scratch.placement.rebuild(&self.ecs);
+        let target = if self.scratch.placement.is_free_for_unit(target.0, target.1) {
+            target
+        } else {
+            match self
+                .scratch
+                .placement
+                .free_tile_near(Position::new(target.0, target.1))
+            {
+                Some(free) => (free.x, free.y),
+                // No free tile at all: the order cannot be satisfied.
+                None => return 0,
+            }
+        };
 
         let mut ordered: Vec<(StableId, Entity, Position)> = self
             .ecs
@@ -86,22 +104,7 @@ impl Game {
 
     pub(crate) fn build_occupancy(&mut self) {
         let Self { ecs, scratch, .. } = self;
-        scratch.occupancy.fill(None);
-        scratch.entity_positions.clear();
-        scratch.entity_positions.extend(
-            ecs.query::<(Entity, &StableId, &Position, &UnitKind)>()
-                .iter()
-                .map(|(entity, stable, pos, _)| (*stable, entity, *pos)),
-        );
-        scratch
-            .entity_positions
-            .sort_unstable_by_key(|(stable, _, _)| *stable);
-        for index in 0..scratch.entity_positions.len() {
-            let (_, entity, pos) = scratch.entity_positions[index];
-            if in_bounds(pos.x, pos.y) {
-                scratch.occupancy[tile_index(pos.x, pos.y)] = Some(entity);
-            }
-        }
+        scratch.placement.rebuild(ecs);
     }
 
     pub(crate) fn movement_system(&mut self) {
@@ -166,7 +169,7 @@ impl Game {
             {
                 scratch.attack_targets.insert(stable.get(), pos);
             }
-            scratch.reserved.begin();
+            scratch.placement.begin_tick();
             scratch.move_decisions.clear();
         }
 
@@ -194,13 +197,7 @@ impl Game {
                         if !due {
                             continue;
                         }
-                        let next = flow_step(
-                            pos,
-                            target,
-                            &path.flows,
-                            &scratch.occupancy,
-                            &mut scratch.reserved,
-                        );
+                        let next = flow_step(pos, target, &path.flows, &mut scratch.placement);
                         scratch.move_decisions.push((entity, pos, next, None));
                     }
                     Order::AttackMoveTo { x, y } => {
@@ -217,8 +214,7 @@ impl Game {
                                     let next = direct_step(
                                         pos,
                                         (target_pos.x, target_pos.y),
-                                        &scratch.occupancy,
-                                        &mut scratch.reserved,
+                                        &mut scratch.placement,
                                     );
                                     scratch.move_decisions.push((entity, pos, next, None));
                                 }
@@ -236,13 +232,7 @@ impl Game {
                         if !due {
                             continue;
                         }
-                        let next = flow_step(
-                            pos,
-                            target,
-                            &path.flows,
-                            &scratch.occupancy,
-                            &mut scratch.reserved,
-                        );
+                        let next = flow_step(pos, target, &path.flows, &mut scratch.placement);
                         scratch.move_decisions.push((entity, pos, next, None));
                     }
                     Order::Hold => {}
@@ -257,8 +247,7 @@ impl Game {
                                 let next = direct_step(
                                     pos,
                                     (target_pos.x, target_pos.y),
-                                    &scratch.occupancy,
-                                    &mut scratch.reserved,
+                                    &mut scratch.placement,
                                 );
                                 scratch.move_decisions.push((entity, pos, next, None));
                             }
@@ -273,26 +262,32 @@ impl Game {
             let Self { ecs, scratch, .. } = self;
             for index in 0..scratch.move_decisions.len() {
                 let (entity, old, new, order) = scratch.move_decisions[index];
-                if in_bounds(old.x, old.y) {
-                    let old_index = tile_index(old.x, old.y);
-                    if scratch.occupancy[old_index] == Some(entity) {
-                        scratch.occupancy[old_index] = None;
+                let actual = if new != old {
+                    scratch.placement.remove_unit(entity, old);
+                    if scratch.placement.place_unit(entity, new) {
+                        if let Ok(mut position) = ecs.get_mut::<Position>(entity) {
+                            *position = new;
+                        }
+                        new
+                    } else {
+                        // Cannot happen: the step reserved this tile first.
+                        // Never desynchronise the grid from the ECS: keep the
+                        // unit where it was rather than moving it on paper.
+                        debug_assert!(false, "movement placed a unit on an occupied tile");
+                        scratch.placement.place_unit(entity, old);
+                        old
                     }
-                }
-                if let Ok(mut position) = ecs.get_mut::<Position>(entity) {
-                    *position = new;
-                }
+                } else {
+                    old
+                };
                 if let Ok(mut velocity) = ecs.get_mut::<Velocity>(entity) {
-                    velocity.dx = new.x - old.x;
-                    velocity.dy = new.y - old.y;
+                    velocity.dx = actual.x - old.x;
+                    velocity.dy = actual.y - old.y;
                 }
                 if let Some(order) = order {
                     if let Ok(mut current) = ecs.get_mut::<Order>(entity) {
                         *current = order;
                     }
-                }
-                if in_bounds(new.x, new.y) {
-                    scratch.occupancy[tile_index(new.x, new.y)] = Some(entity);
                 }
             }
         }

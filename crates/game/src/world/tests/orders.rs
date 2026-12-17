@@ -217,9 +217,9 @@ fn save_load_preserves_intent_and_combat_target() {
     let mut game = Game::new(7);
     let units: Vec<(Entity, StableId)> = game
         .ecs()
-        .query::<(Entity, &StableId)>()
+        .query::<(Entity, &StableId, &UnitKind)>()
         .iter()
-        .map(|(entity, stable)| (entity, *stable))
+        .map(|(entity, stable, _)| (entity, *stable))
         .collect();
     let (unit, unit_id) = units[0];
     let (_, other_id) = units[1];

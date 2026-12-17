@@ -2,14 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::Position;
 
 use super::super::flowfield::FlowField;
 use super::super::NEIGHBORS;
 use super::{INFANTRY_STEP_EVERY, TANK_STEP_EVERY};
 use crate::world::map::{in_bounds, tile_index};
-use crate::world::scratch::TileStamps;
+use crate::world::placement::Placement;
 use crate::world::UnitKind;
 
 /// Picks the lowest-distance unoccupied neighbour from the cached field.
@@ -22,15 +21,14 @@ pub(super) fn flow_step(
     pos: Position,
     target: (i32, i32),
     flows: &BTreeMap<(i32, i32), FlowField>,
-    occupancy: &[Option<Entity>],
-    reserved: &mut TileStamps,
+    placement: &mut Placement,
 ) -> Position {
     let Some(field) = flows.get(&target) else {
-        return direct_step(pos, target, occupancy, reserved);
+        return direct_step(pos, target, placement);
     };
     // A corrupt position must never index the tile arrays.
     if !in_bounds(pos.x, pos.y) {
-        return direct_step(pos, target, occupancy, reserved);
+        return direct_step(pos, target, placement);
     }
     let here_dist = field.dist_at(tile_index(pos.x, pos.y));
     // At most 8 neighbours: fixed storage, no per-step `Vec`.
@@ -50,8 +48,7 @@ pub(super) fn flow_step(
     }
     insertion_sort(&mut candidates[..count]);
     for &(_, nx, ny) in &candidates[..count] {
-        let index = tile_index(nx, ny);
-        if occupancy[index].is_none() && reserved.insert(index) {
+        if placement.try_claim(tile_index(nx, ny)) {
             return Position::new(nx, ny);
         }
     }
@@ -59,7 +56,7 @@ pub(super) fn flow_step(
         // The field has no improving neighbour at all: the tile is walled off
         // from the target. Approach greedily instead of freezing (monotone,
         // so this cannot oscillate).
-        return direct_step(pos, target, occupancy, reserved);
+        return direct_step(pos, target, placement);
     }
     // Improving neighbours exist but are taken: wait rather than drift.
     pos
@@ -73,8 +70,7 @@ pub(super) fn flow_step(
 pub(crate) fn direct_step(
     pos: Position,
     target: (i32, i32),
-    occupancy: &[Option<Entity>],
-    reserved: &mut TileStamps,
+    placement: &mut Placement,
 ) -> Position {
     let here_x = pos.x as i64 - target.0 as i64;
     let here_y = pos.y as i64 - target.1 as i64;
@@ -99,8 +95,7 @@ pub(crate) fn direct_step(
     }
     insertion_sort(&mut candidates[..count]);
     for &(_, nx, ny) in &candidates[..count] {
-        let index = tile_index(nx, ny);
-        if occupancy[index].is_none() && reserved.insert(index) {
+        if placement.try_claim(tile_index(nx, ny)) {
             return Position::new(nx, ny);
         }
     }

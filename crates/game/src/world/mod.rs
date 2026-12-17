@@ -18,6 +18,7 @@ mod identity;
 mod map;
 mod pathfinding;
 mod persist;
+mod placement;
 mod production;
 mod schedule;
 mod scratch;

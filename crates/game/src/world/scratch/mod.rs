@@ -24,6 +24,7 @@ use notmacro_engine::prelude::{EntityHandle as Entity, Grid, Position, SpatialIn
 
 use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};
+use super::placement::Placement;
 use super::{CombatTarget, Order, StableId, Team, UnitKind, TEAM_COUNT};
 
 pub(crate) use table::{slot_index, StampedTable, TileStamps};
@@ -108,21 +109,18 @@ pub(crate) struct Scratch {
     pub spatial_team_blocks: Vec<u32>,
 
     // --- Movement ----------------------------------------------------------
-    /// Per-tile occupant (`None` when free) for O(1) collision checks.
-    pub occupancy: Vec<Option<Entity>>,
+    /// Shared per-tile occupancy (units and buildings) plus this tick's
+    /// movement reservations. Rebuilt from the ECS before each movement pass.
+    pub placement: Placement,
     /// Positions of every attackable entity (units and buildings) by stable
     /// id, for attack-target chasing.
     pub attack_targets: StampedTable<Position>,
-    /// Tiles claimed by units already moved this tick.
-    pub reserved: TileStamps,
     /// Snapshot of movement-relevant unit state.
     pub move_snapshot: Vec<MoveSnapshot>,
     /// Movement decisions gathered before they are applied.
     pub move_decisions: Vec<MoveDecision>,
     /// Distinct flow-field destinations needed this tick.
     pub flow_targets: Vec<(i32, i32)>,
-    /// Generic `(stable id, entity, position)` scratch for occupancy rebuilds.
-    pub entity_positions: Vec<(StableId, Entity, Position)>,
 
     // --- Combat ------------------------------------------------------------
     /// Positions of every attackable entity (units and buildings), by stable id.
@@ -190,12 +188,6 @@ pub(crate) struct Scratch {
     /// Eyes of one batch chunk that missed the position cache.
     pub fog_misses: Vec<(Position, bool)>,
 
-    // --- Production spawn placement ---------------------------------------
-    /// Dense occupied-tile flags for `free_spawn_near`.
-    pub spawn_occupied: Vec<bool>,
-    /// Indices set in `spawn_occupied`, cleared on the next spawn query.
-    pub spawn_touched: Vec<usize>,
-
     // --- AI ----------------------------------------------------------------
     /// Reused entity list for AI mass-order passes (never allocated per cycle).
     pub ai_units: Vec<Entity>,
@@ -220,13 +212,11 @@ impl Scratch {
             ),
             spatial_team_blocks: vec![0; SPATIAL_BLOCKS * TEAM_COUNT],
 
-            occupancy: vec![None; tiles],
+            placement: Placement::new(),
             attack_targets: StampedTable::new(),
-            reserved: TileStamps::new(tiles),
             move_snapshot: Vec::new(),
             move_decisions: Vec::new(),
             flow_targets: Vec::new(),
-            entity_positions: Vec::new(),
 
             positions: StampedTable::new(),
             new_targets: Vec::new(),
@@ -251,9 +241,6 @@ impl Scratch {
             fog_discs: Vec::new(),
             fog_pending: Vec::new(),
             fog_misses: Vec::new(),
-
-            spawn_occupied: vec![false; tiles],
-            spawn_touched: Vec::new(),
 
             ai_units: Vec::new(),
 

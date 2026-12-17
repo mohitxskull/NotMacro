@@ -7,8 +7,9 @@
 use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Health, Position};
 
 use super::map::MAP_H;
+use super::placement;
 use super::units::PLAYER_TEAM;
-use super::{Game, StableId, Team, UnitKind};
+use super::{Game, StableId, Team};
 
 /// Hit points of an HQ.
 pub const HQ_HEALTH: i32 = 600;
@@ -86,6 +87,11 @@ impl Game {
             stable,
         ));
         self.register_stable(stable, entity);
+        // Keep the shared placement grid in step with the new structure. It is
+        // rebuilt from the ECS every tick anyway, but recording it immediately
+        // also covers construction-time spawns (the army is placed after the
+        // starting buildings) and same-tick queries.
+        self.scratch.placement.place_building(entity, kind, x, y);
         entity
     }
 
@@ -117,18 +123,10 @@ impl Game {
     ///
     /// Used to reject a build command before it spends minerals: two
     /// structures on one tile would double income or production from a single
-    /// map cell.
+    /// map cell. Delegates to the shared placement module so build validation,
+    /// spawning and movement agree on what a building blocks.
     pub(super) fn tile_occupied(&self, x: i32, y: i32) -> bool {
-        let at = |pos: &Position| pos.x == x && pos.y == y;
-        self.ecs
-            .query::<(&Position, &UnitKind)>()
-            .iter()
-            .any(|(pos, _)| at(pos))
-            || self
-                .ecs
-                .query::<(&Position, &Building)>()
-                .iter()
-                .any(|(pos, _)| at(pos))
+        placement::occupied_at(&self.ecs, x, y)
     }
 
     /// Number of living buildings of one kind owned by `team`.

@@ -5,6 +5,8 @@ use notmacro_engine::prelude::{PersistenceError, SaveFile, Snapshot};
 
 use crate::world::production::{build_ticks, MAX_QUEUE};
 
+mod placement;
+
 #[test]
 fn save_and_load_reproduce_checksum() {
     let mut game = Game::new(0x1234);

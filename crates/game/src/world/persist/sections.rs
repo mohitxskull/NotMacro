@@ -53,7 +53,7 @@ impl Snapshot for Game {
         let mut format = ByteReader::new(required(&save, KEY_FORMAT)?);
         format.magic(FORMAT_MAGIC)?;
         let version = format.u16()?;
-        if version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION {
+        if !(LEGACY_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
             return Err(PersistenceError::UnsupportedVersion(version));
         }
         format.finish()?;
@@ -74,6 +74,11 @@ impl Snapshot for Game {
         // --- ENTITIES -------------------------------------------------------
         let (entities, next_stable_id) = decode_entities(required(&save, KEY_ENTITIES)?)?;
         let (ecs, stable_index) = rebuild_entities(&entities)?;
+        // Current-format saves must describe a world the simulation can
+        // produce: one unit per tile and no unit inside a building. Legacy
+        // versions (3, 4) may carry the old overlapping spawn and are read as
+        // they are; see `validate::placement`.
+        validate::placement(&ecs, version)?;
 
         // --- RESOURCES / QUEUES / OUTCOME -----------------------------------
         let resources = decode_resources(required(&save, KEY_RESOURCES)?)?;
@@ -155,9 +160,21 @@ impl Snapshot for Game {
         self.scratch = Scratch::new();
         self.view_cache = RefCell::new(ViewCache::default());
 
+        // Legacy saves may carry the old overlapping spawn; repair it once so
+        // an accepted save is valid (and saveable) again.
+        if version < FORMAT_VERSION {
+            self.migrate_legacy_placement();
+        }
+
         // Rebuild the derived state from the restored authoritative state.
         self.rebuild_path_graph();
         self.rebuild_fog();
+        if version >= FORMAT_VERSION {
+            debug_assert!(
+                self.scratch.placement.rebuild(&self.ecs).is_empty(),
+                "restored placement must stay valid"
+            );
+        }
         Ok(())
     }
 }
@@ -165,13 +182,22 @@ impl Snapshot for Game {
 impl Game {
     /// Encodes the whole world into a sectioned container.
     fn encode_snapshot(&self) -> Result<Vec<u8>, PersistenceError> {
+        self.encode_snapshot_at(FORMAT_VERSION)
+    }
+
+    /// Encodes at an explicit payload version.
+    ///
+    /// Tests use this to produce a genuine legacy container: patching the
+    /// version bytes of a current save would invalidate the container
+    /// checksum, while this path writes correct checksums for the old version.
+    fn encode_snapshot_at(&self, version: u16) -> Result<Vec<u8>, PersistenceError> {
         let mut save = SectionedSave::new(self.sim.seed, self.sim.tick);
 
         let mut format = Vec::new();
         {
             let mut writer = ByteWriter::new(&mut format);
             writer.magic(FORMAT_MAGIC);
-            writer.u16(FORMAT_VERSION);
+            writer.u16(version);
         }
         save.insert(KEY_FORMAT, format);
 
@@ -256,6 +282,12 @@ impl Game {
             }
         }
         Ok(out)
+    }
+
+    /// Encodes a save at the previous payload version (test helper).
+    #[cfg(test)]
+    pub(crate) fn encode_legacy_snapshot(&self) -> Result<Vec<u8>, PersistenceError> {
+        self.encode_snapshot_at(FORMAT_VERSION - 1)
     }
 }
 
@@ -353,46 +385,4 @@ fn required(save: &SectionedSave, key: u32) -> Result<&[u8], PersistenceError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use notmacro_engine::prelude::ByteWriter;
-
-    use super::*;
-
-    fn pending_bytes(entries: &[(u64, u64, PlayerCommand)]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut writer = ByteWriter::new(&mut out);
-        for (tick, sequence, command) in entries {
-            writer.u64(*tick);
-            writer.u64(*sequence);
-            writer.bytes(&command.to_bytes()).expect("command fits");
-        }
-        out
-    }
-
-    #[test]
-    fn duplicate_pending_command_keys_are_rejected() {
-        let bytes = pending_bytes(&[(5, 7, PlayerCommand::Stop), (5, 7, PlayerCommand::Stop)]);
-        let mut reader = ByteReader::new(&bytes);
-        assert!(matches!(
-            decode_pending(&mut reader, 2, 8),
-            Err(PersistenceError::InvalidState { .. })
-        ));
-    }
-
-    #[test]
-    fn a_next_sequence_behind_a_pending_entry_is_rejected() {
-        let bytes = pending_bytes(&[(5, 7, PlayerCommand::Stop)]);
-
-        let mut reader = ByteReader::new(&bytes);
-        assert!(matches!(
-            decode_pending(&mut reader, 1, 7),
-            Err(PersistenceError::InvalidState { .. })
-        ));
-
-        let mut reader = ByteReader::new(&bytes);
-        assert_eq!(
-            decode_pending(&mut reader, 1, 8).expect("sequence is ahead"),
-            vec![(5, 7, PlayerCommand::Stop)]
-        );
-    }
-}
+mod tests;

@@ -7,7 +7,6 @@ use notmacro_engine::prelude::{Ecs, Position};
 use super::buildings::{self, BuildingKind};
 use super::economy::{Resources, TEAM_COUNT};
 use super::events::BuildEvent;
-use super::map::{in_bounds, tile_index, MAP_H, MAP_W};
 use super::{Game, UnitKind};
 
 /// Mineral cost of one infantry.
@@ -113,7 +112,10 @@ impl Game {
                 Some(order) => order,
                 None => continue,
             };
-            self.spawn_unit_at(team as u8, order.kind, spawn);
+            let entity = self.spawn_unit_at(team as u8, order.kind, spawn);
+            if !self.scratch.placement.place_unit(entity, spawn) {
+                debug_assert!(false, "production spawned onto an occupied tile");
+            }
             self.build_events.push(BuildEvent::UnitProduced {
                 team: team as u8,
                 x: spawn.x as f32,
@@ -123,50 +125,16 @@ impl Game {
         }
     }
 
-    /// Finds the nearest free tile around `origin` in a fixed ring order.
+    /// Nearest tile around `origin` that is free for a unit.
     ///
-    /// Occupancy is a dense per-tile flag grid (only the touched tiles are
-    /// cleared between calls), so each ring candidate is an O(1) lookup
-    /// instead of a linear scan of every unit position. The search covers the
-    /// whole map; `None` means every tile is occupied, so the caller must not
-    /// spawn (the old radius-8 fallback returned the barracks tile itself and
-    /// stacked a unit there).
+    /// Uses the shared [`Placement`](super::placement::Placement) grid, which
+    /// includes buildings and every unit, so production cannot stack a unit on
+    /// the barracks, another structure or another unit. The search covers the
+    /// whole map; `None` means every tile is occupied, so the caller keeps the
+    /// finished (already paid) order queued instead of stacking.
     fn free_spawn_near(&mut self, origin: Position) -> Option<Position> {
-        let Self { ecs, scratch, .. } = self;
-        for &index in &scratch.spawn_touched {
-            scratch.spawn_occupied[index] = false;
-        }
-        scratch.spawn_touched.clear();
-        for (pos,) in ecs.query::<(&Position,)>().iter() {
-            if !in_bounds(pos.x, pos.y) {
-                continue;
-            }
-            let index = tile_index(pos.x, pos.y);
-            if !scratch.spawn_occupied[index] {
-                scratch.spawn_occupied[index] = true;
-                scratch.spawn_touched.push(index);
-            }
-        }
-
-        // Radius 0 is the origin itself, always occupied by the barracks.
-        for radius in 1..=MAP_W.max(MAP_H) {
-            for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    if dx.abs().max(dy.abs()) != radius {
-                        continue;
-                    }
-                    let x = origin.x + dx;
-                    let y = origin.y + dy;
-                    if !in_bounds(x, y) {
-                        continue;
-                    }
-                    if !scratch.spawn_occupied[tile_index(x, y)] {
-                        return Some(Position::new(x, y));
-                    }
-                }
-            }
-        }
-        None
+        self.build_occupancy();
+        self.scratch.placement.free_tile_near(origin)
     }
 }
 

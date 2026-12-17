@@ -73,10 +73,10 @@ fn hidden_structures_keep_their_last_known_state() {
         .expect("the AI has a base");
     let scout = game
         .ecs
-        .query::<(Entity, &Team)>()
+        .query::<(Entity, &Team, &UnitKind)>()
         .iter()
-        .find(|(_, team)| team.0 == PLAYER_TEAM)
-        .map(|(entity, _)| entity)
+        .find(|(_, team, _)| team.0 == PLAYER_TEAM)
+        .map(|(entity, _, _)| entity)
         .expect("the player has units");
     let id = game
         .ecs()

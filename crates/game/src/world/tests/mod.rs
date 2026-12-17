@@ -10,6 +10,7 @@ mod determinism;
 mod economy;
 mod orders;
 mod persist;
+mod placement;
 mod replay;
 mod scratch;
 

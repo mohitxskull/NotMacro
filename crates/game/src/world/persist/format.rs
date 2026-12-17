@@ -19,8 +19,15 @@ pub(crate) const FORMAT_MAGIC: [u8; 4] = *b"NMG1";
 /// combat-target component flag and `AttackMoveTo`/`Hold` order tags. Version 3
 /// is still read (its legacy `Attack` order becomes `Idle` + a target); older
 /// saves are rejected with [`PersistenceError::UnsupportedVersion`].
-pub(crate) const FORMAT_VERSION: u16 = 4;
-/// Previous payload version, kept readable for compatibility.
+///
+/// Version 5 enforces placement invariants on restore: no two units on one
+/// tile, no unit on a building tile and no two buildings on one tile. Versions
+/// 3 and 4 are still read; their overlapping occupancy (the old initial spawn
+/// sampled tiles with replacement) is repaired deterministically on load, so a
+/// legacy save stays valid and saveable. Only version 5 rejects a save with
+/// overlaps.
+pub(crate) const FORMAT_VERSION: u16 = 5;
+/// Oldest payload version still readable.
 pub(crate) const LEGACY_FORMAT_VERSION: u16 = 3;
 
 impl Game {

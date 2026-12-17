@@ -64,6 +64,7 @@
 
 mod entities;
 mod format;
+mod migrate;
 mod sections;
 mod validate;
 

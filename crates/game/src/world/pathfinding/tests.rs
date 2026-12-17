@@ -8,7 +8,7 @@ use super::movement::direct_step;
 use super::*;
 use crate::world::combat::attack_range;
 use crate::world::map::{in_bounds, tile_index, TileKind, MAP_H, MAP_W};
-use crate::world::scratch::TileStamps;
+use crate::world::placement::Placement;
 use crate::world::{BuildingKind, CombatTarget, Game, Order, StableId, UnitKind, PLAYER_TEAM};
 
 /// Plain full-clear Dijkstra, kept as the reference behavior.
@@ -324,38 +324,38 @@ fn direct_step_never_moves_away_from_the_target() {
         .find(|(_, position)| **position == Position::new(11, 9))
         .map(|(entity, _)| entity)
         .expect("the blocker is queryable");
-    let len = (MAP_W * MAP_H) as usize;
-    let mut reserved = TileStamps::new(len);
+    let pos = Position::new(10, 10);
 
     // Every strictly closer neighbour of (10, 10) toward (20, 10) is blocked:
     // a monotone step must hold instead of drifting sideways or backwards.
-    let mut occupancy = vec![None; len];
+    let mut placement = Placement::new();
     for (x, y) in [(11, 9), (11, 10), (11, 11)] {
-        occupancy[tile_index(x, y)] = Some(blocker);
+        assert!(placement.place_unit(blocker, Position::new(x, y)));
     }
-    reserved.begin();
-    let pos = Position::new(10, 10);
-    let next = direct_step(pos, (20, 10), &occupancy, &mut reserved);
+    placement.begin_tick();
+    let next = direct_step(pos, (20, 10), &mut placement);
     assert_eq!(next, pos, "a blocked step must not move away");
 
     // With the way open it takes the unique closest neighbour.
-    reserved.begin();
-    let open = vec![None; len];
-    let next = direct_step(pos, (20, 10), &open, &mut reserved);
+    let mut placement = Placement::new();
+    placement.begin_tick();
+    let next = direct_step(pos, (20, 10), &mut placement);
     assert_eq!(next, Position::new(11, 10));
 
     // A reserved (but unoccupied) closest tile is skipped in favour of the
     // next-best one; ties break on the sorted (distance, x, y) key.
-    reserved.begin();
-    reserved.insert(tile_index(11, 10));
-    let next = direct_step(pos, (20, 10), &open, &mut reserved);
+    let mut placement = Placement::new();
+    placement.begin_tick();
+    assert!(placement.reserve(tile_index(11, 10)));
+    let next = direct_step(pos, (20, 10), &mut placement);
     assert_eq!(next, Position::new(11, 9));
 
     // When even that is reserved and the remaining closer tiles are equal,
     // the deterministic tie-break still picks the same tile every time.
-    reserved.begin();
-    reserved.insert(tile_index(11, 10));
-    reserved.insert(tile_index(11, 9));
-    let next = direct_step(pos, (20, 10), &open, &mut reserved);
+    let mut placement = Placement::new();
+    placement.begin_tick();
+    assert!(placement.reserve(tile_index(11, 10)));
+    assert!(placement.reserve(tile_index(11, 9)));
+    let next = direct_step(pos, (20, 10), &mut placement);
     assert_eq!(next, Position::new(11, 11));
 }
