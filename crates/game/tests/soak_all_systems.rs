@@ -231,7 +231,9 @@ fn all_systems_soak() {
     let mut replayed = Game::new(player.seed());
     let mut computed = Vec::new();
     while replayed.sim().tick < ticks {
-        replayed.advance_with_after_tick(
+        // A decided match stops advancing, so a zero-tick return must end the
+        // loop instead of spinning on the remaining requested ticks.
+        let ran = replayed.advance_with_after_tick(
             1.0 / 60.0,
             |tick| {
                 player
@@ -250,6 +252,9 @@ fn all_systems_soak() {
                 }
             },
         );
+        if ran == 0 {
+            break;
+        }
     }
 
     assert!(!computed.is_empty(), "the replay verified nothing");
