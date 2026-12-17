@@ -14,7 +14,9 @@ use super::super::{
     UnitKind, AI_TEAM, TEAM_COUNT,
 };
 use super::entities::{decode_entities, rebuild_entities};
-use super::{validate, FORMAT_MAGIC, FORMAT_VERSION, LEGACY_FORMAT_VERSION};
+use super::{
+    validate, FORMAT_MAGIC, FORMAT_VERSION, LEGACY_FORMAT_VERSION, PLACEMENT_FORMAT_VERSION,
+};
 
 // --- Section keys -----------------------------------------------------------
 
@@ -162,14 +164,14 @@ impl Snapshot for Game {
 
         // Legacy saves may carry the old overlapping spawn; repair it once so
         // an accepted save is valid (and saveable) again.
-        if version < FORMAT_VERSION {
+        if version < PLACEMENT_FORMAT_VERSION {
             self.migrate_legacy_placement();
         }
 
         // Rebuild the derived state from the restored authoritative state.
         self.rebuild_path_graph();
         self.rebuild_fog();
-        if version >= FORMAT_VERSION {
+        if version >= PLACEMENT_FORMAT_VERSION {
             debug_assert!(
                 self.scratch.placement.rebuild(&self.ecs).is_empty(),
                 "restored placement must stay valid"
@@ -213,7 +215,7 @@ impl Game {
         }
         save.insert(KEY_TILES, tiles);
 
-        save.insert(KEY_ENTITIES, self.encode_entities()?);
+        save.insert(KEY_ENTITIES, self.encode_entities(version)?);
         save.insert(KEY_RESOURCES, self.encode_resources());
         save.insert(KEY_QUEUES, self.encode_queues()?);
 
@@ -284,10 +286,17 @@ impl Game {
         Ok(out)
     }
 
-    /// Encodes a save at the previous payload version (test helper).
+    /// Encodes a save at an explicit payload version (test helper).
+    ///
+    /// Lets a test produce a genuine legacy container: patching the version
+    /// bytes of a current save would invalidate the container checksum and
+    /// would keep the newer component encoding.
     #[cfg(test)]
-    pub(crate) fn encode_legacy_snapshot(&self) -> Result<Vec<u8>, PersistenceError> {
-        self.encode_snapshot_at(FORMAT_VERSION - 1)
+    pub(crate) fn encode_snapshot_version(
+        &self,
+        version: u16,
+    ) -> Result<Vec<u8>, PersistenceError> {
+        self.encode_snapshot_at(version)
     }
 }
 

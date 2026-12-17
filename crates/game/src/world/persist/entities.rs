@@ -6,8 +6,8 @@ use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
 
 use super::{validate, FORMAT_VERSION};
 use crate::world::{
-    AttackCooldown, Building, BuildingKind, CombatTarget, Game, Order, Projectile, Selected,
-    StableId, Team, UnitKind,
+    AttackCooldown, Building, BuildingKind, CombatTarget, Game, MoveGoal, Order, Projectile,
+    Selected, StableId, Team, UnitKind,
 };
 
 mod decode;
@@ -27,9 +27,13 @@ const C_COOLDOWN: u32 = 1 << 7;
 const C_BUILDING: u32 = 1 << 8;
 const C_PROJECTILE: u32 = 1 << 9;
 const C_COMBAT_TARGET: u32 = 1 << 10;
+const C_MOVE_GOAL: u32 = 1 << 11;
 
-/// Every component a unit entity carries.
-const UNIT_MASK: u32 = C_POSITION
+/// Unit bundle of payload versions 4 and 5, before the formation goal.
+///
+/// Still accepted so older saves load; a unit without the goal component
+/// restores with [`MoveGoal::default`].
+const UNIT_MASK_NO_GOAL: u32 = C_POSITION
     | C_VELOCITY
     | C_HEALTH
     | C_TEAM
@@ -38,11 +42,13 @@ const UNIT_MASK: u32 = C_POSITION
     | C_ORDER
     | C_COOLDOWN
     | C_COMBAT_TARGET;
+/// Every component a unit entity carries in the current payload version.
+const UNIT_MASK: u32 = UNIT_MASK_NO_GOAL | C_MOVE_GOAL;
 /// Unit bundle written before combat state was split out of the order.
 ///
 /// Still accepted so older saves load: their `Attack` order is decoded into
 /// `Idle` plus a combat target (see [`decode_entities`]).
-const LEGACY_UNIT_MASK: u32 = UNIT_MASK & !C_COMBAT_TARGET;
+const LEGACY_UNIT_MASK: u32 = UNIT_MASK_NO_GOAL & !C_COMBAT_TARGET;
 /// Every component a building entity carries.
 const BUILDING_MASK: u32 = C_POSITION | C_HEALTH | C_TEAM | C_BUILDING;
 /// Every component a projectile entity carries.
@@ -59,7 +65,11 @@ const ORDER_HOLD: u8 = 4;
 
 impl Game {
     /// Serialises every live entity in ascending stable-id order.
-    pub(super) fn encode_entities(&self) -> Result<Vec<u8>, PersistenceError> {
+    ///
+    /// The formation goal is only written at the current payload version:
+    /// encoding an older version (used by the legacy-restore tests) must not
+    /// smuggle a newer component into an old container.
+    pub(super) fn encode_entities(&self, version: u16) -> Result<Vec<u8>, PersistenceError> {
         let mut out = Vec::new();
         let mut writer = ByteWriter::new(&mut out);
         writer.u64(self.identity.next_id);
@@ -102,6 +112,11 @@ impl Game {
             let mut combat_target = None;
             self.ecs
                 .query_one_with::<&CombatTarget, _>(entity, |value| combat_target = Some(value.0));
+            let mut move_goal = None;
+            if version >= FORMAT_VERSION {
+                self.ecs
+                    .query_one_with::<&MoveGoal, _>(entity, |value| move_goal = Some(*value));
+            }
             let mut cooldown = None;
             self.ecs
                 .query_one_with::<&AttackCooldown, _>(entity, |value| cooldown = Some(value.0));
@@ -123,6 +138,7 @@ impl Game {
                 selected,
                 order,
                 combat_target,
+                move_goal,
                 cooldown,
                 building,
                 projectile,
@@ -147,6 +163,8 @@ pub(super) struct SavedEntity {
     /// `Some` when the entity carries the component; the inner option is its
     /// value (a unit may carry `CombatTarget(None)`).
     pub(super) combat_target: Option<Option<StableId>>,
+    /// `Some` when the unit carries the formation-goal component.
+    pub(super) move_goal: Option<MoveGoal>,
     pub(super) cooldown: Option<u32>,
     pub(super) building: Option<(u8, u8)>,
     pub(super) projectile: Option<Projectile>,
@@ -183,6 +201,9 @@ impl SavedEntity {
         }
         if self.combat_target.is_some() {
             mask |= C_COMBAT_TARGET;
+        }
+        if self.move_goal.is_some() {
+            mask |= C_MOVE_GOAL;
         }
         if self.cooldown.is_some() {
             mask |= C_COOLDOWN;
@@ -244,6 +265,17 @@ impl SavedEntity {
                 }
             }
         }
+        if let Some(goal) = self.move_goal {
+            match goal.slot {
+                None => writer.u8(0),
+                Some(slot) => {
+                    writer.u8(1);
+                    writer.i32(slot.x);
+                    writer.i32(slot.y);
+                }
+            }
+            writer.u16(goal.blocked);
+        }
         if let Some(cooldown) = self.cooldown {
             writer.u32(cooldown);
         }
@@ -270,7 +302,7 @@ impl SavedEntity {
         let mask = self.mask();
         let position = self.position.ok_or(PersistenceError::Truncated)?;
         match mask {
-            UNIT_MASK | LEGACY_UNIT_MASK => {
+            UNIT_MASK | UNIT_MASK_NO_GOAL | LEGACY_UNIT_MASK => {
                 let position = validate::tile_position(position)?;
                 let velocity = self.velocity.ok_or(PersistenceError::Truncated)?;
                 let health = self.health.ok_or(PersistenceError::Truncated)?;
@@ -286,6 +318,12 @@ impl SavedEntity {
                     validate::move_target(x, y)?;
                 }
                 let target = self.combat_target.unwrap_or(None);
+                // Absent in payload versions 3-5: those units restore with no
+                // formation slot (the old single-destination behaviour).
+                let move_goal = self.move_goal.unwrap_or_default();
+                if let Some(slot) = move_goal.slot {
+                    validate::move_target(slot.x, slot.y)?;
+                }
                 let cooldown = self.cooldown.ok_or(PersistenceError::Truncated)?;
                 Ok(ecs.spawn((
                     position,
@@ -296,6 +334,7 @@ impl SavedEntity {
                     Selected(selected),
                     order,
                     CombatTarget(target),
+                    move_goal,
                     AttackCooldown(cooldown),
                     self.stable,
                 )))

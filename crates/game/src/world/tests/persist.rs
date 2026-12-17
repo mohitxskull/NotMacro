@@ -5,6 +5,7 @@ use notmacro_engine::prelude::{PersistenceError, SaveFile, Snapshot};
 
 use crate::world::production::{build_ticks, MAX_QUEUE};
 
+mod goals;
 mod placement;
 
 #[test]
@@ -84,6 +85,7 @@ fn entity_dump(game: &Game) -> Vec<(u64, String)> {
         ecs.query_one_with::<&AttackCooldown, _>(id, |value| {
             row.push_str(&format!("cd={value:?};"))
         });
+        ecs.query_one_with::<&MoveGoal, _>(id, |value| row.push_str(&format!("goal={value:?};")));
         ecs.query_one_with::<&Building, _>(id, |value| row.push_str(&format!("bld={value:?};")));
         ecs.query_one_with::<&Projectile, _>(id, |value| row.push_str(&format!("proj={value:?};")));
         dump.push((stable.get(), row));

@@ -4,12 +4,12 @@ use notmacro_engine::prelude::{ByteReader, Ecs, Health, PersistenceError, Positi
 
 use super::super::validate;
 use super::{
-    SavedEntity, C_BUILDING, C_COMBAT_TARGET, C_COOLDOWN, C_HEALTH, C_ORDER, C_POSITION,
-    C_PROJECTILE, C_SELECTED, C_TEAM, C_UNIT_KIND, C_VELOCITY, ORDER_ATTACK, ORDER_ATTACK_MOVE,
-    ORDER_HOLD, ORDER_IDLE, ORDER_MOVE,
+    SavedEntity, C_BUILDING, C_COMBAT_TARGET, C_COOLDOWN, C_HEALTH, C_MOVE_GOAL, C_ORDER,
+    C_POSITION, C_PROJECTILE, C_SELECTED, C_TEAM, C_UNIT_KIND, C_VELOCITY, ORDER_ATTACK,
+    ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_IDLE, ORDER_MOVE,
 };
 use crate::world::identity::StableIndex;
-use crate::world::{Order, Projectile, StableId, Team};
+use crate::world::{MoveGoal, Order, Projectile, StableId, Team};
 
 pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), PersistenceError> {
     let mut reader = ByteReader::new(bytes);
@@ -80,6 +80,17 @@ pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
                 tag => return Err(PersistenceError::InvalidTag { tag }),
             });
         }
+        if mask & C_MOVE_GOAL != 0 {
+            let slot = match reader.u8()? {
+                0 => None,
+                1 => Some(Position::new(reader.i32()?, reader.i32()?)),
+                tag => return Err(PersistenceError::InvalidTag { tag }),
+            };
+            entity.move_goal = Some(MoveGoal {
+                slot,
+                blocked: reader.u16()?,
+            });
+        }
         if mask & C_COOLDOWN != 0 {
             entity.cooldown = Some(reader.u32()?);
         }
@@ -137,7 +148,9 @@ pub(crate) fn rebuild_entities(
 mod tests {
     use notmacro_engine::prelude::ByteWriter;
 
-    use super::super::{LEGACY_UNIT_MASK, ORDER_ATTACK, ORDER_ATTACK_MOVE, ORDER_HOLD, UNIT_MASK};
+    use super::super::{
+        LEGACY_UNIT_MASK, ORDER_ATTACK, ORDER_ATTACK_MOVE, ORDER_HOLD, UNIT_MASK, UNIT_MASK_NO_GOAL,
+    };
     use super::*;
 
     /// One unit record with every component up to `selected`, then `tail`.
@@ -187,7 +200,7 @@ mod tests {
         let (entities, _) = decode_entities(&attack_move).expect("attack-move decodes");
         assert_eq!(entities[0].order, Some(Order::AttackMoveTo { x: 3, y: 4 }));
 
-        let hold = one_entity(UNIT_MASK, |writer| {
+        let hold = one_entity(UNIT_MASK_NO_GOAL, |writer| {
             writer.u8(ORDER_HOLD);
             writer.u8(1);
             writer.u64(9);
@@ -196,6 +209,31 @@ mod tests {
         let (entities, _) = decode_entities(&hold).expect("hold decodes");
         assert_eq!(entities[0].order, Some(Order::Hold));
         assert_eq!(entities[0].combat_target, Some(Some(StableId::new(9))));
+        assert_eq!(entities[0].move_goal, None, "pre-goal saves have no slot");
+    }
+
+    #[test]
+    fn the_formation_goal_component_round_trips() {
+        let bytes = one_entity(UNIT_MASK, |writer| {
+            writer.u8(ORDER_MOVE);
+            writer.i32(7);
+            writer.i32(8);
+            writer.u8(0);
+            writer.u8(1);
+            writer.i32(9);
+            writer.i32(10);
+            writer.u16(3);
+            writer.u32(0);
+        });
+        let (entities, _) = decode_entities(&bytes).expect("goal decodes");
+        assert_eq!(entities[0].order, Some(Order::MoveTo { x: 7, y: 8 }));
+        assert_eq!(
+            entities[0].move_goal,
+            Some(MoveGoal {
+                slot: Some(Position::new(9, 10)),
+                blocked: 3,
+            })
+        );
     }
 
     #[test]

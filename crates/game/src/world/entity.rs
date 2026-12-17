@@ -11,18 +11,20 @@
 //! state. Combat never rewrites an order; it only fills or clears the target.
 //! Movement reads both, following the engagement policy below.
 //!
-//! | intent         | acquires (radius) | chases                                   | fires in range | moves                     |
-//! |----------------|-------------------|------------------------------------------|----------------|---------------------------|
-//! | `Idle`         | sight             | yes, defensively, inside the chase cap    | yes            | only to chase             |
-//! | `MoveTo`       | firing range      | never                                    | yes            | always to the destination |
-//! | `AttackMoveTo` | sight             | while out of range and inside the cap    | yes            | target while chasing, else destination |
-//! | `Hold`         | sight             | never                                    | yes            | never                     |
+//! | intent         | acquires (radius)              | chases                                | fires in range | moves                     |
+//! |----------------|--------------------------------|---------------------------------------|----------------|---------------------------|
+//! | `Idle`         | sight, capped by chase cap     | yes, defensively, inside the cap      | yes            | only to chase             |
+//! | `MoveTo`       | firing range                   | never                                 | yes            | always to the destination |
+//! | `AttackMoveTo` | sight, capped by chase cap     | while out of range and inside the cap | yes            | target while chasing, else destination |
+//! | `Hold`         | sight (never chases, no cap)    | never                                 | yes            | never                     |
 //!
 //! The chase cap is twice the unit's firing range: a target farther than that
-//! is dropped even if it is still visible. For the intents that chase, the
-//! acquisition search is therefore capped at the chase cap too, so a dropped
-//! target is not immediately re-acquired every tick; `Hold` never chases and
-//! searches the full sight radius.
+//! is dropped even if it is still visible. Chasing intents therefore acquire at
+//! most at the cap (`min(perception, cap)`), so a target they would drop
+//! immediately is never acquired. `Hold` never chases, so it searches the full
+//! sight radius and may briefly hold a target that is out of the chase cap.
+
+use notmacro_engine::prelude::Position;
 
 use super::StableId;
 
@@ -96,6 +98,40 @@ impl Order {
             Order::Hold | Order::Idle => None,
         }
     }
+}
+
+/// Consecutive blocked step attempts after which movement retries the slot.
+///
+/// See [`MoveGoal::blocked`].
+pub const MOVE_GOAL_REASSIGN_TICKS: u16 = 24;
+
+/// Reserved travel slot for one unit inside a group's destination region.
+///
+/// A group travel order ([`Order::MoveTo`] or [`Order::AttackMoveTo`]) keeps
+/// one shared destination, so every unit follows the same flow field. Near the
+/// destination each unit steers to its own distinct slot instead of piling onto
+/// the centre tile (which used to leave all but the first arrival waiting
+/// forever).
+///
+/// * `slot: None` - no reserved slot: no free tile was left, or the unit was
+///   ordered outside a group (the AI issues plain `MoveTo`). The unit travels
+///   to the order destination itself.
+/// * `slot: Some(position)` - the unit's own tile in the region; arrival is
+///   reaching it exactly.
+/// * `blocked` - consecutive step attempts that could not move. At
+///   [`MOVE_GOAL_REASSIGN_TICKS`] movement tries once to reassign the slot to
+///   another free tile in the region; a unit that still cannot move keeps the
+///   saturated counter, which is the record that it is waiting rather than
+///   lost. A successful step resets it.
+///
+/// Cleared on arrival, on [`Order::Hold`] and on [`Order::Idle`]; every new
+/// travel order replaces it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MoveGoal {
+    /// The unit's own destination tile, if one was reserved.
+    pub slot: Option<Position>,
+    /// Blocked step attempts since the last successful step.
+    pub blocked: u16,
 }
 
 /// Current combat target of a unit, if any.

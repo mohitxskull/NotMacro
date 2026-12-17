@@ -2,14 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use notmacro_engine::prelude::Position;
+use notmacro_engine::prelude::{Ecs, EntityHandle as Entity, Position};
 
 use super::super::flowfield::FlowField;
 use super::super::NEIGHBORS;
+use super::formation::{chebyshev, reassign_slot, region_radius};
 use super::{INFANTRY_STEP_EVERY, TANK_STEP_EVERY};
 use crate::world::map::{in_bounds, tile_index};
 use crate::world::placement::Placement;
-use crate::world::UnitKind;
+use crate::world::{MoveGoal, UnitKind, MOVE_GOAL_REASSIGN_TICKS};
 
 /// Picks the lowest-distance unoccupied neighbour from the cached field.
 ///
@@ -100,6 +101,74 @@ pub(crate) fn direct_step(
         }
     }
     pos
+}
+
+/// One travel step for a unit that has not arrived yet.
+///
+/// Far from the region the unit follows the shared flow field toward the
+/// centre exactly like a slotless order; near it, it steers directly to its own
+/// slot (or to the centre when it has none).
+fn travel_next(
+    pos: Position,
+    centre: (i32, i32),
+    slot: Option<Position>,
+    flows: &BTreeMap<(i32, i32), FlowField>,
+    placement: &mut Placement,
+) -> Position {
+    if chebyshev(pos, centre) <= region_radius(slot, centre) {
+        let target = slot.unwrap_or(Position::new(centre.0, centre.1));
+        direct_step(pos, (target.x, target.y), placement)
+    } else {
+        flow_step(pos, centre, flows, placement)
+    }
+}
+
+/// Steps one travelling unit and maintains its [`MoveGoal`] retry counter.
+///
+/// A blocked step increments `blocked`. At [`MOVE_GOAL_REASSIGN_TICKS`] the
+/// slot is retried once against the free tiles of the region; if none is left
+/// the saturated counter stays as the record that the unit is waiting. Any
+/// successful step resets the counter. Returns the next tile (equal to `pos`
+/// when blocked).
+pub(super) fn step_travel(
+    ecs: &mut Ecs,
+    placement: &mut Placement,
+    flows: &BTreeMap<(i32, i32), FlowField>,
+    entity: Entity,
+    pos: Position,
+    centre: (i32, i32),
+    mut goal: MoveGoal,
+) -> Position {
+    let next = travel_next(pos, centre, goal.slot, flows, placement);
+    let mut changed = false;
+    if next == pos {
+        goal.blocked = goal.blocked.saturating_add(1);
+        changed = true;
+        // Reassignment can only help if the unit can leave its tile at all;
+        // otherwise the counter saturates as the record that it is boxed in.
+        if goal.blocked >= MOVE_GOAL_REASSIGN_TICKS && can_leave(placement, pos) {
+            if let Some(slot) = reassign_slot(ecs, placement, centre, entity, pos, goal) {
+                goal.slot = Some(slot);
+                goal.blocked = 0;
+            }
+        }
+    } else if goal.blocked != 0 {
+        goal.blocked = 0;
+        changed = true;
+    }
+    if changed {
+        if let Ok(mut current) = ecs.get_mut::<MoveGoal>(entity) {
+            *current = goal;
+        }
+    }
+    next
+}
+
+/// Whether any neighbour of `pos` is free for this unit to enter.
+fn can_leave(placement: &Placement, pos: Position) -> bool {
+    NEIGHBORS
+        .iter()
+        .any(|(dx, dy, _)| placement.is_free_for_unit(pos.x + dx, pos.y + dy))
 }
 
 /// In-place insertion sort for the tiny fixed candidate arrays.

@@ -40,10 +40,14 @@ pub use ai::{AiManager, AiPlan, AiState, AiSub, AI_TEAM};
 pub use buildings::{Building, BuildingKind};
 pub use commands::{CommandBuffer, CommandInbox, PlayerCommand, DEFAULT_COMMAND_DELAY};
 pub use economy::{Resources, TEAM_COUNT};
-pub use entity::{AttackCooldown, CombatTarget, Order, Projectile, Selected, Team, UnitKind};
+pub use entity::{
+    AttackCooldown, CombatTarget, MoveGoal, Order, Projectile, Selected, Team, UnitKind,
+    MOVE_GOAL_REASSIGN_TICKS,
+};
 pub use events::{BuildEvent, GameEvent};
 pub use identity::StableId;
 pub use map::{TileKind, MAP_H, MAP_W, TILE_DIRT, TILE_GRASS, TILE_ROAD};
+pub use pathfinding::TravelOutcome;
 pub use production::ProductionOrder;
 pub use units::PLAYER_TEAM;
 pub use view::{BuildingView, ProjectileView, SpriteView};

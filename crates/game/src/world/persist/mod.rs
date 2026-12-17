@@ -71,4 +71,6 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-pub(super) use format::{FORMAT_MAGIC, FORMAT_VERSION, LEGACY_FORMAT_VERSION};
+pub(super) use format::{
+    FORMAT_MAGIC, FORMAT_VERSION, LEGACY_FORMAT_VERSION, PLACEMENT_FORMAT_VERSION,
+};

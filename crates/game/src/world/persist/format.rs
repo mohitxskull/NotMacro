@@ -24,11 +24,20 @@ pub(crate) const FORMAT_MAGIC: [u8; 4] = *b"NMG1";
 /// tile, no unit on a building tile and no two buildings on one tile. Versions
 /// 3 and 4 are still read; their overlapping occupancy (the old initial spawn
 /// sampled tiles with replacement) is repaired deterministically on load, so a
-/// legacy save stays valid and saveable. Only version 5 rejects a save with
-/// overlaps.
-pub(crate) const FORMAT_VERSION: u16 = 5;
+/// legacy save stays valid and saveable.
+///
+/// Version 6 stores the formation goal (`MoveGoal`: reserved slot and blocked
+/// counter) of every unit, because it steers future movement decisions.
+/// Versions 3-5 are still read; their units restore with no goal and keep the
+/// old single-destination behaviour.
+pub(crate) const FORMAT_VERSION: u16 = 6;
 /// Oldest payload version still readable.
 pub(crate) const LEGACY_FORMAT_VERSION: u16 = 3;
+/// First payload version that enforced placement invariants on restore.
+///
+/// Kept separate from [`FORMAT_VERSION`]: a later bump must not silently stop
+/// validating a version that was already strict.
+pub(crate) const PLACEMENT_FORMAT_VERSION: u16 = 5;
 
 impl Game {
     /// Restores a snapshot payload into a fresh [`Game::empty`] world.

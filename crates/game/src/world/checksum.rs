@@ -4,8 +4,8 @@ use notmacro_engine::prelude::{par_map_deterministic, Health, Position, StateHas
 
 use super::production;
 use super::{
-    AttackCooldown, Building, CombatTarget, Game, Order, Projectile, Selected, StableId, Team,
-    UnitKind, TEAM_COUNT,
+    AttackCooldown, Building, CombatTarget, Game, MoveGoal, Order, Projectile, Selected, StableId,
+    Team, UnitKind, TEAM_COUNT,
 };
 
 /// Sorted, flat row of hashed unit state (one row per unit).
@@ -28,6 +28,10 @@ type UnitRow = (
     u8,
     i64,
     i32,
+    u8,
+    i32,
+    i32,
+    u16,
 );
 /// Sorted, flat row of hashed projectile state.
 ///
@@ -52,6 +56,7 @@ type UnitInput = (
     bool,
     Order,
     CombatTarget,
+    MoveGoal,
     i32,
 );
 
@@ -131,10 +136,11 @@ impl Game {
                     &Selected,
                     &Order,
                     &CombatTarget,
+                    &MoveGoal,
                     &AttackCooldown,
                 )>()
                 .iter()
-                .map(|(id, p, h, t, k, s, o, target, cd)| {
+                .map(|(id, p, h, t, k, s, o, target, goal, cd)| {
                     let kind = if *k == UnitKind::Infantry { 0u8 } else { 1u8 };
                     (
                         id.get(),
@@ -147,6 +153,7 @@ impl Game {
                         s.0,
                         *o,
                         *target,
+                        *goal,
                         cd.0 as i32,
                     )
                 }),
@@ -155,9 +162,10 @@ impl Game {
         let rows = par_map_deterministic(
             &scratch.unit_inputs,
             workers,
-            |_, &(id, x, y, current, max, team, kind, selected, order, target, cooldown)| {
+            |_, &(id, x, y, current, max, team, kind, selected, order, target, goal, cooldown)| {
                 let (tag, a, b) = order_fields(&order);
                 let (target_tag, target_id) = combat_target_fields(&target);
+                let (goal_tag, goal_x, goal_y) = move_goal_fields(&goal);
                 (
                     id,
                     x,
@@ -173,6 +181,10 @@ impl Game {
                     target_tag,
                     target_id,
                     cooldown,
+                    goal_tag,
+                    goal_x,
+                    goal_y,
+                    goal.blocked,
                 )
             },
         );
@@ -194,6 +206,10 @@ impl Game {
             hash.add_u8(row.11);
             hash.add_i64(row.12);
             hash.add_i32(row.13);
+            hash.add_u8(row.14);
+            hash.add_i32(row.15);
+            hash.add_i32(row.16);
+            hash.add_u32(u32::from(row.17));
         }
 
         // Both the projectile and its target are stable identities, so the
@@ -307,6 +323,16 @@ fn order_fields(order: &Order) -> (u8, i64, i64) {
         Order::MoveTo { x, y } => (1, i64::from(x), i64::from(y)),
         Order::AttackMoveTo { x, y } => (3, i64::from(x), i64::from(y)),
         Order::Hold => (4, 0, 0),
+    }
+}
+
+/// Flattens the formation goal's slot into `(tag, x, y)` for hashing.
+///
+/// The blocked counter is hashed separately: both steer future movement.
+fn move_goal_fields(goal: &MoveGoal) -> (u8, i32, i32) {
+    match goal.slot {
+        None => (0, 0, 0),
+        Some(slot) => (1, slot.x, slot.y),
     }
 }
 

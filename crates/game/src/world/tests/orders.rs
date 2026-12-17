@@ -3,6 +3,9 @@
 use super::super::*;
 use notmacro_engine::prelude::{EntityHandle as Entity, Health, Position, Snapshot};
 
+use crate::world::combat::attack_range;
+use crate::world::fog::VISION;
+
 fn spawn(game: &mut Game, team: u8, kind: UnitKind, x: i32, y: i32) -> Entity {
     game.spawn_unit_at(team, kind, Position::new(x, y));
     game.ecs()
@@ -222,10 +225,18 @@ fn save_load_preserves_intent_and_combat_target() {
         .map(|(entity, stable, _)| (entity, *stable))
         .collect();
     let (unit, unit_id) = units[0];
-    let (_, other_id) = units[1];
+    // A combat target is always an enemy: restore rejects a target that
+    // resolves to the unit itself or to an allied entity.
+    let enemy_id = game
+        .ecs()
+        .query::<(&StableId, &Team)>()
+        .iter()
+        .find(|(_, team)| team.0 != PLAYER_TEAM)
+        .map(|(stable, _)| *stable)
+        .expect("the AI army is present");
 
     set_order(&mut game, unit, Order::AttackMoveTo { x: 12, y: 34 });
-    set_target(&mut game, unit, Some(other_id));
+    set_target(&mut game, unit, Some(enemy_id));
 
     let mut bytes = Vec::new();
     game.snapshot(&mut bytes);
@@ -240,5 +251,99 @@ fn save_load_preserves_intent_and_combat_target() {
         order(&loaded, restored),
         Order::AttackMoveTo { x: 12, y: 34 }
     );
-    assert_eq!(target(&loaded, restored), Some(other_id));
+    assert_eq!(target(&loaded, restored), Some(enemy_id));
+}
+
+#[test]
+fn attack_move_resumes_when_the_target_escapes_the_chase_cap() {
+    let (mut game, mover, enemy) = engagement(Order::AttackMoveTo { x: 0, y: 10 });
+    for _ in 0..3 {
+        game.tick();
+    }
+    assert!(target(&game, mover).is_some(), "the enemy was engaged");
+    assert!(position(&game, mover).y > 10, "AttackMove pursued it");
+
+    // Teleport the target far beyond the chase cap: combat must drop it.
+    *game
+        .ecs_mut()
+        .get_mut::<Position>(enemy)
+        .expect("enemy position") = Position::new(10, 200);
+    game.tick();
+    assert_eq!(
+        target(&game, mover),
+        None,
+        "a target beyond the chase cap must be cleared"
+    );
+    assert_eq!(
+        order(&game, mover),
+        Order::AttackMoveTo { x: 0, y: 10 },
+        "the travel intent must survive the dropped target"
+    );
+
+    let before = position(&game, mover);
+    for _ in 0..12 {
+        game.tick();
+    }
+    assert!(
+        position(&game, mover).x < before.x,
+        "AttackMove did not resume the destination after the escape"
+    );
+}
+
+#[test]
+fn acquisition_radii_follow_sight_and_the_chase_cap() {
+    let range = attack_range(UnitKind::Infantry);
+    let cap = range * 2;
+
+    // Inside sight: both intents acquire. Only the chasing intent (Idle)
+    // closes in; Hold stays put.
+    let mut held = Game::empty(5);
+    let hold_unit = spawn(&mut held, PLAYER_TEAM, UnitKind::Infantry, 10, 10);
+    let mut idle = Game::empty(5);
+    let idle_unit = spawn(&mut idle, PLAYER_TEAM, UnitKind::Infantry, 10, 10);
+    spawn(&mut held, 1, UnitKind::Infantry, 10, 10 + VISION);
+    spawn(&mut idle, 1, UnitKind::Infantry, 10, 10 + VISION);
+    set_order(&mut held, hold_unit, Order::Hold);
+    held.tick();
+    assert!(
+        target(&held, hold_unit).is_some(),
+        "Hold acquires inside sight"
+    );
+    assert_eq!(position(&held, hold_unit), Position::new(10, 10));
+    // Movement runs before combat, so the target is acquired at the end of
+    // the first tick and chased from the next step opportunity on.
+    for _ in 0..6 {
+        idle.tick();
+    }
+    assert!(target(&idle, idle_unit).is_some(), "Idle acquires too");
+    assert!(
+        position(&idle, idle_unit).y > 10,
+        "Idle is a chasing intent and closes in"
+    );
+
+    // Between sight and the chase cap: neither intent acquires, so no intent
+    // can acquire and drop a target in the same tick.
+    let between = VISION + 1;
+    assert!(between <= cap, "the gap must be inside the chase cap");
+    let mut game = Game::empty(6);
+    let unit = spawn(&mut game, PLAYER_TEAM, UnitKind::Infantry, 10, 10);
+    spawn(&mut game, 1, UnitKind::Infantry, 10, 10 + between);
+    set_order(&mut game, unit, Order::Idle);
+    for _ in 0..3 {
+        game.tick();
+        assert_eq!(
+            target(&game, unit),
+            None,
+            "a target outside sight is never acquired, even inside the cap"
+        );
+    }
+    assert_eq!(position(&game, unit), Position::new(10, 10));
+
+    // Far outside both radii: still nothing.
+    let mut game = Game::empty(6);
+    let unit = spawn(&mut game, PLAYER_TEAM, UnitKind::Infantry, 10, 10);
+    spawn(&mut game, 1, UnitKind::Infantry, 10, 10 + cap + 6);
+    set_order(&mut game, unit, Order::Hold);
+    game.tick();
+    assert_eq!(target(&game, unit), None);
 }

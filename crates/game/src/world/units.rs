@@ -15,7 +15,8 @@ use super::identity::{take_stable_id, track_entity};
 use super::map::{MAP_H, MAP_W};
 use super::placement::Placement;
 use super::{
-    AttackCooldown, CombatTarget, Game, IdentityState, Order, Selected, StableId, Team, UnitKind,
+    AttackCooldown, CombatTarget, Game, IdentityState, MoveGoal, Order, Selected, StableId, Team,
+    UnitKind,
 };
 
 /// Player (human) team id.
@@ -73,6 +74,7 @@ pub(super) fn spawn_unit_entity(
         Order::Idle,
         CombatTarget(None),
         AttackCooldown(0),
+        MoveGoal::default(),
         stable,
     ))
 }

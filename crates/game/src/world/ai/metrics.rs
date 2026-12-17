@@ -188,7 +188,13 @@ fn rally_position(world: &AiWorld<'_>, team: u8) -> (i32, i32) {
 ///
 /// Units already engaging (a live `CombatTarget`) are skipped, so the AI does
 /// not interrupt a fight; `Hold` and `AttackMoveTo` are player intents too and
-/// are left alone.
+/// are left alone. The AI issues a plain `MoveTo` without formation slots: its
+/// units have no `MoveGoal`, so they travel to the shared destination exactly
+/// as before (the documented fallback).
+///
+/// AI units never carry a player formation goal, so this path does not need to
+/// clear one; a unit ordered by the player is on the player team and is not
+/// touched here.
 fn order_move(world: &mut AiWorld<'_>, team: u8, target: (i32, i32)) {
     let target = (target.0.clamp(0, MAP_W - 1), target.1.clamp(0, MAP_H - 1));
     world.ensure_flow(target);

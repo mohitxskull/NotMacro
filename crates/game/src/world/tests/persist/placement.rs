@@ -72,8 +72,11 @@ fn legacy_overlaps_are_repaired_and_the_world_stays_saveable() {
     let shared = *game.ecs().get::<Position>(second).expect("position");
     *game.ecs_mut().get_mut::<Position>(first).expect("position") = shared;
 
-    // A genuine version-4 container (valid checksums, legacy validation).
-    let bytes = game.encode_legacy_snapshot().expect("encode a legacy save");
+    // A genuine version-4 container (valid checksums, legacy validation):
+    // version 5 is the first one that rejects overlaps.
+    let bytes = game
+        .encode_snapshot_version(4)
+        .expect("encode a legacy save");
 
     let mut restored = Game::empty(7);
     restored

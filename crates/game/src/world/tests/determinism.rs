@@ -46,7 +46,7 @@ fn selection_and_move_orders_are_deterministic() {
     assert_eq!(game.unit_count(), 3_000);
     let selected = game.select_in_rect(80, 110, 120, 146);
     assert!(selected > 0);
-    assert_eq!(game.issue_move(128, 128), selected);
+    assert_eq!(game.issue_move(128, 128).ordered, selected);
     let expected = game.checksum();
     let mut other = Game::new(99);
     other.select_in_rect(80, 110, 120, 146);

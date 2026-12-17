@@ -220,6 +220,27 @@ impl super::ComponentGraph {
         Some(result)
     }
 
+    /// Whether the graph has no tiles yet (the `Game::empty` placeholder
+    /// before the first rebuild).
+    pub(crate) fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    /// Level-0 component id of tile `(x, y)`, or `None` when it is out of
+    /// bounds or not passable.
+    ///
+    /// Reachability between two tiles is exactly equality of this id (as
+    /// [`Self::find_path`] checks), so a group order can precheck one
+    /// representative per distinct origin component instead of running A* per
+    /// unit or trusting the first member.
+    pub(crate) fn component_at(&self, x: i32, y: i32) -> Option<u32> {
+        if !self.in_bounds(x, y) {
+            return None;
+        }
+        let component = self.tile_component[self.index(x, y)];
+        (component != NONE).then_some(component)
+    }
+
     /// Whether `(x, y)` is in bounds and passable.
     pub(super) fn is_passable(&self, x: i32, y: i32) -> bool {
         self.in_bounds(x, y) && self.passable[self.index(x, y)]

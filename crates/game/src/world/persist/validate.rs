@@ -18,7 +18,7 @@
 use notmacro_engine::prelude::{Ecs, PersistenceError, Position};
 
 use super::entities::SavedEntity;
-use super::FORMAT_VERSION;
+use super::PLACEMENT_FORMAT_VERSION;
 use crate::world::map::{in_bounds, MAP_H, MAP_W};
 use crate::world::placement::Placement;
 use crate::world::production::{build_ticks, MAX_QUEUE};
@@ -118,6 +118,11 @@ pub(super) fn next_stable_id(next: u64) -> Result<(), PersistenceError> {
 /// projectile may outlive its target (its docs say homing stops when the target
 /// disappears) and combat runs before cleanup, so an order can briefly point at
 /// an entity despawned in the same tick.
+///
+/// A target that *is* present must be a plausible combat target: never the
+/// unit itself and never an entity of its own team. Targeting only ever picks
+/// enemies, so such a save could not have been produced; a despawned target is
+/// still tolerated as described above.
 pub(super) fn references(
     entities: &[SavedEntity],
     next_stable_id: u64,
@@ -126,6 +131,17 @@ pub(super) fn references(
         if let Some(Some(target)) = entity.combat_target {
             if target.get() >= next_stable_id {
                 return Err(invalid("combat target references an unallocated entity id"));
+            }
+            if target == entity.stable {
+                return Err(invalid("combat target is the unit itself"));
+            }
+            if let Ok(index) = entities.binary_search_by_key(&target, |saved| saved.stable) {
+                let saved = &entities[index];
+                if let (Some(team), Some(target_team)) = (entity.team, saved.team) {
+                    if team == target_team {
+                        return Err(invalid("combat target is an allied entity"));
+                    }
+                }
             }
         }
         if let Some(projectile) = entity.projectile {
@@ -146,7 +162,7 @@ pub(super) fn references(
 /// The placement grid keeps a unit and a building in separate slots, so a
 /// tolerated legacy overlap still loads without losing either entity.
 pub(super) fn placement(ecs: &Ecs, version: u16) -> Result<(), PersistenceError> {
-    if version < FORMAT_VERSION {
+    if version < PLACEMENT_FORMAT_VERSION {
         return Ok(());
     }
     let mut placement = Placement::new();
@@ -310,6 +326,44 @@ mod tests {
         ));
         assert!(next_stable_id(u64::MAX - 1).is_ok());
         assert!(next_stable_id(0).is_ok());
+    }
+
+    #[test]
+    fn combat_targets_must_be_enemies() {
+        // Targeting itself can never happen.
+        let mut attacker = unit(0, Position::new(0, 0), Order::Idle);
+        attacker.combat_target = Some(Some(StableId::new(0)));
+        assert!(
+            matches!(
+                references(&[attacker], 2),
+                Err(PersistenceError::InvalidState { .. })
+            ),
+            "a self target must be rejected"
+        );
+
+        // Nor can a unit target its own team.
+        let mut attacker = unit(0, Position::new(0, 0), Order::Idle);
+        attacker.combat_target = Some(Some(StableId::new(1)));
+        let ally = unit(1, Position::new(1, 1), Order::Idle);
+        assert!(
+            matches!(
+                references(&[attacker, ally], 2),
+                Err(PersistenceError::InvalidState { .. })
+            ),
+            "an allied target must be rejected"
+        );
+
+        // An enemy is the real case.
+        let mut attacker = unit(0, Position::new(0, 0), Order::Idle);
+        attacker.combat_target = Some(Some(StableId::new(1)));
+        let mut enemy = unit(1, Position::new(1, 1), Order::Idle);
+        enemy.team = Some(1);
+        assert!(references(&[attacker, enemy], 2).is_ok());
+
+        // A target that despawned this tick stays tolerated.
+        let mut attacker = unit(0, Position::new(0, 0), Order::Idle);
+        attacker.combat_target = Some(Some(StableId::new(1)));
+        assert!(references(&[attacker], 2).is_ok());
     }
 
     #[test]

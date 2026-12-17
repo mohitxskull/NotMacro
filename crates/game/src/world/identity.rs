@@ -5,7 +5,7 @@
 //! change, while a `StableId` is assigned once at spawn and never changes.
 //!
 //! Every entity carries a [`StableId`] component. Cross-entity references that
-//! are part of the persistent state (`Order::Attack`, `Projectile::target`)
+//! are part of the persistent state (`CombatTarget`, `Projectile::target`)
 //! store a `StableId`, and the game's identity index resolves it to the current
 //! `hecs` handle.
 
