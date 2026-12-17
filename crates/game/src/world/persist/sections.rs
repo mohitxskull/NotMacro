@@ -75,7 +75,7 @@ impl Snapshot for Game {
 
         // --- ENTITIES -------------------------------------------------------
         let (entities, next_stable_id) = decode_entities(required(&save, KEY_ENTITIES)?)?;
-        let (ecs, stable_index) = rebuild_entities(&entities)?;
+        let (ecs, stable_index) = rebuild_entities(&entities, version)?;
         // Current-format saves must describe a world the simulation can
         // produce: one unit per tile and no unit inside a building. Legacy
         // versions (3, 4) may carry the old overlapping spawn and are read as

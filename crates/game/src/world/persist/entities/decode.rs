@@ -134,11 +134,12 @@ pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
 /// them, so the restored world only needs the index to resolve references.
 pub(crate) fn rebuild_entities(
     entities: &[SavedEntity],
+    version: u16,
 ) -> Result<(Ecs, StableIndex), PersistenceError> {
     let mut ecs = Ecs::new();
     let mut index = StableIndex::default();
     for entity in entities {
-        let handle = entity.spawn_into(&mut ecs)?;
+        let handle = entity.spawn_into_at(&mut ecs, version)?;
         index.insert(entity.stable, handle);
     }
     Ok((ecs, index))
@@ -149,7 +150,8 @@ mod tests {
     use notmacro_engine::prelude::ByteWriter;
 
     use super::super::{
-        LEGACY_UNIT_MASK, ORDER_ATTACK, ORDER_ATTACK_MOVE, ORDER_HOLD, UNIT_MASK, UNIT_MASK_NO_GOAL,
+        SavedEntity, LEGACY_UNIT_MASK, ORDER_ATTACK, ORDER_ATTACK_MOVE, ORDER_HOLD, UNIT_MASK,
+        UNIT_MASK_NO_GOAL,
     };
     use super::*;
 
@@ -233,6 +235,26 @@ mod tests {
                 slot: Some(Position::new(9, 10)),
                 blocked: 3,
             })
+        );
+    }
+
+    #[test]
+    fn unsupported_schema_reports_the_payload_version() {
+        let entity = SavedEntity {
+            stable: StableId::new(0),
+            position: Some(Position::new(1, 2)),
+            ..SavedEntity::default()
+        };
+        let mut ecs = Ecs::new();
+        let error = entity
+            .spawn_into_at(&mut ecs, 4)
+            .expect_err("a position-only mask is not a known bundle");
+        assert!(
+            matches!(
+                error,
+                PersistenceError::UnsupportedSchema { version: 4, .. }
+            ),
+            "a legacy payload must name its own version, got {error:?}"
         );
     }
 

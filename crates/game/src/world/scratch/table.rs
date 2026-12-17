@@ -219,6 +219,11 @@ impl TileStamps {
         }
     }
 
+    /// Whether the flag at `index` is set in the current generation.
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        self.epoch != 0 && self.stamps[index] == self.epoch
+    }
+
     /// Sets the flag at `index`, returning `true` when it was not already set.
     pub(crate) fn insert(&mut self, index: usize) -> bool {
         if self.stamps[index] == self.epoch {

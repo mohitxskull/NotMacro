@@ -6,8 +6,8 @@ use super::super::*;
 use super::{position_of, spawn_ordered};
 use crate::world::map::{tile_index, TileKind};
 use crate::world::{
-    BuildingKind, Game, MoveGoal, Order, PlayerCommand, Selected, UnitKind, MAP_H, MAP_W,
-    MOVE_GOAL_REASSIGN_TICKS, PLAYER_TEAM,
+    BuildingKind, Game, MoveGoal, Order, PlayerCommand, Selected, StableId, UnitKind, MAP_H, MAP_W,
+    MOVE_GOAL_REASSIGN_ATTEMPTS, PLAYER_TEAM,
 };
 
 /// Spawns `count` infantry in a compact block and returns their entities.
@@ -41,6 +41,25 @@ fn slot_of(game: &Game, entity: Entity) -> Option<Position> {
         .get::<MoveGoal>(entity)
         .expect("units carry a move goal")
         .slot
+}
+
+/// `(stable id, slot)` per unit, sorted: the slot result keyed by persistent
+/// identity, independent of runtime handles.
+fn slots_by_stable(game: &Game, units: &[Entity]) -> Vec<(u64, Option<(i32, i32)>)> {
+    let mut rows: Vec<_> = units
+        .iter()
+        .map(|entity| {
+            let stable = game
+                .ecs()
+                .get::<StableId>(*entity)
+                .expect("stable id")
+                .get();
+            let slot = slot_of(game, *entity).map(|slot| (slot.x, slot.y));
+            (stable, slot)
+        })
+        .collect();
+    rows.sort_unstable();
+    rows
 }
 
 fn sorted_slots(game: &Game, units: &[Entity]) -> Vec<(i32, i32)> {
@@ -206,7 +225,7 @@ fn blocked_units_record_retries_instead_of_spinning() {
     assert_eq!(position_of(&game, unit), Position::new(50, 50));
     let goal = *game.ecs().get::<MoveGoal>(unit).expect("goal");
     assert!(
-        goal.blocked >= MOVE_GOAL_REASSIGN_TICKS,
+        goal.blocked >= MOVE_GOAL_REASSIGN_ATTEMPTS,
         "a blocked unit must record its retries, got {goal:?}"
     );
 }
@@ -287,3 +306,5 @@ fn identical_runs_produce_identical_slots_and_checksum() {
     assert_eq!(sorted_slots(&a, &units_a), sorted_slots(&b, &units_b));
     assert_eq!(a.checksum(), b.checksum());
 }
+
+mod dense;

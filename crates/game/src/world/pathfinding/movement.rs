@@ -4,7 +4,7 @@ use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{Position, Velocity};
 
 use crate::world::combat::attack_range;
-use crate::world::map::{MAP_H, MAP_W};
+use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W};
 use crate::world::units::PLAYER_TEAM;
 use crate::world::{
     Building, CombatTarget, Game, MoveGoal, Order, Selected, StableId, Team, UnitKind,
@@ -13,9 +13,9 @@ use crate::world::{
 mod formation;
 mod step;
 
-use formation::{assign_slots, clear_goal, collect_slots, goal_of, UnitOrigin};
+use formation::{assign_slots, clear_goal, goal_of, group_can_reach, order_slots, UnitOrigin};
 pub(super) use step::direct_step;
-use step::{step_period, step_travel};
+use step::{step_period, step_travel, TravelStep};
 
 const INFANTRY_STEP_EVERY: u64 = 2;
 const TANK_STEP_EVERY: u64 = 3;
@@ -90,16 +90,16 @@ impl Game {
         // Reachability is a property of the origin *components*, not of the
         // first member: a group whose member 0 stands in a walled pocket is
         // still fine when any other component reaches the destination.
-        if !self.group_can_reach(target, &units) {
+        if !group_can_reach(&self.path.graph, target, &units) {
             return TravelOutcome::default();
         }
 
-        let mut slots = Vec::new();
-        collect_slots(
+        let slots = order_slots(
+            &self.path.graph,
+            &self.ecs,
             &self.scratch.placement,
             Position::new(target.0, target.1),
-            units.len(),
-            &mut slots,
+            &units,
         );
         let assignment = assign_slots(&units, &slots);
 
@@ -138,37 +138,6 @@ impl Game {
             ordered: units.len(),
             unassigned,
         }
-    }
-
-    /// Whether any selected unit's level-0 component reaches the destination.
-    ///
-    /// Origins are visited in `StableId` order and only one representative per
-    /// distinct component is considered (deduplicated into a small vector, so
-    /// there is no hash-order dependence). The group is rejected only when no
-    /// origin component can reach the destination's.
-    fn group_can_reach(&self, target: (i32, i32), units: &[UnitOrigin]) -> bool {
-        // A fresh `Game::empty` has no graph yet; with no components to
-        // consult, let the flow field be the only oracle.
-        if self.path.graph.is_empty() {
-            return true;
-        }
-        let Some(goal) = self.path.graph.component_at(target.0, target.1) else {
-            return false;
-        };
-        let mut seen: Vec<u32> = Vec::new();
-        for (_, _, pos) in units {
-            let Some(component) = self.path.graph.component_at(pos.x, pos.y) else {
-                continue;
-            };
-            if seen.contains(&component) {
-                continue;
-            }
-            if component == goal {
-                return true;
-            }
-            seen.push(component);
-        }
-        false
     }
 
     pub(crate) fn build_occupancy(&mut self) {
@@ -241,6 +210,20 @@ impl Game {
             scratch.placement.begin_tick();
             scratch.move_decisions.clear();
         }
+        // Every slot targeted right now, gathered once into the reused
+        // generation-stamped table: reassignment checks membership in O(1)
+        // instead of re-scanning the ECS per candidate tile, and the table
+        // does not allocate in steady state.
+        self.scratch.claimed_slots.begin();
+        for goal in self.ecs.query::<&MoveGoal>().iter() {
+            if let Some(slot) = goal.slot {
+                if in_bounds(slot.x, slot.y) {
+                    self.scratch
+                        .claimed_slots
+                        .insert(tile_index(slot.x, slot.y));
+                }
+            }
+        }
 
         // Decide every move against the shared occupancy/reservation state.
         {
@@ -270,13 +253,17 @@ impl Game {
                         if !due {
                             continue;
                         }
+                        let mut travel = TravelStep {
+                            centre: (x, y),
+                            flows: &path.flows,
+                            claimed: &mut scratch.claimed_slots,
+                        };
                         let next = step_travel(
                             ecs,
                             &mut scratch.placement,
-                            &path.flows,
+                            &mut travel,
                             entity,
                             pos,
-                            (x, y),
                             goal,
                         );
                         scratch.move_decisions.push((entity, pos, next, None));
@@ -315,13 +302,17 @@ impl Game {
                         if !due {
                             continue;
                         }
+                        let mut travel = TravelStep {
+                            centre: (x, y),
+                            flows: &path.flows,
+                            claimed: &mut scratch.claimed_slots,
+                        };
                         let next = step_travel(
                             ecs,
                             &mut scratch.placement,
-                            &path.flows,
+                            &mut travel,
                             entity,
                             pos,
-                            (x, y),
                             goal,
                         );
                         scratch.move_decisions.push((entity, pos, next, None));

@@ -1,9 +1,10 @@
+mod los;
+
 use super::*;
 use crate::world::scratch::{block_index, SpatialEntry, SPATIAL_BLOCKS};
 use notmacro_engine::prelude::{Ecs, Grid};
 
-/// Acquisition radii exercised: firing-range sized up to the old 24-tile
-/// sight, so the disc bound is checked well past one 16-tile block.
+/// Acquisition radii: firing-range sized up to the old 24-tile sight.
 const RANGES: [i32; 4] = [7, 12, 13, 24];
 
 /// No tile blocks sight.
@@ -294,6 +295,35 @@ fn every_block_offset_includes_the_same_disc() {
             );
         }
     }
+}
+
+#[test]
+fn a_negative_origin_still_scans_ring_zero() {
+    // The origin clamps to cell (0, 0) but block distance is measured from the
+    // real (negative) position: ring skipping must not use it against the cell.
+    let mut ecs = Ecs::new();
+    let entity = ecs.spawn(());
+    let mut grid = SpatialIndex::new(Grid::new(MAP_W, MAP_H, 1).expect("map grid"));
+    let at = Position::new(0, 0);
+    grid.insert(
+        (at.x, at.y),
+        SpatialEntry {
+            entity,
+            stable: StableId::new(1),
+            pos: at,
+            team: Team(1),
+        },
+    );
+    grid.finish();
+    let mut team_blocks = vec![0u32; SPATIAL_BLOCKS * TEAM_COUNT];
+    team_blocks[block_index(at.x, at.y) * TEAM_COUNT + 1] += 1;
+
+    let pos = Position::new(-10, -10);
+    assert_eq!(
+        nearest_enemy(pos, Team(0), &grid, &team_blocks, 24, &never),
+        Some(StableId::new(1)),
+        "an enemy in the ring-0 cell must be found from a negative origin"
+    );
 }
 
 #[test]

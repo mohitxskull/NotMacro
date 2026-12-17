@@ -191,6 +191,34 @@ fn checksum_hashes_stable_identity_and_references() {
 }
 
 #[test]
+fn travel_order_coordinates_change_the_checksum() {
+    let mut game = Game::empty(1);
+    let entity = game.spawn_unit_at(PLAYER_TEAM, UnitKind::Infantry, Position::new(10, 10));
+    // Each consecutive order differs only in one coordinate (or the tag), so a
+    // regression that hashed `(tag, 0, 0)` would repeat a hash.
+    let orders = [
+        Order::MoveTo { x: 10, y: 20 },
+        Order::MoveTo { x: 11, y: 20 },
+        Order::MoveTo { x: 11, y: 21 },
+        Order::AttackMoveTo { x: 11, y: 21 },
+        Order::AttackMoveTo { x: 12, y: 21 },
+        Order::AttackMoveTo { x: 12, y: 22 },
+    ];
+    let mut hashes = Vec::new();
+    for order in orders {
+        *game.ecs_mut().get_mut::<Order>(entity).expect("order") = order;
+        hashes.push((order, game.checksum()));
+    }
+    for pair in hashes.windows(2) {
+        assert_ne!(
+            pair[0].1, pair[1].1,
+            "{:?} and {:?} must hash differently",
+            pair[0].0, pair[1].0
+        );
+    }
+}
+
+#[test]
 fn checksum_is_identical_for_every_worker_count() {
     // T2: `par_map_deterministic` stores rows by input index, so a
     // scheduler with any number of workers must produce the same hash.

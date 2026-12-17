@@ -24,10 +24,14 @@ fn placement_tracks_units_and_buildings_separately() {
 
     // A neighbouring tile is free and can be claimed once per generation.
     placement.begin_tick();
+    assert!(!placement.is_reserved(11, 10));
     assert!(placement.try_claim(tile_index(11, 10)));
+    assert!(placement.is_reserved(11, 10), "a claim is a reservation");
     assert!(!placement.try_claim(tile_index(11, 10)), "already reserved");
     placement.begin_tick();
+    assert!(!placement.is_reserved(11, 10), "a new tick releases it");
     assert!(placement.try_claim(tile_index(11, 10)));
+    assert!(!placement.is_reserved(12, 10));
 }
 
 #[test]

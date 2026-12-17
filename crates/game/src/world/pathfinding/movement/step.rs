@@ -10,7 +10,8 @@ use super::formation::{chebyshev, reassign_slot, region_radius};
 use super::{INFANTRY_STEP_EVERY, TANK_STEP_EVERY};
 use crate::world::map::{in_bounds, tile_index};
 use crate::world::placement::Placement;
-use crate::world::{MoveGoal, UnitKind, MOVE_GOAL_REASSIGN_TICKS};
+use crate::world::scratch::TileStamps;
+use crate::world::{MoveGoal, UnitKind, MOVE_GOAL_REASSIGN_ATTEMPTS};
 
 /// Picks the lowest-distance unoccupied neighbour from the cached field.
 ///
@@ -123,33 +124,45 @@ fn travel_next(
     }
 }
 
+/// Shared per-step travel state: the destination region, the cached flow
+/// fields and the slots already claimed this tick.
+pub(super) struct TravelStep<'a> {
+    pub(super) centre: (i32, i32),
+    pub(super) flows: &'a BTreeMap<(i32, i32), FlowField>,
+    pub(super) claimed: &'a mut TileStamps,
+}
+
 /// Steps one travelling unit and maintains its [`MoveGoal`] retry counter.
 ///
-/// A blocked step increments `blocked`. At [`MOVE_GOAL_REASSIGN_TICKS`] the
-/// slot is retried once against the free tiles of the region; if none is left
-/// the saturated counter stays as the record that the unit is waiting. Any
-/// successful step resets the counter. Returns the next tile (equal to `pos`
-/// when blocked).
+/// A blocked step increments `blocked`. Exactly at
+/// [`MOVE_GOAL_REASSIGN_ATTEMPTS`] the slot is retried once against the free
+/// tiles of the region; if none is left the counter keeps growing as the record
+/// that the unit is waiting, and no further scan happens until a successful
+/// step resets the counter (so a permanently enclosed unit does one scan per
+/// blockage episode, not one per step attempt). `travel.claimed` holds every
+/// slot targeted this tick; a successful reassignment adds its new slot to it.
+/// Any successful step resets the counter. Returns the next tile (equal to
+/// `pos` when blocked).
 pub(super) fn step_travel(
     ecs: &mut Ecs,
     placement: &mut Placement,
-    flows: &BTreeMap<(i32, i32), FlowField>,
+    travel: &mut TravelStep<'_>,
     entity: Entity,
     pos: Position,
-    centre: (i32, i32),
     mut goal: MoveGoal,
 ) -> Position {
-    let next = travel_next(pos, centre, goal.slot, flows, placement);
+    let next = travel_next(pos, travel.centre, goal.slot, travel.flows, placement);
     let mut changed = false;
     if next == pos {
         goal.blocked = goal.blocked.saturating_add(1);
         changed = true;
         // Reassignment can only help if the unit can leave its tile at all;
         // otherwise the counter saturates as the record that it is boxed in.
-        if goal.blocked >= MOVE_GOAL_REASSIGN_TICKS && can_leave(placement, pos) {
-            if let Some(slot) = reassign_slot(ecs, placement, centre, entity, pos, goal) {
+        if goal.blocked == MOVE_GOAL_REASSIGN_ATTEMPTS && can_leave(placement, pos) {
+            if let Some(slot) = reassign_slot(placement, travel.centre, pos, goal, travel.claimed) {
                 goal.slot = Some(slot);
                 goal.blocked = 0;
+                travel.claimed.insert(tile_index(slot.x, slot.y));
             }
         }
     } else if goal.blocked != 0 {

@@ -226,7 +226,23 @@ pub(super) fn nearest_enemy(
         blocked,
         best: None,
     };
-    let start_ring = (nearest_block - 1).max(0) / geometry.cell_size();
+    // Skipping rings below `start_ring` is only sound when `pos` really lies
+    // inside the cell `cell_coords` returned: that function clamps an
+    // out-of-map origin into the grid, and then the block distance (measured
+    // from the real position) is no longer a lower bound on the ring index
+    // around the clamped cell. A negative origin would otherwise skip the ring
+    // holding a nearby enemy. When the origin is outside its cell, scan from
+    // ring 0; `scan_cell` still prunes by the true position-to-cell distance.
+    let cell_size = geometry.cell_size();
+    let origin_in_cell = pos.x >= cx * cell_size
+        && pos.x < (cx + 1) * cell_size
+        && pos.y >= cy * cell_size
+        && pos.y < (cy + 1) * cell_size;
+    let start_ring = if origin_in_cell {
+        (nearest_block - 1).max(0) / cell_size
+    } else {
+        0
+    };
 
     let (min_cx, max_cx) = (rect.min_cx, rect.max_cx);
     let (min_cy, max_cy) = (rect.min_cy, rect.max_cy);

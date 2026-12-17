@@ -44,7 +44,7 @@ pub use commands::{
 pub use economy::{Resources, TEAM_COUNT};
 pub use entity::{
     AttackCooldown, CombatTarget, MoveGoal, Order, Projectile, Selected, Team, UnitKind,
-    MOVE_GOAL_REASSIGN_TICKS,
+    MOVE_GOAL_REASSIGN_ATTEMPTS,
 };
 pub use events::{BuildEvent, GameEvent};
 pub use identity::StableId;

@@ -79,6 +79,43 @@ fn occupancy_stays_valid_after_many_movement_ticks() {
 }
 
 #[test]
+fn the_incremental_grid_matches_a_rebuild_after_movement() {
+    let mut game = Game::empty(31);
+    for index in 0..40 {
+        game.spawn_unit_at(
+            PLAYER_TEAM,
+            UnitKind::Infantry,
+            Position::new(40 + index % 8, 40 + index / 8),
+        );
+    }
+    game.select_in_rect(0, 0, MAP_W - 1, MAP_H - 1);
+    game.issue_move(100, 100);
+    for _ in 0..30 {
+        game.tick();
+    }
+
+    // Deliberately do NOT rebuild the live grid first: it must already agree
+    // with the ECS after the movement pass maintained it incrementally.
+    let mut reference = placement::Placement::new();
+    let conflicts = reference.rebuild(&game.ecs);
+    assert!(conflicts.is_empty());
+    let mut mismatches = Vec::new();
+    for y in 0..MAP_H {
+        for x in 0..MAP_W {
+            let live = game.scratch.placement.tile_occupants(x, y);
+            let rebuilt = reference.tile_occupants(x, y);
+            if live != rebuilt {
+                mismatches.push(((x, y), live, rebuilt));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "incremental grid diverged from a rebuild: {mismatches:?}"
+    );
+}
+
+#[test]
 fn restored_world_has_valid_occupancy() {
     let mut game = Game::new(0x1234);
     for _ in 0..40 {

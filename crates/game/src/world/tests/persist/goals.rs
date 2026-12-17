@@ -62,6 +62,24 @@ fn formation_goals_round_trip_and_legacy_saves_have_none() {
 }
 
 #[test]
+fn a_nonzero_blocked_counter_round_trips_through_the_container() {
+    let mut game = Game::empty(9);
+    let entity = game.spawn_unit_at(PLAYER_TEAM, UnitKind::Infantry, Position::new(30, 30));
+    *game.ecs_mut().get_mut::<MoveGoal>(entity).expect("goal") = MoveGoal {
+        slot: Some(Position::new(30, 31)),
+        blocked: 7,
+    };
+    game.rebuild_fog();
+    let expected = goals(&game);
+    assert!(expected.iter().any(|(_, _, blocked)| *blocked == 7));
+
+    let mut bytes = Vec::new();
+    game.snapshot(&mut bytes);
+    let loaded = Game::from_snapshot(game.sim().seed, &bytes).expect("valid snapshot");
+    assert_eq!(goals(&loaded), expected, "the blocked counter is state");
+}
+
+#[test]
 fn a_corrupt_formation_goal_is_rejected() {
     let mut game = Game::empty(8);
     game.spawn_unit_at(PLAYER_TEAM, UnitKind::Infantry, Position::new(10, 10));

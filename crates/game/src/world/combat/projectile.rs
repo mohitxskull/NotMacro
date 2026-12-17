@@ -50,7 +50,10 @@ use targeting::{integer_sqrt, line_of_sight, nearest_enemy, QueryRect};
 /// This is the acquisition radius of intents that chase; it is always inside
 /// the 2x-range chase cap, so an acquired target is never dropped immediately.
 fn acquire_radius(kind: UnitKind) -> i32 {
-    attack_range(kind).max(VISION)
+    let range = attack_range(kind);
+    // Retain is `2 * range`: acquiring beyond it would drop the target at once.
+    debug_assert!(range.max(VISION) <= 2 * range, "sight outruns {kind:?}");
+    range.max(VISION)
 }
 
 /// Projectile speed in 1/16 tile units per tick (4 tiles/tick).

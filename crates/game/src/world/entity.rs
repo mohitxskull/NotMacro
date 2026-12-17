@@ -102,8 +102,9 @@ impl Order {
 
 /// Consecutive blocked step attempts after which movement retries the slot.
 ///
-/// See [`MoveGoal::blocked`].
-pub const MOVE_GOAL_REASSIGN_TICKS: u16 = 24;
+/// This counts *step attempts* (one per due movement step), not simulation
+/// ticks: a unit steps only every few ticks. See [`MoveGoal::blocked`].
+pub const MOVE_GOAL_REASSIGN_ATTEMPTS: u16 = 24;
 
 /// Reserved travel slot for one unit inside a group's destination region.
 ///
@@ -119,10 +120,11 @@ pub const MOVE_GOAL_REASSIGN_TICKS: u16 = 24;
 /// * `slot: Some(position)` - the unit's own tile in the region; arrival is
 ///   reaching it exactly.
 /// * `blocked` - consecutive step attempts that could not move. At
-///   [`MOVE_GOAL_REASSIGN_TICKS`] movement tries once to reassign the slot to
-///   another free tile in the region; a unit that still cannot move keeps the
-///   saturated counter, which is the record that it is waiting rather than
-///   lost. A successful step resets it.
+///   [`MOVE_GOAL_REASSIGN_ATTEMPTS`] movement tries once to reassign the slot
+///   to another free tile in the region; a unit that still cannot move keeps
+///   the growing counter, which is the record that it is waiting rather than
+///   lost (and no further scan happens until a step succeeds and resets it).
+///   A successful step resets it.
 ///
 /// Cleared on arrival, on [`Order::Hold`] and on [`Order::Idle`]; every new
 /// travel order replaces it.

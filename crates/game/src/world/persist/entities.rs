@@ -4,7 +4,7 @@ use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{ByteWriter, PersistenceError};
 use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
 
-use super::{validate, FORMAT_VERSION};
+use super::validate;
 use crate::world::{
     AttackCooldown, Building, BuildingKind, CombatTarget, Game, MoveGoal, Order, Projectile,
     Selected, StableId, Team, UnitKind,
@@ -28,6 +28,14 @@ const C_BUILDING: u32 = 1 << 8;
 const C_PROJECTILE: u32 = 1 << 9;
 const C_COMBAT_TARGET: u32 = 1 << 10;
 const C_MOVE_GOAL: u32 = 1 << 11;
+
+/// First payload version that carries the formation goal ([`MoveGoal`]).
+///
+/// A fixed constant, not [`FORMAT_VERSION`](super::FORMAT_VERSION): the gate
+/// must keep meaning "version 6 and later" after the current format is bumped
+/// again, otherwise a future version 7 would silently stop reading the goal
+/// from version 6 saves (and start writing it into older encodings).
+const MOVE_GOAL_FORMAT_VERSION: u16 = 6;
 
 /// Unit bundle of payload versions 4 and 5, before the formation goal.
 ///
@@ -113,7 +121,7 @@ impl Game {
             self.ecs
                 .query_one_with::<&CombatTarget, _>(entity, |value| combat_target = Some(value.0));
             let mut move_goal = None;
-            if version >= FORMAT_VERSION {
+            if version >= MOVE_GOAL_FORMAT_VERSION {
                 self.ecs
                     .query_one_with::<&MoveGoal, _>(entity, |value| move_goal = Some(*value));
             }
@@ -293,12 +301,29 @@ impl SavedEntity {
         }
     }
 
+    /// Spawns this entity's component bundle at the current payload version.
+    ///
+    /// Only test builders have no payload version to thread; the restore path
+    /// calls [`Self::spawn_into_at`] with the save's own version.
+    #[cfg(test)]
+    pub(super) fn spawn_into(&self, ecs: &mut Ecs) -> Result<Entity, PersistenceError> {
+        self.spawn_into_at(ecs, super::FORMAT_VERSION)
+    }
+
     /// Spawns this entity's component bundle, returning the new handle.
     ///
     /// Coordinates are validated first: a structurally complete save can still
     /// carry a position or target the simulation can never produce, and those
     /// would index map-sized arrays out of bounds on the next tick.
-    pub(super) fn spawn_into(&self, ecs: &mut Ecs) -> Result<Entity, PersistenceError> {
+    ///
+    /// `version` is the payload version the record was read from, so an
+    /// unsupported component mask names that version rather than the current
+    /// one (a legacy save reports its own version in the error).
+    pub(super) fn spawn_into_at(
+        &self,
+        ecs: &mut Ecs,
+        version: u16,
+    ) -> Result<Entity, PersistenceError> {
         let mask = self.mask();
         let position = self.position.ok_or(PersistenceError::Truncated)?;
         match mask {
@@ -365,10 +390,7 @@ impl SavedEntity {
                 validate::projectile(projectile, position)?;
                 Ok(ecs.spawn((position, velocity, projectile, self.stable)))
             }
-            _ => Err(PersistenceError::UnsupportedSchema {
-                id: mask,
-                version: FORMAT_VERSION,
-            }),
+            _ => Err(PersistenceError::UnsupportedSchema { id: mask, version }),
         }
     }
 }

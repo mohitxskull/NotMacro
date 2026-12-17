@@ -259,6 +259,14 @@ impl Placement {
         in_bounds(x, y) && self.tiles[tile_index(x, y)].building.is_some()
     }
 
+    /// Whether a unit already reserved `(x, y)` for a step this tick.
+    ///
+    /// Slot reassignment consults this so it never hands a unit a tile another
+    /// unit has already committed to entering.
+    pub(crate) fn is_reserved(&self, x: i32, y: i32) -> bool {
+        in_bounds(x, y) && self.reserved.contains(tile_index(x, y))
+    }
+
     /// Reserves `index` for a unit moving this tick.
     ///
     /// Returns `false` when it was already reserved.
@@ -311,6 +319,18 @@ impl Placement {
     #[cfg(test)]
     pub(crate) fn tiles_address(&self) -> usize {
         self.tiles.as_ptr() as usize
+    }
+
+    /// `(unit, building)` recorded on `(x, y)`, or `(None, None)` out of
+    /// bounds. Test-only: lets a test compare the incrementally maintained
+    /// grid against a fresh [`Placement::rebuild`] without rebuilding first.
+    #[cfg(test)]
+    pub(crate) fn tile_occupants(&self, x: i32, y: i32) -> (Option<Entity>, Option<Entity>) {
+        if !in_bounds(x, y) {
+            return (None, None);
+        }
+        let tile = self.tiles[tile_index(x, y)];
+        (tile.unit, tile.building)
     }
 }
 

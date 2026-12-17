@@ -121,6 +121,9 @@ pub(crate) struct Scratch {
     pub move_decisions: Vec<MoveDecision>,
     /// Distinct flow-field destinations needed this tick.
     pub flow_targets: Vec<(i32, i32)>,
+    /// Formation slots targeted this tick, generation-stamped so membership is
+    /// O(1) and a tick reuses the same table instead of allocating a set.
+    pub claimed_slots: TileStamps,
 
     // --- Combat ------------------------------------------------------------
     /// Positions of every attackable entity (units and buildings), by stable id.
@@ -217,6 +220,7 @@ impl Scratch {
             move_snapshot: Vec::new(),
             move_decisions: Vec::new(),
             flow_targets: Vec::new(),
+            claimed_slots: TileStamps::new(tiles),
 
             positions: StampedTable::new(),
             new_targets: Vec::new(),
