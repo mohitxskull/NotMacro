@@ -115,9 +115,9 @@ pub(super) fn present(
                 Vec2::new(w, h),
                 hud::HudStats {
                     fps: state.fps,
-                    units: state.game.unit_count(),
+                    units: state.game.visible_unit_count(),
                     tick: state.game.sim().tick,
-                    projectiles: state.game.projectile_count(),
+                    projectiles: state.game.visible_projectile_count(),
                     zoom: state.camera.zoom(),
                 },
                 &mut state.hud_cache,

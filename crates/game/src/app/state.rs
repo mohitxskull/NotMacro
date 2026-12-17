@@ -46,9 +46,15 @@ pub(crate) struct AppState {
     pub(super) camera_target: Vec2,
     pub(super) screen: Screen,
     pub(super) last_frame: Instant,
+    /// Snapshot edges, kept for the immediate-mode menus (left click) and for
+    /// `persistence_ui`'s save/load helper, which still compares against
+    /// `prev_keys`. World gestures no longer read them: those come from the
+    /// ordered input queue. `prev_keys` stays empty because the persistence
+    /// helper is fed one queued press at a time.
     pub(super) prev_left: bool,
-    pub(super) prev_right: bool,
     pub(super) prev_keys: KeySet,
+    /// World-space origin of the in-progress left drag, set by the press-time
+    /// position of the queued transition.
     pub(super) drag_start: Option<Vec2>,
     pub(super) fps: f32,
     pub(super) fps_accum: f32,
@@ -113,7 +119,6 @@ pub(super) fn restart(state: &mut AppState) {
     state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
-    state.prev_right = false;
     state.recorder = Some(ReplayRecorder::new(SEED));
     state.replay = None;
     state.playback = None;
@@ -150,7 +155,6 @@ pub(super) fn start_replay(state: &mut AppState) {
     state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
-    state.prev_right = false;
 }
 
 /// Queues one unit for the player via the command queue.

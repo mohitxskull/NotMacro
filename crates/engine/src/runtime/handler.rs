@@ -4,6 +4,23 @@
 //! event loop, while a handler receives setup, every frame (with its delta
 //! time) and an engine-owned view of the platform events. Implementations do
 //! not have to depend on winit's types beyond [`KeyCode`].
+//!
+//! # Input: snapshot and transition stream
+//!
+//! The runtime maintains two views of input, for two different jobs:
+//!
+//! - [`InputState`](crate::context::InputState) is the *held-state snapshot*:
+//!   which keys and buttons are down now, plus the latest cursor position. It
+//!   is the right source for continuous controls (panning, zoom keys) and for
+//!   immediate-mode UI that only cares about the current pointer.
+//! - [`EngineEvent`] is the *ordered transition stream*: every press, release,
+//!   move, wheel and focus change, in platform order. It is the right source
+//!   for edges, because a tap that starts and ends between two frames never
+//!   appears in the snapshot but is still one press and one release here.
+//!
+//! The mouse-button latch that keeps a fast press visible in the snapshot is
+//! deliberately absent from the stream: the stream carries the real
+//! transitions, never a synthetic press.
 
 use std::time::Duration;
 
@@ -45,11 +62,29 @@ pub enum MouseButton {
     Other,
 }
 
+/// Modifier keys held at the moment an input event was generated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    /// Shift is held.
+    pub shift: bool,
+    /// Control is held.
+    pub control: bool,
+    /// Alt is held.
+    pub alt: bool,
+    /// Super (Windows/Command) is held.
+    pub super_key: bool,
+}
+
 /// Engine-owned view of the platform events the runtime dispatches.
 ///
 /// Handlers can react to these without naming winit's `WindowEvent`; the
 /// runtime has already applied its own default handling (input snapshot,
 /// surface resize, ...) before calling [`EngineHandler::event`].
+///
+/// The stream is ordered and complete: a press and its release both arrive
+/// even if they happened between two frames. Positions are in window pixels
+/// with the origin at the top-left, and modifier state is captured when the
+/// event is generated, not when the handler processes it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
     /// The window close button was pressed.
@@ -74,6 +109,8 @@ pub enum EngineEvent {
         key: KeyCode,
         /// `true` on press, `false` on release.
         pressed: bool,
+        /// `true` for an OS auto-repeat, `false` for a real transition.
+        repeat: bool,
     },
     /// A mouse button was pressed or released.
     MouseInput {
@@ -81,6 +118,12 @@ pub enum EngineEvent {
         button: MouseButton,
         /// `true` on press, `false` on release.
         pressed: bool,
+        /// Cursor X in window pixels when the button changed.
+        x: f32,
+        /// Cursor Y in window pixels when the button changed.
+        y: f32,
+        /// Modifier state when the button changed.
+        modifiers: Modifiers,
     },
     /// The cursor moved.
     CursorMoved {
@@ -93,6 +136,17 @@ pub enum EngineEvent {
     MouseWheel {
         /// Accumulated wheel delta for this event.
         delta: f32,
+    },
+    /// The modifier-key state changed.
+    ModifiersChanged {
+        /// Shift is held.
+        shift: bool,
+        /// Control is held.
+        control: bool,
+        /// Alt is held.
+        alt: bool,
+        /// Super (Windows/Command) is held.
+        super_key: bool,
     },
 }
 
@@ -127,11 +181,45 @@ where
     }
 }
 
+/// Adapter that keeps the historical closure API working on top of
+/// [`EngineHandler`].
+pub(super) struct ClosureHandler<S, G, F, T> {
+    pub(super) setup: Option<G>,
+    pub(super) state: Option<S>,
+    pub(super) frame: F,
+    pub(super) teardown: Option<T>,
+}
+
+impl<S, G, F, T> EngineHandler for ClosureHandler<S, G, F, T>
+where
+    G: FnOnce(&mut Engine) -> S,
+    F: FnMut(&mut Engine, &mut S, &FrameContext),
+    T: FnOnce(&mut Engine, S),
+{
+    fn setup(&mut self, engine: &mut Engine) {
+        if let Some(setup) = self.setup.take() {
+            self.state = Some(setup(engine));
+        }
+    }
+
+    fn frame(&mut self, engine: &mut Engine, frame: &FrameContext) {
+        if let Some(state) = self.state.as_mut() {
+            (self.frame)(engine, state, frame);
+        }
+    }
+
+    fn teardown(&mut self, engine: &mut Engine) {
+        if let (Some(state), Some(teardown)) = (self.state.take(), self.teardown.take()) {
+            teardown(engine, state);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use super::{EngineEvent, FrameContext, MouseButton};
+    use super::{EngineEvent, FrameContext, Modifiers, MouseButton};
 
     #[test]
     fn frame_context_converts_delta() {
@@ -150,6 +238,9 @@ mod tests {
         let event = EngineEvent::MouseInput {
             button: MouseButton::Left,
             pressed: true,
+            x: 10.0,
+            y: 20.0,
+            modifiers: Modifiers::default(),
         };
         assert_eq!(event, event.clone());
         assert_ne!(
@@ -157,7 +248,49 @@ mod tests {
             EngineEvent::MouseInput {
                 button: MouseButton::Left,
                 pressed: false,
+                x: 10.0,
+                y: 20.0,
+                modifiers: Modifiers::default(),
             }
         );
+    }
+
+    #[test]
+    fn a_keyboard_event_carries_the_repeat_flag() {
+        let tap = EngineEvent::KeyboardInput {
+            key: winit::keyboard::KeyCode::F3,
+            pressed: true,
+            repeat: false,
+        };
+        let repeat = EngineEvent::KeyboardInput {
+            key: winit::keyboard::KeyCode::F3,
+            pressed: true,
+            repeat: true,
+        };
+        assert_ne!(tap, repeat, "auto-repeat must stay distinguishable");
+    }
+
+    #[test]
+    fn a_mouse_event_carries_the_press_position_and_modifiers() {
+        let event = EngineEvent::MouseInput {
+            button: MouseButton::Right,
+            pressed: true,
+            x: 64.0,
+            y: 32.0,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        };
+        match event {
+            EngineEvent::MouseInput {
+                x, y, modifiers, ..
+            } => {
+                assert_eq!((x, y), (64.0, 32.0));
+                assert!(modifiers.shift);
+                assert!(!modifiers.control);
+            }
+            _ => unreachable!(),
+        }
     }
 }

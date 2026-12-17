@@ -6,12 +6,33 @@
 
 mod interpolation;
 
+use std::collections::BTreeMap;
+
 use notmacro_engine::prelude::{EntityHandle as Entity, Health, Position};
 
 use interpolation::{lerp_building, lerp_projectile, lerp_sprite, Keyed, ViewLists};
 
 use super::buildings::{Building, BuildingKind};
+use super::units::PLAYER_TEAM;
 use super::{Game, Projectile, Selected, StableId, Team, UnitKind};
+
+/// Whether an entity of `team` at tile `(x, y)` is a current contact.
+///
+/// The player's own entities are always known. Enemy units, projectiles and
+/// structures are current contacts only while their tile is visible; this is
+/// what observation (and therefore what the remembered-structure snapshot)
+/// uses.
+fn contact_known(game: &Game, x: i32, y: i32, team: u8) -> bool {
+    team == PLAYER_TEAM || game.is_visible(x, y)
+}
+
+/// Whether a remembered structure of `team` at tile `(x, y)` is displayed.
+///
+/// Structures are static, so explored ground keeps showing the last-known
+/// structure even when it is no longer in sight.
+fn structure_known(game: &Game, x: i32, y: i32, team: u8) -> bool {
+    team == PLAYER_TEAM || game.is_explored(x, y)
+}
 
 /// Render-facing appearance of one unit. The `f32` fields are interpolation
 /// hints only; they must never be fed back into simulation math.
@@ -70,6 +91,11 @@ pub(crate) struct ViewCache {
     sprites: ViewLists<SpriteView>,
     buildings: ViewLists<BuildingView>,
     projectiles: ViewLists<ProjectileView>,
+    /// Last-known appearance of every structure ever observed, by stable id.
+    ///
+    /// Kept across ticks so hidden structures neither reveal live health nor
+    /// vanish when destroyed out of sight.
+    remembered_buildings: BTreeMap<u64, BuildingView>,
     /// Number of rebuilds, tracked only for tests.
     #[cfg(test)]
     rebuilds: u64,
@@ -131,29 +157,39 @@ impl ViewCache {
             .current
             .extend(sprites.into_iter().map(|(key, view)| Keyed { key, view }));
 
-        self.buildings.begin_tick(one_tick);
-        let mut buildings: Vec<(u64, BuildingView)> = game
+        // Structures are remembered. Capture one only while it is a current
+        // contact (own team always), so a hidden building keeps its last-known
+        // appearance - including after it is destroyed - instead of leaking
+        // live health or a disappearance through the fog.
+        for (stable, pos, team, building, health) in game
             .ecs
-            .query::<(Entity, &StableId, &Position, &Team, &Building, &Health)>()
+            .query::<(&StableId, &Position, &Team, &Building, &Health)>()
             .iter()
-            .map(|(entity, stable, pos, team, building, health)| {
-                (
-                    entity.to_bits().get(),
-                    BuildingView {
-                        x: pos.x as f32,
-                        y: pos.y as f32,
-                        kind: building.kind(),
-                        team: team.0,
-                        health: health_fraction(health),
-                        id: stable.get(),
-                    },
-                )
-            })
-            .collect();
-        buildings.sort_by_key(|(key, _)| *key);
+        {
+            if !contact_known(game, pos.x, pos.y, team.0) {
+                continue;
+            }
+            self.remembered_buildings.insert(
+                stable.get(),
+                BuildingView {
+                    x: pos.x as f32,
+                    y: pos.y as f32,
+                    kind: building.kind(),
+                    team: team.0,
+                    health: health_fraction(health),
+                    id: stable.get(),
+                },
+            );
+        }
+        self.buildings.begin_tick(one_tick);
         self.buildings
             .current
-            .extend(buildings.into_iter().map(|(key, view)| Keyed { key, view }));
+            .extend(self.remembered_buildings.values().filter_map(|view| {
+                structure_known(game, view.x as i32, view.y as i32, view.team).then_some(Keyed {
+                    key: view.id,
+                    view: *view,
+                })
+            }));
 
         self.projectiles.begin_tick(one_tick);
         let mut shots: Vec<(u64, ProjectileView)> = game
@@ -200,6 +236,29 @@ impl Game {
         cache.sprites.for_each(alpha, lerp_sprite, f);
     }
 
+    /// Calls `f` once per unit the viewer may know about.
+    ///
+    /// Own units always pass; enemy units pass only while their tile is
+    /// visible, so an unseen army never reaches the draw list, the light pass
+    /// or the selection overlay.
+    ///
+    /// The filter runs after interpolation, so a unit that just left vision
+    /// can survive for at most one tick of interpolation; the exact fog pass
+    /// drawn above it masks that. Positions are floored, not truncated, so a
+    /// corrupt negative coordinate cannot land on tile zero.
+    pub fn for_each_visible_sprite_interpolated<F: FnMut(SpriteView)>(&self, alpha: f32, mut f: F) {
+        self.for_each_sprite_interpolated(alpha, |sprite| {
+            if contact_known(
+                self,
+                sprite.x.floor() as i32,
+                sprite.y.floor() as i32,
+                sprite.team,
+            ) {
+                f(sprite);
+            }
+        });
+    }
+
     /// Calls `f` once per living building, ordered by entity id.
     pub fn for_each_building<F: FnMut(BuildingView)>(&self, f: F) {
         self.for_each_building_interpolated(1.0, f);
@@ -210,6 +269,20 @@ impl Game {
         let mut cache = self.view_cache.borrow_mut();
         cache.ensure(self);
         cache.buildings.for_each(alpha, lerp_building, f);
+    }
+
+    /// Calls `f` once per structure the viewer may know about: own buildings
+    /// always, enemy ones only on explored ground (last-known structures).
+    pub fn for_each_visible_building_interpolated<F: FnMut(BuildingView)>(
+        &self,
+        alpha: f32,
+        mut f: F,
+    ) {
+        self.for_each_building_interpolated(alpha, |building| {
+            if structure_known(self, building.x as i32, building.y as i32, building.team) {
+                f(building);
+            }
+        });
     }
 
     /// Calls `f` once per in-flight projectile, ordered by entity id.
@@ -223,161 +296,41 @@ impl Game {
         cache.ensure(self);
         cache.projectiles.for_each(alpha, lerp_projectile, f);
     }
+
+    /// Calls `f` once per projectile the viewer may know about: own shots
+    /// always, enemy shots only while their tile is visible.
+    pub fn for_each_visible_projectile_interpolated<F: FnMut(ProjectileView)>(
+        &self,
+        alpha: f32,
+        mut f: F,
+    ) {
+        self.for_each_projectile_interpolated(alpha, |shot| {
+            if contact_known(
+                self,
+                shot.x.floor() as i32,
+                shot.y.floor() as i32,
+                shot.team,
+            ) {
+                f(shot);
+            }
+        });
+    }
+
+    /// Number of units the viewer may know about (see
+    /// [`Game::for_each_visible_sprite_interpolated`]).
+    pub fn visible_unit_count(&self) -> usize {
+        let mut count = 0;
+        self.for_each_visible_sprite_interpolated(1.0, |_| count += 1);
+        count
+    }
+
+    /// Number of in-flight projectiles the viewer may know about.
+    pub fn visible_projectile_count(&self) -> usize {
+        let mut count = 0;
+        self.for_each_visible_projectile_interpolated(1.0, |_| count += 1);
+        count
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn collect_sprites(game: &Game) -> Vec<SpriteView> {
-        let mut out = Vec::new();
-        game.for_each_sprite(|sprite| out.push(sprite));
-        out
-    }
-
-    #[test]
-    fn view_lists_are_cached_per_tick() {
-        let mut game = Game::new(5);
-        collect_sprites(&game);
-        assert_eq!(game.view_cache.borrow().rebuilds(), 1);
-        collect_sprites(&game);
-        assert_eq!(
-            game.view_cache.borrow().rebuilds(),
-            1,
-            "same tick must reuse the cached lists"
-        );
-        game.tick();
-        collect_sprites(&game);
-        assert_eq!(game.view_cache.borrow().rebuilds(), 2);
-    }
-
-    #[test]
-    fn previous_views_are_kept_only_for_a_single_tick() {
-        let mut game = Game::new(3);
-        game.tick();
-        let _ = collect_sprites(&game);
-        assert!(
-            game.view_cache.borrow().sprites.previous.is_empty(),
-            "the first build has no history"
-        );
-        game.tick();
-        let _ = collect_sprites(&game);
-        assert!(
-            !game.view_cache.borrow().sprites.previous.is_empty(),
-            "one elapsed tick leaves one tick of history"
-        );
-        game.tick();
-        game.tick();
-        let _ = collect_sprites(&game);
-        assert!(
-            game.view_cache.borrow().sprites.previous.is_empty(),
-            "a multi-tick gap cannot be interpolated"
-        );
-    }
-
-    #[test]
-    fn interpolation_is_presentation_only() {
-        let mut game = Game::new(9);
-        for _ in 0..30 {
-            game.tick();
-        }
-        // Build the cache at tick 30 so the next tick has history to lerp.
-        let _ = collect_sprites(&game);
-        game.tick();
-
-        let checksum = game.checksum();
-        let tick = game.sim().tick;
-        let rng = game.sim().rng_state_fingerprint();
-        let plain = collect_sprites(&game);
-
-        let mut seen = 0;
-        for alpha in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            game.for_each_sprite_interpolated(alpha, |_| seen += 1);
-            game.for_each_building_interpolated(alpha, |_| {});
-            game.for_each_projectile_interpolated(alpha, |_| {});
-        }
-        assert!(seen > 0, "the scene has sprites to interpolate");
-        assert_eq!(
-            game.checksum(),
-            checksum,
-            "interpolation changed the state checksum"
-        );
-        assert_eq!(game.sim().tick, tick);
-        assert_eq!(game.sim().rng_state_fingerprint(), rng);
-        // Reads never write back into the cached views.
-        assert_eq!(collect_sprites(&game), plain);
-    }
-
-    #[test]
-    fn cached_views_match_a_direct_sorted_query() {
-        let mut game = Game::new(11);
-        for _ in 0..40 {
-            game.tick();
-        }
-
-        let mut expected_sprites: Vec<(u64, SpriteView)> = game
-            .ecs
-            .query::<(
-                Entity,
-                &StableId,
-                &Position,
-                &Team,
-                &UnitKind,
-                &Health,
-                &Selected,
-            )>()
-            .iter()
-            .map(|(entity, stable, pos, team, kind, health, selected)| {
-                (
-                    entity.to_bits().get(),
-                    SpriteView {
-                        x: pos.x as f32,
-                        y: pos.y as f32,
-                        kind: *kind,
-                        team: team.0,
-                        health: health_fraction(health),
-                        selected: selected.0,
-                        id: stable.get(),
-                    },
-                )
-            })
-            .collect();
-        expected_sprites.sort_by_key(|(key, _)| *key);
-        assert_eq!(
-            collect_sprites(&game),
-            expected_sprites
-                .into_iter()
-                .map(|(_, s)| s)
-                .collect::<Vec<_>>()
-        );
-
-        let mut expected_buildings: Vec<(u64, BuildingView)> = game
-            .ecs
-            .query::<(Entity, &StableId, &Position, &Team, &Building, &Health)>()
-            .iter()
-            .map(|(entity, stable, pos, team, building, health)| {
-                (
-                    entity.to_bits().get(),
-                    BuildingView {
-                        x: pos.x as f32,
-                        y: pos.y as f32,
-                        kind: building.kind(),
-                        team: team.0,
-                        health: health_fraction(health),
-                        id: stable.get(),
-                    },
-                )
-            })
-            .collect();
-        expected_buildings.sort_by_key(|(key, _)| *key);
-        let mut buildings = Vec::new();
-        game.for_each_building(|building| buildings.push(building));
-        assert_eq!(
-            buildings,
-            expected_buildings
-                .into_iter()
-                .map(|(_, b)| b)
-                .collect::<Vec<_>>()
-        );
-    }
-}
+mod tests;

@@ -84,7 +84,7 @@ pub mod prelude {
     pub use crate::error::EngineError;
     #[cfg(feature = "window")]
     pub use crate::runtime::{
-        Engine, EngineConfig, EngineEvent, EngineHandler, FrameContext, MouseButton,
+        Engine, EngineConfig, EngineEvent, EngineHandler, FrameContext, Modifiers, MouseButton,
     };
     #[cfg(feature = "window")]
     pub use glutin;

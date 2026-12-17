@@ -6,7 +6,7 @@ use notmacro_game::world::{Game, TileKind, MAP_H, MAP_W};
 use super::super::assets::Assets;
 use super::super::TILE;
 use super::fog::{draw_fog_runs, fog_state};
-use super::{LAYER_TERRAIN, LAYER_UI};
+use super::LAYER_TERRAIN;
 
 /// Tiles per terrain chunk at the coarsest LOD.
 const TERRAIN_CHUNK: i32 = 8;
@@ -60,16 +60,16 @@ pub(crate) fn draw_terrain(
 ) {
     let (min_x, max_x, min_y, max_y) = tile_bounds(camera, w, h);
     if camera.lod() >= 2 {
-        // Coarse LOD: one terrain and at most two fog quads per chunk, so the
-        // submission count scales with the number of visible chunks instead
-        // of the number of visible tiles.
+        // Coarse LOD: terrain is one quad per chunk. Fog is still the exact
+        // per-tile pass below: averaging visibility over a chunk would expose
+        // unexplored tiles whenever part of the chunk was explored.
         draw_terrain_chunks(game, renderer, min_x, max_x, min_y, max_y);
     } else {
         draw_terrain_tiles(game, renderer, assets, min_x, max_x, min_y, max_y);
-        // Fog is one merged pass: adjacent tiles in the same state become one
-        // quad, so fully explored/visible rows submit nothing at all.
-        draw_fog_runs(game, renderer, min_x, max_x, min_y, max_y);
     }
+    // Fog is one merged pass at every zoom: adjacent tiles in the same state
+    // become one quad, so fully explored/visible rows submit nothing at all.
+    draw_fog_runs(game, renderer, min_x, max_x, min_y, max_y);
 }
 
 fn draw_terrain_tiles(
@@ -127,15 +127,11 @@ fn draw_terrain_chunks(
             let y0 = (cy * TERRAIN_CHUNK).max(min_y);
             let y1 = ((cy + 1) * TERRAIN_CHUNK - 1).min(max_y);
 
-            let mut total = 0u32;
             let mut explored = 0u32;
-            let mut visible = 0u32;
             let mut counts = [0u32; 3];
             for ty in y0..=y1 {
                 for tx in x0..=x1 {
-                    total += 1;
-                    let state = fog_state(game, tx, ty);
-                    if state != 2 {
+                    if fog_state(game, tx, ty) != 2 {
                         explored += 1;
                         let index = match game.tile_at(tx, ty) {
                             TileKind::Grass => 0,
@@ -143,9 +139,6 @@ fn draw_terrain_chunks(
                             TileKind::Road => 2,
                         };
                         counts[index] += 1;
-                        if state == 0 {
-                            visible += 1;
-                        }
                     }
                 }
             }
@@ -156,15 +149,7 @@ fn draw_terrain_chunks(
             let y = y0 as f32 * TILE + height * 0.5;
 
             if explored == 0 {
-                renderer.submit(DrawCommand::Rect {
-                    x,
-                    y,
-                    w: width,
-                    h: height,
-                    rotation: 0.0,
-                    color: [0.0, 0.0, 0.0, 1.0],
-                    layer: LAYER_UI,
-                });
+                // The exact fog pass paints this chunk black.
                 continue;
             }
 
@@ -177,35 +162,6 @@ fn draw_terrain_chunks(
                 color: terrain_color(dominant_tile(counts)),
                 layer: LAYER_TERRAIN,
             });
-
-            // Unexplored and remembered-but-hidden area as coverage-weighted
-            // tints: at most two quads per chunk, still a single fog layer.
-            let unexplored = total - explored;
-            if unexplored > 0 {
-                let alpha = unexplored as f32 / total as f32;
-                renderer.submit(DrawCommand::Rect {
-                    x,
-                    y,
-                    w: width,
-                    h: height,
-                    rotation: 0.0,
-                    color: [0.0, 0.0, 0.0, alpha],
-                    layer: LAYER_UI,
-                });
-            }
-            let hidden = explored - visible;
-            if hidden > 0 {
-                let alpha = 0.85 * hidden as f32 / explored as f32;
-                renderer.submit(DrawCommand::Rect {
-                    x,
-                    y,
-                    w: width,
-                    h: height,
-                    rotation: 0.0,
-                    color: [0.25, 0.25, 0.3, alpha],
-                    layer: LAYER_UI,
-                });
-            }
         }
     }
 }

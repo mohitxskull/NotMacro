@@ -18,4 +18,4 @@ mod handler;
 
 pub use config::EngineConfig;
 pub use engine_state::Engine;
-pub use handler::{EngineEvent, EngineHandler, FrameContext, MouseButton};
+pub use handler::{EngineEvent, EngineHandler, FrameContext, Modifiers, MouseButton};

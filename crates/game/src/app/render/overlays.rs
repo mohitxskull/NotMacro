@@ -8,7 +8,7 @@ use super::super::TILE;
 use super::{team_color, LAYER_OVERLAY, LAYER_PROJECTILE};
 
 pub(crate) fn draw_projectiles(game: &Game, renderer: &mut Renderer) {
-    game.for_each_projectile_interpolated(game.interpolation_alpha(), |p| {
+    game.for_each_visible_projectile_interpolated(game.interpolation_alpha(), |p| {
         renderer.submit(DrawCommand::Circle {
             x: p.x * TILE + TILE * 0.5,
             y: p.y * TILE + TILE * 0.5,

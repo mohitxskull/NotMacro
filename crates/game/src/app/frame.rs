@@ -1,12 +1,13 @@
-//! The per-frame pipeline: timing, simulation, input dispatch, drawing and SFX.
+//! The per-frame pipeline: timing, ordered input, simulation, drawing and SFX.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use notmacro_engine::prelude::{sfx, Engine, KeyCode, Vec2};
 use notmacro_game::world::UnitKind;
-use notmacro_game::world::{BuildEvent, GameEvent, GameOutcome, PlayerCommand};
+use notmacro_game::world::{BuildEvent, GameEvent, GameOutcome, PlayerCommand, PLAYER_TEAM};
 
+use super::events::{InputEvent, InputQueue};
 use super::input::{self, FrameInput};
 use super::screen::Screen;
 use super::state::{finish_recording, push_command, queue_hotkey, start_replay, AppState, TILE};
@@ -35,7 +36,104 @@ fn event_sfx(event: &GameEvent) -> (u8, f32, f32) {
     }
 }
 
-pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
+/// Applies one fresh key press, in the order the queue delivered it.
+///
+/// Every action here is an edge, so a tap that starts and ends between two
+/// frames is handled exactly once. Held keys (pan/zoom) are read from the
+/// snapshot instead.
+fn handle_key(state: &mut AppState, key: KeyCode) {
+    match key {
+        // Escape is the pause key during play, exits a replay, and P mirrors
+        // the pause toggle.
+        KeyCode::Escape | KeyCode::KeyP => {
+            state.screen = match state.screen {
+                Screen::Playing => Screen::Paused,
+                Screen::Paused => Screen::Playing,
+                Screen::Replay => Screen::GameOver(state.game.outcome()),
+                other => other,
+            };
+            state.drag_start = None;
+        }
+        KeyCode::Digit1 if state.screen.is_playing() => queue_hotkey(state, UnitKind::Infantry),
+        KeyCode::Digit2 if state.screen.is_playing() => queue_hotkey(state, UnitKind::Tank),
+        KeyCode::KeyX if state.screen.is_playing() => push_command(state, PlayerCommand::Stop),
+        KeyCode::F2 => {
+            state.particles_enabled = !state.particles_enabled;
+            if !state.particles_enabled {
+                state.particles.clear();
+            }
+        }
+        KeyCode::F3 => state.debug_overlay = !state.debug_overlay,
+        KeyCode::F4 => state.lighting.set_enabled(!state.lighting.is_enabled()),
+        KeyCode::KeyI => {
+            let integer_scaling = !state.camera.integer_scaling();
+            state.camera.set_integer_scaling(integer_scaling);
+        }
+        KeyCode::KeyR if matches!(state.screen, Screen::GameOver(_)) => start_replay(state),
+        _ => {}
+    }
+    // Save/load/replay-export still live in `persistence_ui`; feeding it one
+    // press at a time keeps quick taps (and double taps) intact.
+    persistence_ui::handle_hotkeys(state, &FrameInput::press_only(key));
+}
+
+/// Drains this frame's ordered transitions exactly once.
+///
+/// Every transition acts at its place in the stream: wheel zoom is applied
+/// when it is reached (so a pause later in the batch cannot swallow it, and a
+/// zoom while paused stays paused), and pointer transitions resolve against
+/// the camera as it is at that point (an F9 earlier in the batch may have
+/// replaced it).
+fn drain_events(state: &mut AppState, queue: &mut InputQueue, viewport: Vec2, cursor: Vec2) {
+    while let Some(event) = queue.pop() {
+        // Fresh presses are the only key edges that act; releases and
+        // auto-repeats fall through and are ignored.
+        if let Some(key) = event.key_press() {
+            handle_key(state, key);
+            continue;
+        }
+        match event {
+            InputEvent::Key { .. } => {}
+            InputEvent::Pointer {
+                button,
+                pressed,
+                position,
+                modifiers,
+            } => {
+                // Menus own their clicks; world gestures only exist in play.
+                if state.screen.is_playing() {
+                    if let Some(command) = input::apply_pointer(
+                        &mut state.drag_start,
+                        button,
+                        pressed,
+                        position,
+                        modifiers,
+                        &state.camera,
+                        viewport,
+                    ) {
+                        push_command(state, command);
+                    }
+                }
+            }
+            InputEvent::Wheel { delta } => {
+                if state.screen.is_playing() {
+                    input::apply_wheel_zoom(state, delta, cursor, viewport);
+                }
+            }
+            InputEvent::Focused(focused) => {
+                if !focused {
+                    // No release arrives while unfocused: cancel the gesture.
+                    state.drag_start = None;
+                }
+            }
+            // Pointer transitions carry the modifiers held at press time, so
+            // the latest state needs no further handling here.
+            InputEvent::ModifiersChanged(_) => {}
+        }
+    }
+}
+
+pub(super) fn update(engine: &mut Engine, state: &mut AppState, queue: &mut InputQueue) {
     // 1. Frame delta.
     let now = Instant::now();
     let dt = now.duration_since(state.last_frame).as_secs_f64();
@@ -56,40 +154,28 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     let w = size.width as f32;
     let h = size.height as f32;
     state.renderer.set_viewport(w, h);
+    let viewport = Vec2::new(w, h);
 
-    // 3. Input snapshot.
-    let input: FrameInput = input::read_input(engine);
-    let focused = engine.context().input().focused;
-    if !focused {
-        // Losing focus mid-drag must cancel it: the release event never
-        // arrives, so the next frame would otherwise issue a Select for a drag
-        // the user never finished.
-        state.drag_start = None;
-    }
-    let wheel = engine.take_scroll();
-    let clicked = input.left && !state.prev_left;
-    let mouse = Vec2::new(input.mouse_x, input.mouse_y);
+    // 3. Held-state snapshot (continuous controls and the UI pointer) plus the
+    //    ordered transitions queued since the last frame.
+    let held = input::read_held(engine);
+    // The engine still accumulates wheel deltas for the closure API; the queue
+    // is the ordered source now, so drop the accumulator.
+    let _ = engine.take_scroll();
+    drain_events(state, queue, viewport, held.mouse);
 
-    // 4. Screen transitions. Escape is the pause key during play, exits a
-    //    replay, and P mirrors the pause toggle.
-    let escape = input::just_pressed(&input, &state.prev_keys, KeyCode::Escape);
-    let toggle_pause = escape || input::just_pressed(&input, &state.prev_keys, KeyCode::KeyP);
-    if toggle_pause {
-        state.screen = match state.screen {
-            Screen::Playing => Screen::Paused,
-            Screen::Paused => Screen::Playing,
-            Screen::Replay => Screen::GameOver(state.game.outcome()),
-            other => other,
-        };
-        state.drag_start = None;
-    }
+    // Still-pressed edges for the immediate-mode menus, which operate on the
+    // snapshot. World gestures above never use these.
+    let clicked = held.left && !state.prev_left;
+    state.prev_left = held.left;
 
     // Profiling is only collected while the debug panel is visible; the
     // schedule times every system unconditionally, so the switch lives here.
     state.game.profiler().set_enabled(state.debug_overlay);
 
-    // 5. Deterministic simulation: play, or replay a recorded command log.
+    // 4. Deterministic simulation: play, or replay a recorded command log.
     //    Advancing is paused while the window is unfocused.
+    let focused = engine.context().input().focused;
     if focused {
         match state.screen {
             Screen::Playing => {
@@ -183,83 +269,60 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
         }
     }
 
-    // 5b. Presentation animations follow the simulation tick (one update per
+    // 4b. Presentation animations follow the simulation tick (one update per
     //     elapsed tick), never the wall clock, so replays look identical.
     state.presentation.sync(state.game.sim().tick);
 
-    // 5c. Presentation events are drained once and shared by particles and
+    // 4c. Presentation events are drained once and shared by particles and
     //     audio below. Particles are cosmetic: they use the frame delta and a
     //     presentation RNG, never the simulation clock or RNG.
     state.game.drain_events_into(&mut state.events);
     state.game.drain_build_events_into(&mut state.build_events);
+    // Presentation must not reveal what the player cannot see: drop events on
+    // hidden ground before they spawn particles or play sounds.
+    {
+        let game = &state.game;
+        state.events.retain(|event| {
+            let (_, x, y) = event_sfx(event);
+            game.is_visible(x as i32, y as i32)
+        });
+        state.build_events.retain(|event| match *event {
+            BuildEvent::UnitProduced { team, x, y, .. }
+            | BuildEvent::BuildingDestroyed { team, x, y, .. } => {
+                team == PLAYER_TEAM || game.is_visible(x as i32, y as i32)
+            }
+            BuildEvent::UnitQueued { .. } | BuildEvent::InsufficientResources { .. } => true,
+        });
+    }
     if state.particles_enabled {
         render::spawn_event_particles(&mut state.particles, &state.events);
         render::spawn_build_particles(&mut state.particles, &state.build_events);
     }
     state.particles.update(dtf);
 
-    // 6. Camera pan / zoom (world interaction is disabled off-screen).
+    // 5. Camera pan / zoom (world interaction is disabled off-screen).
     if state.screen.is_playing() {
-        input::update_camera(state, &input, wheel, dtf, Vec2::new(w, h));
+        input::update_camera(state, &held, dtf, viewport);
     } else {
         // Keep the smoothing target with the camera so resuming does not jump.
         state.camera_target = state.camera.position();
         state.renderer.set_camera(state.camera);
     }
 
-    // 7. Input edges: selection, move orders and production hotkeys.
-    let cursor_world = state
-        .camera
-        .screen_to_world(input.mouse_x, input.mouse_y, w, h);
-    if state.screen.is_playing() {
-        for command in input::handle_pointer(state, &input, cursor_world) {
-            push_command(state, command);
-        }
-        if input::just_pressed(&input, &state.prev_keys, KeyCode::Digit1) {
-            queue_hotkey(state, UnitKind::Infantry);
-        }
-        if input::just_pressed(&input, &state.prev_keys, KeyCode::Digit2) {
-            queue_hotkey(state, UnitKind::Tank);
-        }
-        if input::just_pressed(&input, &state.prev_keys, KeyCode::KeyX) {
-            push_command(state, PlayerCommand::Stop);
-        }
-    }
-    if input::just_pressed(&input, &state.prev_keys, KeyCode::F2) {
-        state.particles_enabled = !state.particles_enabled;
-        if !state.particles_enabled {
-            state.particles.clear();
-        }
-    }
-    if input::just_pressed(&input, &state.prev_keys, KeyCode::F3) {
-        state.debug_overlay = !state.debug_overlay;
-    }
-    if input::just_pressed(&input, &state.prev_keys, KeyCode::F4) {
-        state.lighting.set_enabled(!state.lighting.is_enabled());
-    }
-    if input::just_pressed(&input, &state.prev_keys, KeyCode::KeyI) {
-        let integer_scaling = !state.camera.integer_scaling();
-        state.camera.set_integer_scaling(integer_scaling);
-    }
-    if matches!(state.screen, Screen::GameOver(_))
-        && input::just_pressed(&input, &state.prev_keys, KeyCode::KeyR)
-    {
-        start_replay(state);
-    }
+    // 6. Cursor in world space for the selection box and drawing.
+    let cursor = held.mouse;
+    let cursor_world = state.camera.screen_to_world(cursor.x, cursor.y, w, h);
 
-    // 7b. Persistence hotkeys (file I/O lives in the game crate).
-    persistence_ui::handle_hotkeys(state, &input);
-
-    // 8. Audio listener follows the camera.
+    // 7. Audio listener follows the camera.
     state
         .audio
         .set_listener(state.camera.position().x, state.camera.position().y);
 
-    // 9-11. Draw the world, resolve it through lighting/post and draw the UI.
-    draw::present(engine, state, w, h, mouse, clicked, cursor_world);
+    // 8-10. Draw the world, resolve it through lighting/post and draw the UI.
+    draw::present(engine, state, w, h, cursor, clicked, cursor_world);
 
-    // 12. Game events -> procedural SFX (positions converted to world pixels).
-    //     The queues were drained in 5c so particles could use them too.
+    // 11. Game events -> procedural SFX (positions converted to world pixels).
+    //     The queues were drained in 4c so particles could use them too.
     for event in state.events.drain(..) {
         let (id, x, y) = event_sfx(&event);
         state.audio.play_sfx(id, x * TILE, y * TILE);
@@ -284,9 +347,7 @@ pub(super) fn frame(engine: &mut Engine, state: &mut AppState) {
     }
     state.audio.update();
 
-    // 13. Remember edge state for the next frame.
-    state.prev_left = input.left;
-    state.prev_right = input.right;
-    // `KeySet` is `Copy`: no clear/extend, no allocation.
-    state.prev_keys = input.keys;
+    // `prev_keys` stays empty: `persistence_ui` compares against it and is fed
+    // one press at a time above, so an empty previous set is what makes each
+    // tap fire exactly once.
 }

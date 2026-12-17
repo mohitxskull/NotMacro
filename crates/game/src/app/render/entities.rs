@@ -84,7 +84,7 @@ pub(crate) fn draw_entities(
     // Presentation-only fraction between the last two fixed ticks.
     let alpha = game.interpolation_alpha();
     let mut entries = Vec::new();
-    game.for_each_sprite_interpolated(alpha, |sprite| {
+    game.for_each_visible_sprite_interpolated(alpha, |sprite| {
         let feet_y = sprite.y * TILE + TILE * 0.5 + unit_size(sprite.kind) * 0.5;
         entries.push(DepthEntry {
             key: DepthKey {
@@ -94,7 +94,7 @@ pub(crate) fn draw_entities(
             body: DepthBody::Unit(sprite),
         });
     });
-    game.for_each_building_interpolated(alpha, |building| {
+    game.for_each_visible_building_interpolated(alpha, |building| {
         let (_, height) = building_size(building.kind);
         let feet_y = building.y * TILE + TILE * 0.5 + height * 0.5;
         entries.push(DepthEntry {

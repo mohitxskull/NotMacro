@@ -2,8 +2,13 @@
 //!
 //! winit delivers input events between frames, and a frame only samples the
 //! current state. A press and release that both arrive between two frames
-//! would otherwise be invisible, so a press is *latched* until a frame has
-//! seen it.
+//! would otherwise be invisible in that snapshot, so a press is *latched*
+//! until a frame has seen it.
+//!
+//! This latch exists only for [`InputState`](crate::context::InputState). The
+//! ordered [`EngineEvent`](super::EngineEvent) stream reports the real press
+//! and release transitions, so a latched synthetic press never appears there
+//! as a second press.
 
 /// Index of the left/right buttons in the fixed arrays.
 const BUTTONS: usize = 2;

@@ -1,10 +1,9 @@
 //! Lighting policy for the RTS scene.
 
 use notmacro_engine::prelude::PointLight;
-use notmacro_game::world::{BuildingKind, Game};
+use notmacro_game::world::{BuildingKind, Game, PLAYER_TEAM};
 
 use super::super::TILE;
-use super::team_color;
 
 /// Scene lighting policy: which lights exist and the ambient level.
 ///
@@ -18,7 +17,13 @@ pub(crate) fn scene_lights(game: &Game) -> (Vec<PointLight>, [f32; 3]) {
     // Presentation-only fraction between the last two fixed ticks.
     let alpha = game.interpolation_alpha();
     let mut lights = Vec::new();
-    game.for_each_building_interpolated(alpha, |b| {
+    // Only structures currently in sight light the scene: a remembered enemy
+    // base must not glow through the fog. Selection has its own overlay pass,
+    // so it no longer submits one light per selected unit.
+    game.for_each_visible_building_interpolated(alpha, |b| {
+        if b.team != PLAYER_TEAM && !game.is_visible(b.x as i32, b.y as i32) {
+            return;
+        }
         let x = b.x * TILE + TILE * 0.5;
         let y = b.y * TILE + TILE * 0.5;
         let (radius, color, intensity) = match b.kind {
@@ -26,20 +31,6 @@ pub(crate) fn scene_lights(game: &Game) -> (Vec<PointLight>, [f32; 3]) {
             BuildingKind::Barracks => (TILE * 4.5, [0.4, 0.7, 1.0], 1.0),
         };
         lights.push(PointLight::new([x, y], radius, color, intensity));
-    });
-    game.for_each_sprite_interpolated(alpha, |s| {
-        if !s.selected {
-            return;
-        }
-        let x = s.x * TILE + TILE * 0.5;
-        let y = s.y * TILE + TILE * 0.5;
-        let tint = team_color(s.team);
-        lights.push(PointLight::new(
-            [x, y],
-            TILE * 2.5,
-            [tint[0], tint[1], tint[2]],
-            0.8,
-        ));
     });
     (lights, AMBIENT)
 }

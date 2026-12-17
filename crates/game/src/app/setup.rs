@@ -44,7 +44,6 @@ pub(super) fn setup(engine: &mut Engine) -> AppState {
         screen: Screen::Menu,
         last_frame: Instant::now(),
         prev_left: false,
-        prev_right: false,
         prev_keys: KeySet::default(),
         drag_start: None,
         fps: 0.0,

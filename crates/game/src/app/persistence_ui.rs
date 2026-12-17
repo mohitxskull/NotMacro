@@ -87,7 +87,6 @@ fn load_game(state: &mut AppState) {
     state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
-    state.prev_right = false;
 }
 
 /// Exports the current or last finished replay (`F6`).

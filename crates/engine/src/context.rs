@@ -44,6 +44,14 @@ impl std::ops::Deref for GlContext<'_> {
 }
 
 /// Snapshot of the current input state. Updated by `Engine`'s event loop.
+///
+/// This is the *held-state* view: what is down right now and where the cursor
+/// is. Use it for continuous controls (panning, zoom keys) and immediate-mode
+/// UI. It is not an edge source: a press and release that both happen between
+/// two frames collapse into a one-frame latched press here. For ordered
+/// transitions (taps, press-time pointer positions and modifiers, wheel and
+/// focus changes) consume [`EngineEvent`](crate::runtime::EngineEvent) through
+/// [`EngineHandler`](crate::runtime::EngineHandler) instead.
 pub struct InputState {
     /// Cursor X position in window pixels.
     pub mouse_x: f32,

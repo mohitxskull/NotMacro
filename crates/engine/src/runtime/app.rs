@@ -8,10 +8,11 @@ use glutin::prelude::*;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton as WinitMouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::PhysicalKey;
+use winit::keyboard::{ModifiersState, PhysicalKey};
 
 use super::buttons::ButtonLatch;
-use super::{Engine, EngineEvent, EngineHandler, FrameContext, MouseButton};
+use super::handler::ClosureHandler;
+use super::{Engine, EngineEvent, EngineHandler, FrameContext, Modifiers, MouseButton};
 use crate::error::EngineError;
 
 impl Engine {
@@ -113,6 +114,7 @@ impl Engine {
             last_frame: now,
             next_frame: now,
             buttons: ButtonLatch::default(),
+            modifiers: Modifiers::default(),
         };
         let result = catch_unwind(AssertUnwindSafe({
             let app = &mut app;
@@ -150,8 +152,14 @@ struct App<H: EngineHandler> {
     /// Earliest time the next frame may start while the loop is paced.
     next_frame: Instant,
     /// Left/right mouse buttons with their one-frame press latch: a
-    /// press+release between two frames is still seen.
+    /// press+release between two frames is still seen by the *snapshot*.
+    ///
+    /// The latch only feeds [`InputState`](crate::context::InputState); the
+    /// [`EngineEvent`] stream always reports the real transitions.
     buttons: ButtonLatch,
+    /// Modifier state at the latest `ModifiersChanged`, attached to mouse
+    /// button events so a consumer sees the state at press time.
+    modifiers: Modifiers,
 }
 
 impl<H: EngineHandler> App<H> {
@@ -225,6 +233,22 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
                 dispatched = Some(EngineEvent::Focused(focused));
             }
 
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state: ModifiersState = modifiers.state();
+                self.modifiers = Modifiers {
+                    shift: state.shift_key(),
+                    control: state.control_key(),
+                    alt: state.alt_key(),
+                    super_key: state.super_key(),
+                };
+                dispatched = Some(EngineEvent::ModifiersChanged {
+                    shift: self.modifiers.shift,
+                    control: self.modifiers.control,
+                    alt: self.modifiers.alt,
+                    super_key: self.modifiers.super_key,
+                });
+            }
+
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
@@ -234,7 +258,11 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
                     } else {
                         input.keys.remove(&code);
                     }
-                    dispatched = Some(EngineEvent::KeyboardInput { key: code, pressed });
+                    dispatched = Some(EngineEvent::KeyboardInput {
+                        key: code,
+                        pressed,
+                        repeat: event.repeat,
+                    });
                     // Escape is intentionally not handled here: the game owns it
                     // (pause / menu navigation).
                 }
@@ -261,9 +289,15 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
                     self.buttons.record(index, pressed);
                     self.sync_buttons();
                 }
+                // The cursor snapshot is the position at the time of this
+                // button event: `CursorMoved` updates it in platform order.
+                let input = self.engine.context.input();
                 dispatched = Some(EngineEvent::MouseInput {
                     button: mapped,
                     pressed,
+                    x: input.mouse_x,
+                    y: input.mouse_y,
+                    modifiers: self.modifiers,
                 });
             }
 
@@ -352,39 +386,5 @@ impl<H: EngineHandler> ApplicationHandler for App<H> {
             self.engine.window().request_redraw();
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-    }
-}
-
-/// Adapter that keeps the historical closure API working on top of
-/// [`EngineHandler`].
-struct ClosureHandler<S, G, F, T> {
-    setup: Option<G>,
-    state: Option<S>,
-    frame: F,
-    teardown: Option<T>,
-}
-
-impl<S, G, F, T> EngineHandler for ClosureHandler<S, G, F, T>
-where
-    G: FnOnce(&mut Engine) -> S,
-    F: FnMut(&mut Engine, &mut S, &FrameContext),
-    T: FnOnce(&mut Engine, S),
-{
-    fn setup(&mut self, engine: &mut Engine) {
-        if let Some(setup) = self.setup.take() {
-            self.state = Some(setup(engine));
-        }
-    }
-
-    fn frame(&mut self, engine: &mut Engine, frame: &FrameContext) {
-        if let Some(state) = self.state.as_mut() {
-            (self.frame)(engine, state, frame);
-        }
-    }
-
-    fn teardown(&mut self, engine: &mut Engine) {
-        if let (Some(state), Some(teardown)) = (self.state.take(), self.teardown.take()) {
-            teardown(engine, state);
-        }
     }
 }
