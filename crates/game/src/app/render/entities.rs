@@ -1,4 +1,7 @@
-//! Unit and building sprites drawn in one depth-sorted pass.
+//! Unit and building sprites drawn in one depth-sorted world pass.
+//!
+//! Selection outlines and team markers are not here: they are unlit overlays
+//! submitted after lighting (see [`super::units`]).
 
 use std::cmp::Ordering;
 
@@ -8,15 +11,8 @@ use notmacro_game::world::{BuildingKind, BuildingView, Game, SpriteView, UnitKin
 use super::super::assets::Assets;
 use super::super::presentation::Presentation;
 use super::super::TILE;
-use super::{team_color, LAYER_DEPTH, LAYER_OVERLAY};
-
-/// Square footprint of a unit sprite, in world pixels.
-fn unit_size(kind: UnitKind) -> f32 {
-    match kind {
-        UnitKind::Infantry => 20.0,
-        UnitKind::Tank => 28.0,
-    }
-}
+use super::units::{unit_size, unit_visual, unit_world_command};
+use super::{team_color, LAYER_DEPTH, LAYER_DETAIL};
 
 /// Footprint of a building, in world pixels.
 fn building_size(kind: BuildingKind) -> (f32, f32) {
@@ -108,8 +104,8 @@ pub(crate) fn draw_entities(
     entries.sort_by(|a, b| a.key.cmp(b.key));
 
     let lod = camera.lod();
+    let zoom = camera.effective_zoom();
     let bob = presentation.bob_offset();
-    let pulse = presentation.selection_strength();
     let mut layer = LAYER_DEPTH;
     let mut previous = None;
     for entry in &entries {
@@ -119,7 +115,7 @@ pub(crate) fn draw_entities(
         }
         previous = Some(kind);
         match entry.body {
-            DepthBody::Unit(sprite) => draw_unit(renderer, assets, sprite, lod, bob, pulse, layer),
+            DepthBody::Unit(sprite) => draw_unit(renderer, assets, sprite, lod, zoom, bob, layer),
             DepthBody::Building(building) => draw_building(renderer, building, lod, layer),
         }
     }
@@ -130,43 +126,29 @@ fn draw_unit(
     assets: &Assets,
     sprite: SpriteView,
     lod: u8,
+    zoom: f32,
     bob: f32,
-    pulse: f32,
     layer: i32,
 ) {
-    let x = sprite.x * TILE + TILE * 0.5;
-    // Bob is a presentation-only offset: it never touches `SpriteView`.
-    let y = sprite.y * TILE + TILE * 0.5 + bob;
-    let size = unit_size(sprite.kind);
     let uv = match sprite.kind {
         UnitKind::Infantry => assets.infantry,
         UnitKind::Tank => assets.tank,
     };
-
-    renderer.submit(DrawCommand::Sprite {
-        texture: assets.atlas_handle(),
-        x,
-        y,
-        w: size,
-        h: size,
-        rotation: 0.0,
-        color: team_color(sprite.team),
-        uv: uv.as_array(),
+    if let Some(command) = unit_world_command(
+        sprite,
+        lod,
+        zoom,
+        bob,
+        assets.atlas_handle(),
+        uv.as_array(),
         layer,
-    });
-
-    if sprite.selected && DrawCommand::visible_at_lod(lod, 1) {
-        // Soft selection glow (the circle shader alpha-masks its edge).
-        // The pulse animator drives both its radius and its alpha.
-        renderer.submit(DrawCommand::Circle {
-            x,
-            y,
-            radius: size * (0.75 + 0.10 * pulse),
-            color: [0.35, 1.0, 0.45, 0.20 + 0.20 * pulse],
-            layer: LAYER_OVERLAY,
-        });
+    ) {
+        renderer.submit(command);
     }
 
+    let size = unit_visual(sprite.kind, lod, zoom).size;
+    let x = sprite.x * TILE + TILE * 0.5;
+    let y = sprite.y * TILE + TILE * 0.5 + bob;
     if sprite.health < 1.0 && DrawCommand::visible_at_lod(lod, 2) {
         let frac = sprite.health.clamp(0.0, 1.0);
         let bar_w = 22.0;
@@ -179,7 +161,7 @@ fn draw_unit(
             h: bar_h,
             rotation: 0.0,
             color: [0.05, 0.05, 0.05, 0.9],
-            layer: LAYER_OVERLAY,
+            layer: LAYER_DETAIL,
         });
         let color = if frac > 0.5 {
             [0.3, 0.9, 0.3, 1.0]
@@ -193,7 +175,7 @@ fn draw_unit(
             h: bar_h,
             rotation: 0.0,
             color,
-            layer: LAYER_OVERLAY,
+            layer: LAYER_DETAIL,
         });
     }
 }
@@ -259,7 +241,7 @@ fn draw_building(renderer: &mut Renderer, building: BuildingView, lod: u8, layer
             h: 4.0,
             rotation: 0.0,
             color: [0.05, 0.05, 0.05, 0.9],
-            layer: LAYER_OVERLAY,
+            layer: LAYER_DETAIL,
         });
         renderer.submit(DrawCommand::Rect {
             x: x - bar_w * 0.5 + bar_w * frac * 0.5,
@@ -268,7 +250,7 @@ fn draw_building(renderer: &mut Renderer, building: BuildingView, lod: u8, layer
             h: 4.0,
             rotation: 0.0,
             color: [0.95, 0.55, 0.25, 1.0],
-            layer: LAYER_OVERLAY,
+            layer: LAYER_DETAIL,
         });
     }
 }

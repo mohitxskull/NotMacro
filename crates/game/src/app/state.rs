@@ -13,6 +13,7 @@ use super::assets::Assets;
 use super::hud::HudCache;
 use super::input::KeySet;
 use super::presentation::Presentation;
+use super::render::DestinationMarker;
 use super::screen::Screen;
 
 /// World pixels per map tile. The simulation is in tiles; rendering is pixels.
@@ -76,6 +77,9 @@ pub(crate) struct AppState {
     pub(super) debug_overlay: bool,
     /// Formatted HUD strings, rebuilt only when their inputs change.
     pub(super) hud_cache: HudCache,
+    /// Short-lived destination feedback for the last move/attack-move order.
+    /// Presentation only: never part of the simulation or its checksum.
+    pub(super) destination: DestinationMarker,
     /// Live recording of the current session (`None` during playback).
     pub(super) recorder: Option<ReplayRecorder>,
     /// Sealed replay kept after the match ends (and across playback).
@@ -119,6 +123,7 @@ pub(super) fn restart(state: &mut AppState) {
     state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
+    state.destination.clear();
     state.recorder = Some(ReplayRecorder::new(SEED));
     state.replay = None;
     state.playback = None;
@@ -129,6 +134,19 @@ pub(super) fn restart(state: &mut AppState) {
 /// The recorder stores the command under the tick the buffer will release it
 /// on, so a [`ReplayPlayer`] can hand it back at exactly the same boundary.
 pub(super) fn push_command(state: &mut AppState, command: PlayerCommand) {
+    // Presentation-only acknowledgment of move orders. This mirrors the
+    // command into AppState; the simulation never reads it.
+    match command {
+        PlayerCommand::Move { x, y } => {
+            state.destination.record(x, y, false, state.game.sim().tick);
+        }
+        PlayerCommand::AttackMove { x, y } => {
+            state.destination.record(x, y, true, state.game.sim().tick);
+        }
+        // A halt supersedes the last travel order, so its marker must go.
+        PlayerCommand::Stop => state.destination.clear(),
+        _ => {}
+    }
     let apply_tick = state.game.next_command_tick();
     if let Some(recorder) = state.recorder.as_mut() {
         recorder.record_command(apply_tick, command.to_bytes());
@@ -155,6 +173,7 @@ pub(super) fn start_replay(state: &mut AppState) {
     state.camera_target = CAMERA_START;
     state.drag_start = None;
     state.prev_left = false;
+    state.destination.clear();
 }
 
 /// Queues one unit for the player via the command queue.

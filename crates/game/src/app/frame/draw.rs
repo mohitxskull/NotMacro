@@ -5,6 +5,7 @@
 //! keep that file inside the source-size guard; behaviour is unchanged.
 
 use notmacro_engine::prelude::{Engine, Vec2};
+use notmacro_game::world::BuildEvent;
 
 use crate::app::render as world_render;
 use crate::app::screen::Screen;
@@ -44,9 +45,6 @@ pub(super) fn present(
         world_render::draw_projectiles(&state.game, &mut state.renderer);
         if state.particles_enabled {
             world_render::draw_particles(&state.particles, &mut state.renderer);
-        }
-        if let Some(start) = state.drag_start {
-            world_render::draw_selection_box(&mut state.renderer, start, cursor_world);
         }
     }
 
@@ -103,6 +101,28 @@ pub(super) fn present(
         }
     }
 
+    // Unlit presentation overlays: submitted only after the world has been
+    // resolved through lighting and post, so selection, team markers, the
+    // marquee and destination feedback keep their screen-space readability.
+    let tick = state.game.sim().tick;
+    if state.screen.shows_world() {
+        world_render::draw_unit_overlays(
+            &state.game,
+            &mut state.renderer,
+            &state.camera,
+            &state.presentation,
+        );
+        if let Some(start) = state.drag_start {
+            world_render::draw_selection_box(&mut state.renderer, start, cursor_world);
+        }
+        world_render::draw_destination_marker(
+            &state.destination,
+            &mut state.renderer,
+            tick,
+            &state.camera,
+        );
+    }
+
     // Screen UI, drawn over the resolved frame so lighting and the post chain
     // never darken or distort text.
     match state.screen {
@@ -133,14 +153,24 @@ pub(super) fn present(
                     &samples,
                 );
             }
+            let order = state.destination.active(tick);
+            let queue_note = state
+                .build_events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    BuildEvent::UnitQueued { .. } => Some("QUEUE: ACCEPTED"),
+                    BuildEvent::InsufficientResources { .. } => Some("QUEUE: NO MINERALS"),
+                    _ => None,
+                });
             hud::draw_game_hud(
                 &state.game,
                 &mut state.renderer,
                 &state.assets,
                 &state.camera,
-                w,
-                h,
+                Vec2::new(w, h),
                 &mut state.hud_cache,
+                hud::HudFeedback { order, queue_note },
             );
             if matches!(state.screen, Screen::Replay) {
                 hud::draw_replay_banner(&mut state.renderer, &state.assets, &state.camera, w, h);

@@ -7,9 +7,29 @@ use notmacro_game::world::{Game, PLAYER_TEAM};
 use super::assets::Assets;
 use super::ui;
 
-/// Inputs that determine the bottom-left HUD text: minerals, queue length,
-/// building count and optional production `(kind, remaining)`.
-type HudKey = (i32, usize, usize, Option<(UnitKind, u32)>);
+/// Inputs that determine the bottom-left HUD text.
+///
+/// Doubles as the cache key: two frames with equal inputs reuse the formatted
+/// strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HudInputs {
+    minerals: i32,
+    queue: usize,
+    buildings: usize,
+    production: Option<(UnitKind, u32)>,
+    selected: usize,
+    order: Option<(bool, i32, i32)>,
+    queue_note: Option<&'static str>,
+}
+
+/// Presentation feedback for the current frame, gathered by the draw pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct HudFeedback {
+    /// Active move/attack-move destination as `(attack_move, x, y)`.
+    pub(super) order: Option<(bool, i32, i32)>,
+    /// One-frame production acknowledgment.
+    pub(super) queue_note: Option<&'static str>,
+}
 
 /// Live counters shown in the top-left debug overlay.
 #[derive(Clone, Copy, Debug)]
@@ -31,9 +51,10 @@ pub(super) struct HudCache {
     stats: String,
     info_key: Option<(usize, u32)>,
     info: String,
-    hud_key: Option<HudKey>,
+    hud_key: Option<HudInputs>,
     hud_status: String,
     hud_production: String,
+    hud_order: String,
 }
 
 impl HudCache {
@@ -55,24 +76,42 @@ impl HudCache {
         &self.info
     }
 
-    fn hud(
-        &mut self,
-        minerals: i32,
-        queue: usize,
-        buildings: usize,
-        production: Option<(UnitKind, u32)>,
-    ) -> (&str, &str) {
-        let key = (minerals, queue, buildings, production);
-        if self.hud_key != Some(key) {
-            self.hud_key = Some(key);
-            self.hud_status = format!("MIN: {minerals}  QUEUE: {queue}  BLD: {buildings}");
+    fn hud(&mut self, inputs: HudInputs) -> (&str, &str, &str) {
+        if self.hud_key != Some(inputs) {
+            self.hud_key = Some(inputs);
+            let HudInputs {
+                minerals,
+                queue,
+                buildings,
+                production,
+                selected,
+                order,
+                queue_note,
+            } = inputs;
+            self.hud_status =
+                format!("MIN: {minerals}  QUEUE: {queue}  BLD: {buildings}  SEL: {selected}");
             self.hud_production = match production {
                 Some((kind, remaining)) => format!("PROD: {} {}T", unit_label(kind), remaining),
                 None => "PROD: IDLE".to_string(),
             };
+            self.hud_order = match (queue_note, order) {
+                (Some(note), _) => note.to_string(),
+                (None, Some((true, x, y))) => format!("ORDER: ATTACK-MOVE ({x},{y})"),
+                (None, Some((false, x, y))) => format!("ORDER: MOVE ({x},{y})"),
+                (None, None) => "ORDER: NONE".to_string(),
+            };
         }
-        (&self.hud_status, &self.hud_production)
+        (&self.hud_status, &self.hud_production, &self.hud_order)
     }
+}
+
+/// Number of currently selected units the viewer may know about.
+fn selected_count(game: &Game) -> usize {
+    let mut count = 0;
+    game.for_each_visible_sprite_interpolated(1.0, |sprite| {
+        count += usize::from(sprite.selected);
+    });
+    count
 }
 
 /// Draws the FPS/entity/tick stats, projectile/zoom info and the control help.
@@ -169,23 +208,35 @@ pub(super) fn draw_game_hud(
     renderer: &mut Renderer,
     assets: &Assets,
     camera: &Camera2D,
-    w: f32,
-    h: f32,
+    viewport: Vec2,
     cache: &mut HudCache,
+    feedback: HudFeedback,
 ) {
+    let h = viewport.y;
     let resources = game.resources(PLAYER_TEAM);
     let production = game
         .production_progress(PLAYER_TEAM)
         .map(|order| (order.kind, order.remaining));
-    let (status, production) = cache.hud(
-        resources.minerals(),
-        game.queue_len(PLAYER_TEAM),
-        game.building_count(PLAYER_TEAM),
+    let (status, production, order) = cache.hud(HudInputs {
+        minerals: resources.minerals(),
+        queue: game.queue_len(PLAYER_TEAM),
+        buildings: game.building_count(PLAYER_TEAM),
         production,
-    );
+        selected: selected_count(game),
+        order: feedback.order,
+        queue_note: feedback.queue_note,
+    });
     let hint = "1 INFANTRY  2 TANK  ESC PAUSE";
-    let viewport = Vec2::new(w, h);
 
+    ui::text(
+        renderer,
+        assets,
+        camera,
+        viewport,
+        Vec2::new(8.0, h - 84.0),
+        ui::TextStyle::new(1.7, [0.85, 1.0, 0.9, 1.0]),
+        order,
+    );
     ui::text(
         renderer,
         assets,
@@ -241,5 +292,61 @@ fn unit_label(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Infantry => "INF",
         UnitKind::Tank => "TANK",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs(
+        selected: usize,
+        order: Option<(bool, i32, i32)>,
+        queue_note: Option<&'static str>,
+    ) -> HudInputs {
+        HudInputs {
+            minerals: 100,
+            queue: 0,
+            buildings: 1,
+            production: None,
+            selected,
+            order,
+            queue_note,
+        }
+    }
+
+    #[test]
+    fn hud_lines_rebuild_only_when_their_inputs_change() {
+        let mut cache = HudCache::default();
+        let first = cache.hud(inputs(3, None, None)).0.to_string();
+        let unchanged = cache.hud(inputs(3, None, None)).0.to_string();
+        assert_eq!(first, unchanged, "the cached string must be reused");
+        assert!(first.contains("SEL: 3"));
+
+        let changed = cache.hud(inputs(4, None, None)).0.to_string();
+        assert!(changed.contains("SEL: 4"));
+        assert_ne!(first, changed, "a new selection count must rebuild");
+    }
+
+    #[test]
+    fn order_line_prefers_queue_notes_and_shows_move_kind() {
+        let mut cache = HudCache::default();
+        let moved = cache
+            .hud(inputs(1, Some((false, 7, 8)), None))
+            .2
+            .to_string();
+        assert_eq!(moved, "ORDER: MOVE (7,8)");
+
+        let attacked = cache.hud(inputs(1, Some((true, 7, 8)), None)).2.to_string();
+        assert_eq!(attacked, "ORDER: ATTACK-MOVE (7,8)");
+
+        let queued = cache
+            .hud(inputs(1, Some((true, 7, 8)), Some("QUEUE: ACCEPTED")))
+            .2
+            .to_string();
+        assert_eq!(queued, "QUEUE: ACCEPTED", "a queue outcome wins the line");
+
+        let idle = cache.hud(inputs(1, None, None)).2.to_string();
+        assert_eq!(idle, "ORDER: NONE");
     }
 }
