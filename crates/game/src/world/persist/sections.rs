@@ -14,7 +14,7 @@ use super::super::{
     UnitKind, AI_TEAM, TEAM_COUNT,
 };
 use super::entities::{decode_entities, rebuild_entities};
-use super::{validate, FORMAT_MAGIC, FORMAT_VERSION};
+use super::{validate, FORMAT_MAGIC, FORMAT_VERSION, LEGACY_FORMAT_VERSION};
 
 // --- Section keys -----------------------------------------------------------
 
@@ -53,7 +53,7 @@ impl Snapshot for Game {
         let mut format = ByteReader::new(required(&save, KEY_FORMAT)?);
         format.magic(FORMAT_MAGIC)?;
         let version = format.u16()?;
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION && version != LEGACY_FORMAT_VERSION {
             return Err(PersistenceError::UnsupportedVersion(version));
         }
         format.finish()?;

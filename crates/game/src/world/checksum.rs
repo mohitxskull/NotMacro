@@ -4,8 +4,8 @@ use notmacro_engine::prelude::{par_map_deterministic, Health, Position, StateHas
 
 use super::production;
 use super::{
-    AttackCooldown, Building, Game, Order, Projectile, Selected, StableId, Team, UnitKind,
-    TEAM_COUNT,
+    AttackCooldown, Building, CombatTarget, Game, Order, Projectile, Selected, StableId, Team,
+    UnitKind, TEAM_COUNT,
 };
 
 /// Sorted, flat row of hashed unit state (one row per unit).
@@ -13,7 +13,22 @@ use super::{
 /// The first field is the entity's [`StableId`], so the row is independent of
 /// `hecs` handle reuse. The order is split into `(tag, a, b)` where `a`/`b` are
 /// `i64` so a full `u64` stable id fits in `a` without truncation.
-type UnitRow = (u64, i32, i32, i32, i32, u8, u8, u8, u8, i64, i64, i32);
+type UnitRow = (
+    u64,
+    i32,
+    i32,
+    i32,
+    i32,
+    u8,
+    u8,
+    u8,
+    u8,
+    i64,
+    i64,
+    u8,
+    i64,
+    i32,
+);
 /// Sorted, flat row of hashed projectile state.
 ///
 /// The last two fields are the projectile's current velocity: it is applied to
@@ -26,7 +41,19 @@ type BuildingRow = (u64, i32, i32, i32, i32, u8, u8);
 ///
 /// It is deliberately made of owned integers (plus the `Copy` [`Order`]) so the
 /// input slice is `Sync` and the closure needs no borrow of the ECS.
-type UnitInput = (u64, i32, i32, i32, i32, u8, u8, bool, Order, i32);
+type UnitInput = (
+    u64,
+    i32,
+    i32,
+    i32,
+    i32,
+    u8,
+    u8,
+    bool,
+    Order,
+    CombatTarget,
+    i32,
+);
 
 /// Worker hint used by [`Game::checksum`] unless overridden.
 ///
@@ -103,10 +130,11 @@ impl Game {
                     &UnitKind,
                     &Selected,
                     &Order,
+                    &CombatTarget,
                     &AttackCooldown,
                 )>()
                 .iter()
-                .map(|(id, p, h, t, k, s, o, cd)| {
+                .map(|(id, p, h, t, k, s, o, target, cd)| {
                     let kind = if *k == UnitKind::Infantry { 0u8 } else { 1u8 };
                     (
                         id.get(),
@@ -118,6 +146,7 @@ impl Game {
                         kind,
                         s.0,
                         *o,
+                        *target,
                         cd.0 as i32,
                     )
                 }),
@@ -126,8 +155,9 @@ impl Game {
         let rows = par_map_deterministic(
             &scratch.unit_inputs,
             workers,
-            |_, &(id, x, y, current, max, team, kind, selected, order, cooldown)| {
+            |_, &(id, x, y, current, max, team, kind, selected, order, target, cooldown)| {
                 let (tag, a, b) = order_fields(&order);
+                let (target_tag, target_id) = combat_target_fields(&target);
                 (
                     id,
                     x,
@@ -140,6 +170,8 @@ impl Game {
                     tag,
                     a,
                     b,
+                    target_tag,
+                    target_id,
                     cooldown,
                 )
             },
@@ -159,7 +191,9 @@ impl Game {
             hash.add_u8(row.8);
             hash.add_i64(row.9);
             hash.add_i64(row.10);
-            hash.add_i32(row.11);
+            hash.add_u8(row.11);
+            hash.add_i64(row.12);
+            hash.add_i32(row.13);
         }
 
         // Both the projectile and its target are stable identities, so the
@@ -264,13 +298,23 @@ impl Game {
 
 /// Flattens an order into `(tag, a, b)` for hashing.
 ///
-/// `a` is `i64` so `Order::Attack` can carry the complete `u64` stable id. The
-/// bit pattern is hashed, so no value is lost even for the sign bit.
+/// `a`/`b` are `i64` so a coordinate or the complete `u64` stable id fits. The
+/// bit pattern is hashed, so no value is lost even for the sign bit. Tag `2` is
+/// retired (the old `Attack` order) and never appears in live state.
 fn order_fields(order: &Order) -> (u8, i64, i64) {
     match *order {
         Order::Idle => (0, 0, 0),
         Order::MoveTo { x, y } => (1, i64::from(x), i64::from(y)),
-        Order::Attack { entity } => (2, entity.get() as i64, 0),
+        Order::AttackMoveTo { x, y } => (3, i64::from(x), i64::from(y)),
+        Order::Hold => (4, 0, 0),
+    }
+}
+
+/// Flattens the combat target into `(tag, stable id)` for hashing.
+fn combat_target_fields(target: &CombatTarget) -> (u8, i64) {
+    match target.0 {
+        None => (0, 0),
+        Some(id) => (1, id.get() as i64),
     }
 }
 

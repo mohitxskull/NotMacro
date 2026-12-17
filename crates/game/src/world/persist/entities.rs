@@ -6,8 +6,8 @@ use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
 
 use super::{validate, FORMAT_VERSION};
 use crate::world::{
-    AttackCooldown, Building, BuildingKind, Game, Order, Projectile, Selected, StableId, Team,
-    UnitKind,
+    AttackCooldown, Building, BuildingKind, CombatTarget, Game, Order, Projectile, Selected,
+    StableId, Team, UnitKind,
 };
 
 mod decode;
@@ -26,10 +26,23 @@ const C_ORDER: u32 = 1 << 6;
 const C_COOLDOWN: u32 = 1 << 7;
 const C_BUILDING: u32 = 1 << 8;
 const C_PROJECTILE: u32 = 1 << 9;
+const C_COMBAT_TARGET: u32 = 1 << 10;
 
 /// Every component a unit entity carries.
-const UNIT_MASK: u32 =
-    C_POSITION | C_VELOCITY | C_HEALTH | C_TEAM | C_UNIT_KIND | C_SELECTED | C_ORDER | C_COOLDOWN;
+const UNIT_MASK: u32 = C_POSITION
+    | C_VELOCITY
+    | C_HEALTH
+    | C_TEAM
+    | C_UNIT_KIND
+    | C_SELECTED
+    | C_ORDER
+    | C_COOLDOWN
+    | C_COMBAT_TARGET;
+/// Unit bundle written before combat state was split out of the order.
+///
+/// Still accepted so older saves load: their `Attack` order is decoded into
+/// `Idle` plus a combat target (see [`decode_entities`]).
+const LEGACY_UNIT_MASK: u32 = UNIT_MASK & !C_COMBAT_TARGET;
 /// Every component a building entity carries.
 const BUILDING_MASK: u32 = C_POSITION | C_HEALTH | C_TEAM | C_BUILDING;
 /// Every component a projectile entity carries.
@@ -39,7 +52,10 @@ const PROJECTILE_MASK: u32 = C_POSITION | C_VELOCITY | C_PROJECTILE;
 
 const ORDER_IDLE: u8 = 0;
 const ORDER_MOVE: u8 = 1;
+/// Retired `Attack` tag, still decoded for legacy saves.
 const ORDER_ATTACK: u8 = 2;
+const ORDER_ATTACK_MOVE: u8 = 3;
+const ORDER_HOLD: u8 = 4;
 
 impl Game {
     /// Serialises every live entity in ascending stable-id order.
@@ -83,6 +99,9 @@ impl Game {
             let mut order = None;
             self.ecs
                 .query_one_with::<&Order, _>(entity, |value| order = Some(*value));
+            let mut combat_target = None;
+            self.ecs
+                .query_one_with::<&CombatTarget, _>(entity, |value| combat_target = Some(value.0));
             let mut cooldown = None;
             self.ecs
                 .query_one_with::<&AttackCooldown, _>(entity, |value| cooldown = Some(value.0));
@@ -103,6 +122,7 @@ impl Game {
                 unit_kind,
                 selected,
                 order,
+                combat_target,
                 cooldown,
                 building,
                 projectile,
@@ -124,6 +144,9 @@ pub(super) struct SavedEntity {
     pub(super) unit_kind: Option<u8>,
     pub(super) selected: Option<bool>,
     pub(super) order: Option<Order>,
+    /// `Some` when the entity carries the component; the inner option is its
+    /// value (a unit may carry `CombatTarget(None)`).
+    pub(super) combat_target: Option<Option<StableId>>,
     pub(super) cooldown: Option<u32>,
     pub(super) building: Option<(u8, u8)>,
     pub(super) projectile: Option<Projectile>,
@@ -157,6 +180,9 @@ impl SavedEntity {
         }
         if self.order.is_some() {
             mask |= C_ORDER;
+        }
+        if self.combat_target.is_some() {
+            mask |= C_COMBAT_TARGET;
         }
         if self.cooldown.is_some() {
             mask |= C_COOLDOWN;
@@ -201,9 +227,20 @@ impl SavedEntity {
                     writer.i32(x);
                     writer.i32(y);
                 }
-                Order::Attack { entity } => {
-                    writer.u8(ORDER_ATTACK);
-                    writer.u64(entity.get());
+                Order::AttackMoveTo { x, y } => {
+                    writer.u8(ORDER_ATTACK_MOVE);
+                    writer.i32(x);
+                    writer.i32(y);
+                }
+                Order::Hold => writer.u8(ORDER_HOLD),
+            }
+        }
+        if let Some(target) = self.combat_target {
+            match target {
+                None => writer.u8(0),
+                Some(id) => {
+                    writer.u8(1);
+                    writer.u64(id.get());
                 }
             }
         }
@@ -233,7 +270,7 @@ impl SavedEntity {
         let mask = self.mask();
         let position = self.position.ok_or(PersistenceError::Truncated)?;
         match mask {
-            UNIT_MASK => {
+            UNIT_MASK | LEGACY_UNIT_MASK => {
                 let position = validate::tile_position(position)?;
                 let velocity = self.velocity.ok_or(PersistenceError::Truncated)?;
                 let health = self.health.ok_or(PersistenceError::Truncated)?;
@@ -245,9 +282,10 @@ impl SavedEntity {
                 };
                 let selected = self.selected.ok_or(PersistenceError::Truncated)?;
                 let order = self.order.ok_or(PersistenceError::Truncated)?;
-                if let Order::MoveTo { x, y } = order {
+                if let Some((x, y)) = order.travel_target() {
                     validate::move_target(x, y)?;
                 }
+                let target = self.combat_target.unwrap_or(None);
                 let cooldown = self.cooldown.ok_or(PersistenceError::Truncated)?;
                 Ok(ecs.spawn((
                     position,
@@ -257,6 +295,7 @@ impl SavedEntity {
                     kind,
                     Selected(selected),
                     order,
+                    CombatTarget(target),
                     AttackCooldown(cooldown),
                     self.stable,
                 )))
@@ -296,71 +335,4 @@ impl SavedEntity {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
-
-    use crate::world::TEAM_COUNT;
-
-    fn unit(team: u8) -> SavedEntity {
-        SavedEntity {
-            stable: StableId::new(1),
-            position: Some(Position::new(1, 2)),
-            velocity: Some(Velocity::default()),
-            health: Some(Health::new(10)),
-            team: Some(team),
-            unit_kind: Some(0),
-            selected: Some(false),
-            order: Some(Order::Idle),
-            cooldown: Some(0),
-            ..SavedEntity::default()
-        }
-    }
-
-    fn building(team: u8, building_team: u8) -> SavedEntity {
-        SavedEntity {
-            stable: StableId::new(2),
-            position: Some(Position::new(3, 4)),
-            health: Some(Health::new(10)),
-            team: Some(team),
-            building: Some((0, building_team)),
-            ..SavedEntity::default()
-        }
-    }
-
-    fn projectile(team: u8) -> SavedEntity {
-        SavedEntity {
-            stable: StableId::new(3),
-            position: Some(Position::new(5, 6)),
-            velocity: Some(Velocity::default()),
-            projectile: Some(Projectile {
-                damage: 1,
-                team: Team(team),
-                ttl: 1,
-                target: StableId::new(9),
-                fx: 0,
-                fy: 0,
-            }),
-            ..SavedEntity::default()
-        }
-    }
-
-    #[test]
-    fn out_of_range_team_bytes_are_rejected_on_restore() {
-        let bad = TEAM_COUNT as u8;
-        let mut ecs = Ecs::new();
-
-        for saved in [unit(bad), building(0, bad), projectile(bad)] {
-            let error = saved.spawn_into(&mut ecs).expect_err("invalid team");
-            assert!(
-                matches!(error, PersistenceError::InvalidTag { tag } if tag == bad),
-                "unexpected error {error:?}"
-            );
-        }
-
-        // Valid teams still restore.
-        assert!(unit(0).spawn_into(&mut ecs).is_ok());
-        assert!(building(1, 1).spawn_into(&mut ecs).is_ok());
-        assert!(projectile(1).spawn_into(&mut ecs).is_ok());
-    }
-}
+mod tests;

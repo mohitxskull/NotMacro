@@ -11,7 +11,7 @@ use super::plan::{AiPlan, AiState};
 use crate::world::buildings::BuildingKind;
 use crate::world::map::{MAP_H, MAP_W};
 use crate::world::units::PLAYER_TEAM;
-use crate::world::{Order, StableId, Team, UnitKind};
+use crate::world::{CombatTarget, Order, StableId, Team, UnitKind};
 
 /// The AI keeps at most this many orders queued.
 const AI_MAX_QUEUE: usize = 3;
@@ -186,7 +186,9 @@ fn rally_position(world: &AiWorld<'_>, team: u8) -> (i32, i32) {
 
 /// Orders every idle/moving unit of `team` toward `(x, y)`.
 ///
-/// Units already attacking keep their target, so combat is not interrupted.
+/// Units already engaging (a live `CombatTarget`) are skipped, so the AI does
+/// not interrupt a fight; `Hold` and `AttackMoveTo` are player intents too and
+/// are left alone.
 fn order_move(world: &mut AiWorld<'_>, team: u8, target: (i32, i32)) {
     let target = (target.0.clamp(0, MAP_W - 1), target.1.clamp(0, MAP_H - 1));
     world.ensure_flow(target);
@@ -194,12 +196,14 @@ fn order_move(world: &mut AiWorld<'_>, team: u8, target: (i32, i32)) {
     let AiWorld { ecs, units, .. } = world;
     units.clear();
     units.extend(
-        ecs.query::<(Entity, &Team, &Order)>()
+        ecs.query::<(Entity, &Team, &Order, Option<&CombatTarget>)>()
             .iter()
-            .filter(|(_, owner, order)| {
-                owner.0 == team && matches!(*order, Order::Idle | Order::MoveTo { .. })
+            .filter(|(_, owner, order, target)| {
+                owner.0 == team
+                    && matches!(*order, Order::Idle | Order::MoveTo { .. })
+                    && !target.is_some_and(|target| target.0.is_some())
             })
-            .map(|(entity, _, _)| entity),
+            .map(|(entity, _, _, _)| entity),
     );
     sort_units_by_stable(ecs, units);
     for index in 0..units.len() {

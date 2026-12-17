@@ -6,7 +6,9 @@ use notmacro_engine::prelude::{
 
 use super::identity::{take_stable_id, track_entity};
 use super::map::{MAP_H, MAP_W};
-use super::{AttackCooldown, Game, IdentityState, Order, Selected, StableId, Team, UnitKind};
+use super::{
+    AttackCooldown, CombatTarget, Game, IdentityState, Order, Selected, StableId, Team, UnitKind,
+};
 
 /// Player (human) team id.
 pub const PLAYER_TEAM: u8 = 0;
@@ -61,6 +63,7 @@ pub(super) fn spawn_unit_entity(
         kind,
         Selected(false),
         Order::Idle,
+        CombatTarget(None),
         AttackCooldown(0),
         stable,
     ))

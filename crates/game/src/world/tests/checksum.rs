@@ -113,17 +113,36 @@ fn checksum_hashes_stable_identity_and_references() {
         .expect("at least one entity");
     let target = *game.ecs().get::<StableId>(target_entity).unwrap();
 
-    *game.ecs_mut().get_mut::<Order>(unit).unwrap() = Order::Attack { entity: target };
+    *game.ecs_mut().get_mut::<CombatTarget>(unit).unwrap() = CombatTarget(Some(target));
     let first = game.checksum();
 
     // A different stable target changes the hash.
-    *game.ecs_mut().get_mut::<Order>(unit).unwrap() = Order::Attack {
-        entity: StableId::new(target.get() + 1),
-    };
+    *game.ecs_mut().get_mut::<CombatTarget>(unit).unwrap() =
+        CombatTarget(Some(StableId::new(target.get() + 1)));
     assert_ne!(
         game.checksum(),
         first,
-        "Order::Attack must hash its stable target"
+        "CombatTarget must hash its stable target"
+    );
+
+    // The order itself is hashed too, including the new intents.
+    let mut orders = Vec::new();
+    for order in [
+        Order::Idle,
+        Order::MoveTo { x: 3, y: -4 },
+        Order::AttackMoveTo { x: 3, y: -4 },
+        Order::Hold,
+    ] {
+        *game.ecs_mut().get_mut::<Order>(unit).unwrap() = order;
+        orders.push(game.checksum());
+    }
+    let mut distinct = orders.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        4,
+        "every order intent must hash differently"
     );
 
     // Projectile targets are references too.

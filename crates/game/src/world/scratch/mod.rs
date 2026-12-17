@@ -24,7 +24,7 @@ use notmacro_engine::prelude::{EntityHandle as Entity, Grid, Position, SpatialIn
 
 use super::buildings::Building;
 use super::map::{MAP_H, MAP_W};
-use super::{Order, StableId, Team, UnitKind, TEAM_COUNT};
+use super::{CombatTarget, Order, StableId, Team, UnitKind, TEAM_COUNT};
 
 pub(crate) use table::{slot_index, StampedTable, TileStamps};
 
@@ -80,7 +80,7 @@ pub(crate) struct FogDisc {
 }
 
 /// Row captured from the ECS before a movement pass.
-pub(crate) type MoveSnapshot = (Entity, StableId, Position, Order, UnitKind);
+pub(crate) type MoveSnapshot = (Entity, StableId, Position, Order, UnitKind, CombatTarget);
 /// A pending movement change, applied after every unit has been decided.
 pub(crate) type MoveDecision = (Entity, Position, Position, Option<Order>);
 /// A shot decided this tick: `(shooter, origin, target, team, kind)`.
@@ -127,8 +127,8 @@ pub(crate) struct Scratch {
     // --- Combat ------------------------------------------------------------
     /// Positions of every attackable entity (units and buildings), by stable id.
     pub positions: StampedTable<Position>,
-    /// New orders decided this tick.
-    pub new_orders: Vec<(Entity, Order)>,
+    /// Combat-target writes decided this tick.
+    pub new_targets: Vec<(Entity, CombatTarget)>,
     /// Cooldown writes decided this tick.
     pub cooldowns: Vec<(Entity, u32)>,
     /// Shots decided this tick.
@@ -221,7 +221,7 @@ impl Scratch {
             entity_positions: Vec::new(),
 
             positions: StampedTable::new(),
-            new_orders: Vec::new(),
+            new_targets: Vec::new(),
             cooldowns: Vec::new(),
             shots: Vec::new(),
             impacts: Vec::new(),

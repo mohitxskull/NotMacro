@@ -11,7 +11,8 @@ use super::sections::{
     KEY_RESOURCES, KEY_SIM, KEY_TILES,
 };
 use crate::world::{
-    Game, Order, PlayerCommand, Projectile, StableId, UnitKind, MAP_W, PLAYER_TEAM, TEAM_COUNT,
+    CombatTarget, Game, Order, PlayerCommand, Projectile, StableId, UnitKind, MAP_W, PLAYER_TEAM,
+    TEAM_COUNT,
 };
 
 fn snapshot_of(game: &Game) -> Vec<u8> {
@@ -185,6 +186,20 @@ fn corrupted_section_payloads_are_rejected_without_panicking() {
 }
 
 #[test]
+fn the_previous_format_version_is_still_read() {
+    let save = SectionedSave::from_bytes(&valid_snapshot()).expect("valid container");
+    let bytes = corrupt(&save, KEY_FORMAT, |payload| {
+        let version = super::LEGACY_FORMAT_VERSION.to_le_bytes();
+        let len = payload.len();
+        payload[len - 2..].copy_from_slice(&version);
+    });
+    assert!(
+        restore(&bytes).is_ok(),
+        "the legacy version must stay readable"
+    );
+}
+
+#[test]
 fn impossible_world_state_is_rejected_on_restore() {
     // A position off the tilemap would index map-sized arrays out of bounds.
     for (x, y) in [(-1, 0), (MAP_W, 0)] {
@@ -215,9 +230,10 @@ fn impossible_world_state_is_rejected_on_restore() {
     // A reference to an id that was never allocated.
     let mut game = Game::new(7);
     let entity = first_unit(&game);
-    *game.ecs_mut().get_mut::<Order>(entity).expect("order") = Order::Attack {
-        entity: StableId::new(u64::MAX),
-    };
+    *game
+        .ecs_mut()
+        .get_mut::<CombatTarget>(entity)
+        .expect("combat target") = CombatTarget(Some(StableId::new(u64::MAX)));
     assert!(matches!(
         restore(&snapshot_of(&game)),
         Err(PersistenceError::InvalidState { .. })

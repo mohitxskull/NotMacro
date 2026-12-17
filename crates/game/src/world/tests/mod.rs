@@ -8,6 +8,7 @@ mod combat;
 mod commands;
 mod determinism;
 mod economy;
+mod orders;
 mod persist;
 mod replay;
 mod scratch;

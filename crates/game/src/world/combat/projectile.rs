@@ -11,7 +11,9 @@ use crate::world::buildings::Building;
 use crate::world::events::GameEvent;
 use crate::world::identity::{take_stable_id, track_entity};
 use crate::world::scratch::{block_index, SpatialEntry};
-use crate::world::{AttackCooldown, Game, Order, Projectile, StableId, Team, UnitKind, TEAM_COUNT};
+use crate::world::{
+    AttackCooldown, CombatTarget, Game, Order, Projectile, StableId, Team, UnitKind, TEAM_COUNT,
+};
 
 mod hit;
 mod homing;
@@ -120,7 +122,7 @@ impl Game {
                 scratch.positions.insert(stable.get(), pos);
             }
 
-            scratch.new_orders.clear();
+            scratch.new_targets.clear();
             scratch.cooldowns.clear();
             scratch.shots.clear();
 
@@ -134,8 +136,9 @@ impl Game {
             // Decisions are written per entity, so iteration order cannot
             // change the resulting state. Shots are re-sorted by shooter id
             // before spawning, so projectile ids stay in the historical
-            // stable-id order.
-            for (entity, stable, pos, team, kind, order, cooldown) in ecs
+            // stable-id order. The order itself is never written here: only
+            // the separate `CombatTarget` component changes.
+            for (entity, stable, pos, team, kind, order, target, cooldown) in ecs
                 .query::<(
                     Entity,
                     &StableId,
@@ -143,43 +146,62 @@ impl Game {
                     &Team,
                     &UnitKind,
                     &Order,
+                    &CombatTarget,
                     &AttackCooldown,
                 )>()
                 .iter()
             {
-                match *order {
-                    Order::Attack { entity: target } => match scratch.positions.get(target.get()) {
-                        None => scratch.new_orders.push((entity, Order::Idle)),
+                let range = i64::from(attack_range(*kind));
+                let chase_cap = range * 2;
+                let mut current = target.0;
+
+                // Retain the target only while it is alive, present and inside
+                // the chase cap; fire when it is also inside firing range.
+                if let Some(id) = current {
+                    match scratch.positions.get(id.get()) {
+                        None => current = None,
                         Some(target_pos) => {
-                            let range = attack_range(*kind) as i64;
                             let distance = pos.distance_squared(target_pos);
-                            if distance > (range * 2) * (range * 2) {
-                                scratch.new_orders.push((entity, Order::Idle));
+                            if distance > chase_cap * chase_cap {
+                                current = None;
                             } else if distance <= range * range && cooldown.0 == 0 {
-                                scratch.shots.push((*stable, *pos, target, *team, *kind));
+                                scratch.shots.push((*stable, *pos, id, *team, *kind));
                                 scratch.cooldowns.push((entity, attack_cooldown(*kind)));
                             }
                         }
-                    },
-                    Order::Idle | Order::MoveTo { .. } => {
-                        if let Some(target) = nearest_enemy(
-                            *pos,
-                            *team,
-                            &scratch.spatial,
-                            &scratch.spatial_team_blocks,
-                            ACQUIRE_SIGHT,
-                        ) {
-                            scratch
-                                .new_orders
-                                .push((entity, Order::Attack { entity: target }));
-                        }
                     }
+                }
+
+                // Acquire only with no usable target. `MoveTo` keeps travelling,
+                // so it looks no farther than its own firing range; `Hold` never
+                // chases, so it may look across the whole sight radius; the
+                // chasing intents are capped at the chase cap they would
+                // immediately drop a target beyond.
+                if current.is_none() {
+                    let radius = match *order {
+                        Order::MoveTo { .. } => attack_range(*kind),
+                        Order::Hold => ACQUIRE_SIGHT,
+                        Order::Idle | Order::AttackMoveTo { .. } => {
+                            ACQUIRE_SIGHT.min(chase_cap as i32)
+                        }
+                    };
+                    current = nearest_enemy(
+                        *pos,
+                        *team,
+                        &scratch.spatial,
+                        &scratch.spatial_team_blocks,
+                        radius,
+                    );
+                }
+
+                if current != target.0 {
+                    scratch.new_targets.push((entity, CombatTarget(current)));
                 }
             }
 
-            for &(entity, order) in &scratch.new_orders {
-                if let Ok(mut current) = ecs.get_mut::<Order>(entity) {
-                    *current = order;
+            for &(entity, target) in &scratch.new_targets {
+                if let Ok(mut current) = ecs.get_mut::<CombatTarget>(entity) {
+                    *current = target;
                 }
             }
             for &(entity, value) in &scratch.cooldowns {

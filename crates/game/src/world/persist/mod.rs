@@ -34,7 +34,7 @@
 //! ## Entity identity
 //!
 //! Each entity carries a game-owned [`StableId`], assigned monotonically at
-//! spawn. Cross-entity references (`Order::Attack`, `Projectile::target`) store
+//! spawn. Cross-entity references (`CombatTarget`, `Projectile::target`) store
 //! that stable id, never a `hecs` handle. The `ENTITIES` section is therefore a
 //! list of `(StableId, component bundle)` records plus the `next_stable_id`
 //! counter, and restore simply spawns the records in ascending `StableId` order
@@ -70,4 +70,4 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
-pub(super) use format::{FORMAT_MAGIC, FORMAT_VERSION};
+pub(super) use format::{FORMAT_MAGIC, FORMAT_VERSION, LEGACY_FORMAT_VERSION};

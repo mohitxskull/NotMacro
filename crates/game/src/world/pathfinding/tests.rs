@@ -9,7 +9,7 @@ use super::*;
 use crate::world::combat::attack_range;
 use crate::world::map::{in_bounds, tile_index, TileKind, MAP_H, MAP_W};
 use crate::world::scratch::TileStamps;
-use crate::world::{BuildingKind, Game, Order, StableId, UnitKind, PLAYER_TEAM};
+use crate::world::{BuildingKind, CombatTarget, Game, Order, StableId, UnitKind, PLAYER_TEAM};
 
 /// Plain full-clear Dijkstra, kept as the reference behavior.
 fn reference_dist(game: &Game, target: (i32, i32)) -> Vec<u32> {
@@ -201,8 +201,8 @@ fn set_attack(game: &mut Game, attacker: Entity, target: Entity) {
     let target = stable_of(game, target);
     *game
         .ecs_mut()
-        .get_mut::<Order>(attacker)
-        .expect("units carry an order") = Order::Attack { entity: target };
+        .get_mut::<CombatTarget>(attacker)
+        .expect("units carry a combat target") = CombatTarget(Some(target));
 }
 
 #[test]

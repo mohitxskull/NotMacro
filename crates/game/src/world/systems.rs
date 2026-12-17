@@ -8,7 +8,8 @@ use notmacro_engine::prelude::Velocity;
 use super::commands::{BUILD_BARRACKS, BUILD_HQ};
 use super::map::in_bounds;
 use super::{
-    BuildingKind, Game, GameOutcome, Order, PlayerCommand, Selected, Team, AI_TEAM, PLAYER_TEAM,
+    BuildingKind, CombatTarget, Game, GameOutcome, Order, PlayerCommand, Selected, Team, AI_TEAM,
+    PLAYER_TEAM,
 };
 
 /// Mineral cost of placing an HQ through [`PlayerCommand::Build`].
@@ -45,9 +46,9 @@ impl Game {
                 let _ = self.queue_unit(PLAYER_TEAM, kind);
             }
             PlayerCommand::AttackMove { x, y } => {
-                // Moving units already acquire targets, so an attack-move is a
-                // move order that keeps engaging enemies encountered on the way.
-                self.issue_move(x, y);
+                // Attack-move is its own durable intent: it engages on the way
+                // and resumes the destination afterwards, unlike a plain move.
+                self.issue_attack_move(x, y);
             }
             PlayerCommand::Stop => {
                 let mut targets = Vec::new();
@@ -58,8 +59,13 @@ impl Game {
                         }
                     });
                 for entity in targets {
+                    // Stop is stationary defence: hold position and drop any
+                    // current target, but keep shooting what comes in range.
                     if let Ok(mut order) = self.ecs.get_mut::<Order>(entity) {
-                        *order = Order::Idle;
+                        *order = Order::Hold;
+                    }
+                    if let Ok(mut target) = self.ecs.get_mut::<CombatTarget>(entity) {
+                        *target = CombatTarget(None);
                     }
                     if let Ok(mut velocity) = self.ecs.get_mut::<Velocity>(entity) {
                         velocity.dx = 0;

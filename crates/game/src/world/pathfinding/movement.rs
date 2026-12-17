@@ -1,17 +1,17 @@
 //! Move orders, occupancy and the per-tick movement system.
 
-use std::collections::BTreeMap;
-
 use notmacro_engine::prelude::EntityHandle as Entity;
 use notmacro_engine::prelude::{Position, Velocity};
 
-use super::flowfield::FlowField;
-use super::NEIGHBORS;
 use crate::world::combat::attack_range;
 use crate::world::map::{in_bounds, tile_index, MAP_H, MAP_W};
-use crate::world::scratch::TileStamps;
 use crate::world::units::PLAYER_TEAM;
-use crate::world::{Building, Game, Order, Selected, StableId, Team, UnitKind};
+use crate::world::{Building, CombatTarget, Game, Order, Selected, StableId, Team, UnitKind};
+
+mod step;
+
+pub(super) use step::direct_step;
+use step::{flow_step, step_period};
 
 const INFANTRY_STEP_EVERY: u64 = 2;
 const TANK_STEP_EVERY: u64 = 3;
@@ -26,6 +26,20 @@ impl Game {
     /// A cached Dijkstra flow field is built for the destination so hundreds
     /// of units share one path computation. Returns the number ordered.
     pub fn issue_move(&mut self, x: i32, y: i32) -> usize {
+        self.issue_travel(x, y, false)
+    }
+
+    /// Orders every selected player unit to attack-move to `(x, y)`.
+    ///
+    /// Like [`Game::issue_move`], but the intent engages enemies on the way and
+    /// resumes the destination afterwards. Returns the number ordered.
+    pub fn issue_attack_move(&mut self, x: i32, y: i32) -> usize {
+        self.issue_travel(x, y, true)
+    }
+
+    /// Shared travel-order path: builds the destination flow field and writes
+    /// either a `MoveTo` or an `AttackMoveTo` intent.
+    fn issue_travel(&mut self, x: i32, y: i32, attack_move: bool) -> usize {
         let target = (x.clamp(0, MAP_W - 1), y.clamp(0, MAP_H - 1));
 
         let mut ordered: Vec<(StableId, Entity, Position)> = self
@@ -51,12 +65,20 @@ impl Game {
         }
 
         self.ensure_flow(target);
+        let order = if attack_move {
+            Order::AttackMoveTo {
+                x: target.0,
+                y: target.1,
+            }
+        } else {
+            Order::MoveTo {
+                x: target.0,
+                y: target.1,
+            }
+        };
         for (_, entity, _) in ordered.iter().copied() {
-            if let Ok(mut order) = self.ecs.get_mut::<Order>(entity) {
-                *order = Order::MoveTo {
-                    x: target.0,
-                    y: target.1,
-                };
+            if let Ok(mut current) = self.ecs.get_mut::<Order>(entity) {
+                *current = order;
             }
         }
         ordered.len()
@@ -94,20 +116,27 @@ impl Game {
             // Collect destinations in the same pass that copies the snapshot:
             // the post-sort scan re-read the whole 300k-entry vector only to
             // filter MoveTo orders.
-            for (entity, stable, pos, order, kind) in ecs
-                .query::<(Entity, &StableId, &Position, &Order, &UnitKind)>()
+            for (entity, stable, pos, order, kind, target) in ecs
+                .query::<(
+                    Entity,
+                    &StableId,
+                    &Position,
+                    &Order,
+                    &UnitKind,
+                    &CombatTarget,
+                )>()
                 .iter()
             {
-                if let Order::MoveTo { x, y } = *order {
-                    scratch.flow_targets.push((x, y));
+                if let Some(destination) = order.travel_target() {
+                    scratch.flow_targets.push(destination);
                 }
                 scratch
                     .move_snapshot
-                    .push((entity, *stable, *pos, *order, *kind));
+                    .push((entity, *stable, *pos, *order, *kind, *target));
             }
             scratch
                 .move_snapshot
-                .sort_unstable_by_key(|(_, stable, _, _, _)| *stable);
+                .sort_unstable_by_key(|(_, stable, _, _, _, _)| *stable);
             scratch.flow_targets.sort_unstable();
             scratch.flow_targets.dedup();
         }
@@ -127,7 +156,7 @@ impl Game {
             let Self { ecs, scratch, .. } = self;
             scratch.attack_targets.begin();
             for index in 0..scratch.move_snapshot.len() {
-                let (_, stable, pos, _, _) = scratch.move_snapshot[index];
+                let (_, stable, pos, _, _, _) = scratch.move_snapshot[index];
                 scratch.attack_targets.insert(stable.get(), pos);
             }
             for (stable, pos) in ecs
@@ -145,11 +174,16 @@ impl Game {
         {
             let Self { path, scratch, .. } = self;
             for index in 0..scratch.move_snapshot.len() {
-                let (entity, stable, pos, order, kind) = scratch.move_snapshot[index];
+                let (entity, stable, pos, order, kind, combat) = scratch.move_snapshot[index];
                 let step_every = step_period(kind);
                 let due = tick.wrapping_add(stable.get()).is_multiple_of(step_every);
+                let range = i64::from(attack_range(kind));
+                let chase_cap = range * 2;
+                let target_pos = combat.0.and_then(|id| scratch.attack_targets.get(id.get()));
+
                 match order {
                     Order::MoveTo { x, y } => {
+                        // Durable travel: a target never diverts this intent.
                         let target = (x, y);
                         if (pos.x, pos.y) == target {
                             scratch
@@ -169,17 +203,57 @@ impl Game {
                         );
                         scratch.move_decisions.push((entity, pos, next, None));
                     }
-                    Order::Attack { entity: target } => {
+                    Order::AttackMoveTo { x, y } => {
+                        if let Some(target_pos) = target_pos {
+                            let distance = pos.distance_squared(target_pos);
+                            // Inside firing range: hold and let combat shoot.
+                            if distance <= range * range {
+                                continue;
+                            }
+                            // Outside it but inside the chase cap: pursue, then
+                            // resume the destination once the target is gone.
+                            if distance <= chase_cap * chase_cap {
+                                if due {
+                                    let next = direct_step(
+                                        pos,
+                                        (target_pos.x, target_pos.y),
+                                        &scratch.occupancy,
+                                        &mut scratch.reserved,
+                                    );
+                                    scratch.move_decisions.push((entity, pos, next, None));
+                                }
+                                continue;
+                            }
+                        }
+                        // No usable target: keep travelling.
+                        let target = (x, y);
+                        if (pos.x, pos.y) == target {
+                            scratch
+                                .move_decisions
+                                .push((entity, pos, pos, Some(Order::Idle)));
+                            continue;
+                        }
                         if !due {
                             continue;
                         }
-                        if let Some(target_pos) = scratch.attack_targets.get(target.get()) {
-                            let range = attack_range(kind) as i64;
-                            // Combat keeps the Attack order up to twice the
-                            // range but only fires inside it. Chase until the
-                            // target is in firing range, never stopping in the
-                            // dead annulus between the two.
-                            if pos.distance_squared(target_pos) > range * range {
+                        let next = flow_step(
+                            pos,
+                            target,
+                            &path.flows,
+                            &scratch.occupancy,
+                            &mut scratch.reserved,
+                        );
+                        scratch.move_decisions.push((entity, pos, next, None));
+                    }
+                    Order::Hold => {}
+                    Order::Idle => {
+                        if !due {
+                            continue;
+                        }
+                        if let Some(target_pos) = target_pos {
+                            let distance = pos.distance_squared(target_pos);
+                            // Defensive chase, capped like acquisition.
+                            if distance > range * range && distance <= chase_cap * chase_cap {
                                 let next = direct_step(
                                     pos,
                                     (target_pos.x, target_pos.y),
@@ -190,7 +264,6 @@ impl Game {
                             }
                         }
                     }
-                    Order::Idle => {}
                 }
             }
         }
@@ -223,121 +296,5 @@ impl Game {
                 }
             }
         }
-    }
-}
-
-/// Picks the lowest-distance unoccupied neighbour from the cached field.
-///
-/// The flow cache is bounded, so the field for this target may be missing (more
-/// distinct destinations than cache slots this tick) or may not reach this tile
-/// (walled off). In both cases fall back to a monotone greedy step instead of
-/// silently freezing the unit.
-fn flow_step(
-    pos: Position,
-    target: (i32, i32),
-    flows: &BTreeMap<(i32, i32), FlowField>,
-    occupancy: &[Option<Entity>],
-    reserved: &mut TileStamps,
-) -> Position {
-    let Some(field) = flows.get(&target) else {
-        return direct_step(pos, target, occupancy, reserved);
-    };
-    // A corrupt position must never index the tile arrays.
-    if !in_bounds(pos.x, pos.y) {
-        return direct_step(pos, target, occupancy, reserved);
-    }
-    let here_dist = field.dist_at(tile_index(pos.x, pos.y));
-    // At most 8 neighbours: fixed storage, no per-step `Vec`.
-    let mut candidates = [(0u32, 0i32, 0i32); 8];
-    let mut count = 0;
-    for (dx, dy, _) in NEIGHBORS {
-        let nx = pos.x + dx;
-        let ny = pos.y + dy;
-        if !in_bounds(nx, ny) {
-            continue;
-        }
-        let dist = field.dist_at(tile_index(nx, ny));
-        if dist < here_dist {
-            candidates[count] = (dist, nx, ny);
-            count += 1;
-        }
-    }
-    insertion_sort(&mut candidates[..count]);
-    for &(_, nx, ny) in &candidates[..count] {
-        let index = tile_index(nx, ny);
-        if occupancy[index].is_none() && reserved.insert(index) {
-            return Position::new(nx, ny);
-        }
-    }
-    if count == 0 {
-        // The field has no improving neighbour at all: the tile is walled off
-        // from the target. Approach greedily instead of freezing (monotone,
-        // so this cannot oscillate).
-        return direct_step(pos, target, occupancy, reserved);
-    }
-    // Improving neighbours exist but are taken: wait rather than drift.
-    pos
-}
-
-/// Direct greedy step used when chasing an attack target or as the fallback
-/// for a move target without a usable flow field.
-///
-/// Only strictly closer neighbours are candidates, so a unit can never step
-/// away from its target and oscillate between equally distant tiles.
-pub(super) fn direct_step(
-    pos: Position,
-    target: (i32, i32),
-    occupancy: &[Option<Entity>],
-    reserved: &mut TileStamps,
-) -> Position {
-    let here_x = pos.x as i64 - target.0 as i64;
-    let here_y = pos.y as i64 - target.1 as i64;
-    let here = here_x
-        .saturating_mul(here_x)
-        .saturating_add(here_y.saturating_mul(here_y));
-    let mut candidates = [(0i64, 0i32, 0i32); 8];
-    let mut count = 0;
-    for (dx, dy, _) in NEIGHBORS {
-        let nx = pos.x + dx;
-        let ny = pos.y + dy;
-        if !in_bounds(nx, ny) {
-            continue;
-        }
-        let px = nx as i64 - target.0 as i64;
-        let py = ny as i64 - target.1 as i64;
-        let distance = px.saturating_mul(px).saturating_add(py.saturating_mul(py));
-        if distance < here {
-            candidates[count] = (distance, nx, ny);
-            count += 1;
-        }
-    }
-    insertion_sort(&mut candidates[..count]);
-    for &(_, nx, ny) in &candidates[..count] {
-        let index = tile_index(nx, ny);
-        if occupancy[index].is_none() && reserved.insert(index) {
-            return Position::new(nx, ny);
-        }
-    }
-    pos
-}
-
-/// In-place insertion sort for the tiny fixed candidate arrays.
-///
-/// Matches `slice::sort_unstable`'s ascending order; keys are unique so the
-/// choice of stable vs unstable sort cannot change the result.
-fn insertion_sort<T: Ord>(items: &mut [T]) {
-    for i in 1..items.len() {
-        let mut j = i;
-        while j > 0 && items[j] < items[j - 1] {
-            items.swap(j, j - 1);
-            j -= 1;
-        }
-    }
-}
-
-fn step_period(kind: UnitKind) -> u64 {
-    match kind {
-        UnitKind::Infantry => INFANTRY_STEP_EVERY,
-        UnitKind::Tank => TANK_STEP_EVERY,
     }
 }

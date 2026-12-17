@@ -58,7 +58,7 @@ fn from_snapshot_restores_into_an_empty_world() {
 /// Canonical dump of every live entity and every component it carries.
 ///
 /// Keyed and ordered by [`StableId`], not by runtime handle, and includes the
-/// stable references embedded in `Order::Attack` and `Projectile::target`, so
+/// stable references embedded in `CombatTarget` and `Projectile::target`, so
 /// it proves persistent identity survives the round trip.
 fn entity_dump(game: &Game) -> Vec<(u64, String)> {
     let ecs = game.ecs();
@@ -76,6 +76,9 @@ fn entity_dump(game: &Game) -> Vec<(u64, String)> {
         ecs.query_one_with::<&UnitKind, _>(id, |value| row.push_str(&format!("kind={value:?};")));
         ecs.query_one_with::<&Selected, _>(id, |value| row.push_str(&format!("sel={value:?};")));
         ecs.query_one_with::<&Order, _>(id, |value| row.push_str(&format!("order={value:?};")));
+        ecs.query_one_with::<&CombatTarget, _>(id, |value| {
+            row.push_str(&format!("target={value:?};"))
+        });
         ecs.query_one_with::<&AttackCooldown, _>(id, |value| {
             row.push_str(&format!("cd={value:?};"))
         });
@@ -171,13 +174,13 @@ fn snapshot_restores_combat_state_and_embedded_targets() {
     }
     let attacks = game
         .ecs()
-        .query::<&Order>()
+        .query::<&CombatTarget>()
         .iter()
-        .filter(|order| matches!(**order, Order::Attack { .. }))
+        .filter(|target| target.0.is_some())
         .count();
     assert!(
         attacks > 0,
-        "no attack orders to exercise identity remapping"
+        "no combat targets to exercise identity remapping"
     );
     assert_round_trip(&game);
 }
@@ -226,8 +229,8 @@ fn restore_after_despawn_respawn_churn_matches_checksum_and_references() {
 
     // Every reference that resolved before still resolves to a live entity.
     for entity in loaded.ecs().entity_ids_ordered() {
-        if let Ok(order) = loaded.ecs().get::<Order>(entity) {
-            if let Order::Attack { entity: target } = *order {
+        if let Ok(combat) = loaded.ecs().get::<CombatTarget>(entity) {
+            if let Some(target) = combat.0 {
                 if let Some(handle) = loaded.identity.index.get(target) {
                     assert!(loaded.ecs().contains(handle));
                 }

@@ -4,6 +4,25 @@
 //! `Health`); the genre-specific components in this module belong to the game.
 //!
 //! All components are plain `Copy` integer data: no floats, no wall clock.
+//!
+//! # Orders vs. combat state
+//!
+//! [`Order`] is durable player intent and [`CombatTarget`] is transient combat
+//! state. Combat never rewrites an order; it only fills or clears the target.
+//! Movement reads both, following the engagement policy below.
+//!
+//! | intent         | acquires (radius) | chases                                   | fires in range | moves                     |
+//! |----------------|-------------------|------------------------------------------|----------------|---------------------------|
+//! | `Idle`         | sight             | yes, defensively, inside the chase cap    | yes            | only to chase             |
+//! | `MoveTo`       | firing range      | never                                    | yes            | always to the destination |
+//! | `AttackMoveTo` | sight             | while out of range and inside the cap    | yes            | target while chasing, else destination |
+//! | `Hold`         | sight             | never                                    | yes            | never                     |
+//!
+//! The chase cap is twice the unit's firing range: a target farther than that
+//! is dropped even if it is still visible. For the intents that chase, the
+//! acquisition search is therefore capped at the chase cap too, so a dropped
+//! target is not immediately re-acquired every tick; `Hold` never chases and
+//! searches the full sight radius.
 
 use super::StableId;
 
@@ -49,19 +68,43 @@ pub enum UnitKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Selected(pub bool);
 
-/// Current unit order. `Attack` stores the target's [`StableId`].
+/// Durable player intent for a unit.
+///
+/// This never stores a combat target: see [`CombatTarget`] for that. The
+/// engagement policy of each intent is documented on the module.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Order {
-    MoveTo {
-        x: i32,
-        y: i32,
-    },
-    Attack {
-        entity: StableId,
-    },
+    /// Travel to `(x, y)` without diverting for combat (it may still shoot at
+    /// something already in range). Arrival returns the unit to [`Order::Idle`].
+    MoveTo { x: i32, y: i32 },
+    /// Travel to `(x, y)`, engaging enemies on the way and resuming the
+    /// destination when the target dies, escapes or leaves the chase cap.
+    AttackMoveTo { x: i32, y: i32 },
+    /// Stationary defence: acquire and shoot in range, never chase, until
+    /// another order arrives.
+    Hold,
+    /// No standing intent: may chase a target defensively, otherwise stays.
     #[default]
     Idle,
 }
+
+impl Order {
+    /// Whether this intent is a travel order, with its destination.
+    pub fn travel_target(self) -> Option<(i32, i32)> {
+        match self {
+            Order::MoveTo { x, y } | Order::AttackMoveTo { x, y } => Some((x, y)),
+            Order::Hold | Order::Idle => None,
+        }
+    }
+}
+
+/// Current combat target of a unit, if any.
+///
+/// This is the only place transient combat state lives. It is cleared when
+/// the target dies, disappears, or exceeds the chase cap; combat writes it,
+/// never [`Order`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CombatTarget(pub Option<StableId>);
 
 /// Ticks remaining before the entity may attack again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

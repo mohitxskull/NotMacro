@@ -4,8 +4,9 @@ use notmacro_engine::prelude::{ByteReader, Ecs, Health, PersistenceError, Positi
 
 use super::super::validate;
 use super::{
-    SavedEntity, C_BUILDING, C_COOLDOWN, C_HEALTH, C_ORDER, C_POSITION, C_PROJECTILE, C_SELECTED,
-    C_TEAM, C_UNIT_KIND, C_VELOCITY, ORDER_ATTACK, ORDER_IDLE, ORDER_MOVE,
+    SavedEntity, C_BUILDING, C_COMBAT_TARGET, C_COOLDOWN, C_HEALTH, C_ORDER, C_POSITION,
+    C_PROJECTILE, C_SELECTED, C_TEAM, C_UNIT_KIND, C_VELOCITY, ORDER_ATTACK, ORDER_ATTACK_MOVE,
+    ORDER_HOLD, ORDER_IDLE, ORDER_MOVE,
 };
 use crate::world::identity::StableIndex;
 use crate::world::{Order, Projectile, StableId, Team};
@@ -58,9 +59,24 @@ pub(crate) fn decode_entities(bytes: &[u8]) -> Result<(Vec<SavedEntity>, u64), P
                     x: reader.i32()?,
                     y: reader.i32()?,
                 },
-                ORDER_ATTACK => Order::Attack {
-                    entity: StableId::new(reader.u64()?),
+                // Legacy tag: the target used to live inside the order. Split
+                // it into durable intent (`Idle`) plus combat state.
+                ORDER_ATTACK => {
+                    entity.combat_target = Some(Some(StableId::new(reader.u64()?)));
+                    Order::Idle
+                }
+                ORDER_ATTACK_MOVE => Order::AttackMoveTo {
+                    x: reader.i32()?,
+                    y: reader.i32()?,
                 },
+                ORDER_HOLD => Order::Hold,
+                tag => return Err(PersistenceError::InvalidTag { tag }),
+            });
+        }
+        if mask & C_COMBAT_TARGET != 0 {
+            entity.combat_target = Some(match reader.u8()? {
+                0 => None,
+                1 => Some(StableId::new(reader.u64()?)),
                 tag => return Err(PersistenceError::InvalidTag { tag }),
             });
         }
@@ -115,4 +131,83 @@ pub(crate) fn rebuild_entities(
         index.insert(entity.stable, handle);
     }
     Ok((ecs, index))
+}
+
+#[cfg(test)]
+mod tests {
+    use notmacro_engine::prelude::ByteWriter;
+
+    use super::super::{LEGACY_UNIT_MASK, ORDER_ATTACK, ORDER_ATTACK_MOVE, ORDER_HOLD, UNIT_MASK};
+    use super::*;
+
+    /// One unit record with every component up to `selected`, then `tail`.
+    fn one_entity(mask: u32, tail: impl FnOnce(&mut ByteWriter<'_>)) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut writer = ByteWriter::new(&mut out);
+            writer.u64(10); // next stable id
+            writer.u32(1); // entity count
+            writer.u64(0); // stable id
+            writer.u32(mask);
+            writer.i32(1);
+            writer.i32(2); // position
+            writer.i32(0);
+            writer.i32(0); // velocity
+            writer.i32(10);
+            writer.i32(10); // health
+            writer.u8(0); // team
+            writer.u8(0); // unit kind
+            writer.u8(0); // selected
+            tail(&mut writer);
+        }
+        out
+    }
+
+    #[test]
+    fn legacy_attack_order_decodes_to_idle_plus_target() {
+        let bytes = one_entity(LEGACY_UNIT_MASK, |writer| {
+            writer.u8(ORDER_ATTACK);
+            writer.u64(9);
+            writer.u32(0); // cooldown
+        });
+        let (entities, next) = decode_entities(&bytes).expect("legacy save decodes");
+        assert_eq!(next, 10);
+        assert_eq!(entities[0].order, Some(Order::Idle));
+        assert_eq!(entities[0].combat_target, Some(Some(StableId::new(9))));
+    }
+
+    #[test]
+    fn new_order_tags_and_combat_target_component_decode() {
+        let attack_move = one_entity(LEGACY_UNIT_MASK, |writer| {
+            writer.u8(ORDER_ATTACK_MOVE);
+            writer.i32(3);
+            writer.i32(4);
+            writer.u32(0);
+        });
+        let (entities, _) = decode_entities(&attack_move).expect("attack-move decodes");
+        assert_eq!(entities[0].order, Some(Order::AttackMoveTo { x: 3, y: 4 }));
+
+        let hold = one_entity(UNIT_MASK, |writer| {
+            writer.u8(ORDER_HOLD);
+            writer.u8(1);
+            writer.u64(9);
+            writer.u32(0);
+        });
+        let (entities, _) = decode_entities(&hold).expect("hold decodes");
+        assert_eq!(entities[0].order, Some(Order::Hold));
+        assert_eq!(entities[0].combat_target, Some(Some(StableId::new(9))));
+    }
+
+    #[test]
+    fn an_unknown_combat_target_tag_is_rejected() {
+        let bytes = one_entity(UNIT_MASK, |writer| {
+            writer.u8(ORDER_HOLD);
+            writer.u8(2);
+            writer.u32(0);
+        });
+        assert!(matches!(
+            decode_entities(&bytes),
+            Err(PersistenceError::InvalidTag { tag: 2 })
+        ));
+    }
 }

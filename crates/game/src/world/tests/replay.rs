@@ -46,6 +46,7 @@ fn replay_of_recorded_session_reproduces_final_checksum() {
                 kind: UnitKind::Infantry,
             },
         ),
+        (60, PlayerCommand::AttackMove { x: 64, y: 100 }),
         (
             120,
             PlayerCommand::Select {
@@ -56,6 +57,7 @@ fn replay_of_recorded_session_reproduces_final_checksum() {
             },
         ),
         (121, PlayerCommand::Move { x: 100, y: 100 }),
+        (130, PlayerCommand::Stop),
     ];
 
     let mut recorder = ReplayRecorder::new(seed);

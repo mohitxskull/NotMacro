@@ -20,7 +20,7 @@ use notmacro_engine::prelude::{PersistenceError, Position};
 use super::entities::SavedEntity;
 use crate::world::map::{in_bounds, MAP_H, MAP_W};
 use crate::world::production::{build_ticks, MAX_QUEUE};
-use crate::world::{Order, Projectile, UnitKind};
+use crate::world::{Projectile, UnitKind};
 
 /// Fixed-point units per tile (`Projectile::fx` is in 1/16 tile units).
 const FX_PER_TILE: i32 = 16;
@@ -121,9 +121,9 @@ pub(super) fn references(
     next_stable_id: u64,
 ) -> Result<(), PersistenceError> {
     for entity in entities {
-        if let Some(Order::Attack { entity: target }) = entity.order {
+        if let Some(Some(target)) = entity.combat_target {
             if target.get() >= next_stable_id {
-                return Err(invalid("attack order references an unallocated entity id"));
+                return Err(invalid("combat target references an unallocated entity id"));
             }
         }
         if let Some(projectile) = entity.projectile {
@@ -167,7 +167,7 @@ mod tests {
     use notmacro_engine::prelude::{Ecs, Health, Position, Velocity};
 
     use super::*;
-    use crate::world::{StableId, Team};
+    use crate::world::{Order, StableId, Team};
 
     fn unit(stable: u64, position: Position, order: Order) -> SavedEntity {
         SavedEntity {
@@ -179,6 +179,7 @@ mod tests {
             unit_kind: Some(0),
             selected: Some(false),
             order: Some(order),
+            combat_target: Some(None),
             cooldown: Some(0),
             ..SavedEntity::default()
         }
@@ -228,23 +229,28 @@ mod tests {
     #[test]
     fn out_of_map_move_targets_are_rejected() {
         for (x, y) in [(-1, 0), (0, -1), (MAP_W, 0), (0, MAP_H)] {
-            assert!(
-                matches!(
-                    spawn(&unit(1, Position::new(0, 0), Order::MoveTo { x, y })),
-                    Err(PersistenceError::InvalidState { .. })
-                ),
-                "target ({x}, {y}) must be rejected"
-            );
+            for order in [Order::MoveTo { x, y }, Order::AttackMoveTo { x, y }] {
+                assert!(
+                    matches!(
+                        spawn(&unit(1, Position::new(0, 0), order)),
+                        Err(PersistenceError::InvalidState { .. })
+                    ),
+                    "target ({x}, {y}) must be rejected for {order:?}"
+                );
+            }
         }
-        assert!(spawn(&unit(
-            1,
-            Position::new(0, 0),
+        for order in [
             Order::MoveTo {
                 x: MAP_W - 1,
-                y: MAP_H - 1
-            }
-        ))
-        .is_ok());
+                y: MAP_H - 1,
+            },
+            Order::AttackMoveTo {
+                x: MAP_W - 1,
+                y: MAP_H - 1,
+            },
+        ] {
+            assert!(spawn(&unit(1, Position::new(0, 0), order)).is_ok());
+        }
     }
 
     #[test]
@@ -280,29 +286,17 @@ mod tests {
 
     #[test]
     fn references_must_have_been_allocated() {
-        let entities = [
-            unit(
-                0,
-                Position::new(0, 0),
-                Order::Attack {
-                    entity: StableId::new(1),
-                },
-            ),
-            projectile(1, 0, 0),
-        ];
-        // Both references are below the counter: the attack points at a live
-        // entity, the projectile at a despawned one (tolerated).
+        let mut attacker = unit(0, Position::new(0, 0), Order::Idle);
+        attacker.combat_target = Some(Some(StableId::new(1)));
+        let entities = [attacker, projectile(1, 0, 0)];
+        // Both references are below the counter: the combat target points at a
+        // live entity, the projectile at a despawned one (tolerated).
         assert!(references(&entities, 2).is_ok());
 
-        let bad_order = [unit(
-            0,
-            Position::new(0, 0),
-            Order::Attack {
-                entity: StableId::new(9),
-            },
-        )];
+        let mut bad_order = unit(0, Position::new(0, 0), Order::Idle);
+        bad_order.combat_target = Some(Some(StableId::new(9)));
         assert!(matches!(
-            references(&bad_order, 2),
+            references(&[bad_order], 2),
             Err(PersistenceError::InvalidState { .. })
         ));
 
